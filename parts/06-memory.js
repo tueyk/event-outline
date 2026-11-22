@@ -217,12 +217,12 @@
     function floorsAdapter() {
         return {
             id: 'recent-floors',
-            label: '仅最近楼层',
+            label: '最近楼层 + 世界书',
             detect() { return true; },
             describe() {
                 const context = ctx();
                 const n = ((context && context.chat) || []).length;
-                return `仅最近楼层（共 ${n} 楼）`;
+                return `最近楼层 + 世界书（共 ${n} 楼）`;
             },
         };
     }

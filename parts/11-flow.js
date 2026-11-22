@@ -41,9 +41,12 @@
     function setBusy(on, keepProgress, text, owner) {
         const who = owner || null;
         if (!on && S.busy) {
-            // 解锁时认持有者：记着别人名字的不放
+            // 解锁时认持有者：记着别人名字的不放。
+            // 2026-11-22：这条从 debug 改成 warn——一旦误判，S.busy 就永远为真，
+            // 生成按钮会一直灰着「正在生成」且点了没反应，而默认设置下 debug 不进日志，
+            // 事后完全查不到是谁占着锁。
             if (S.busyOwner && who && S.busyOwner !== who) {
-                debug(`忽略 ${who} 的解锁：当前忙碌由 ${S.busyOwner} 占着`);
+                warn(`忽略 ${who} 的解锁：当前忙碌由 ${S.busyOwner} 占着（出现这行说明有流程没释放锁）`);
                 return;
             }
         }
@@ -1200,7 +1203,9 @@
         const anyNsfw = (Array.isArray(nodePrefs) ? nodePrefs : [])
             .some(w => String((w && w.primary) || '').trim() === 'NSFW');
         const systemPrompt = buildChainSystemPrompt(anyNsfw ? 'NSFW' : '');
-        const ctxParts = await gatherContext(null);
+        // 生成流程开始：作废上一轮读到的世界书，本次流程内复用（需求 §4.7）
+        beginWorldBookSession();
+        const ctxParts = await gatherContext(null, { eventName: chainName, promptHint: prefs && prefs.promptHint, goal: prefs && prefs.goal });
         const prompt = buildChainSkeletonPrompt(chainName, prefs, ctxParts.worldBook,
             buildOutlineContextText(ctxParts), nodeCount, nodePrefs, pressure);
         const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL);
@@ -1274,8 +1279,9 @@
     async function createChainNode(chain, nodeIdx, chainId, prefs, prevExit) {
         const context = ctx();
         if (!context) throw new Error('未取到酒馆上下文');
-        const book = getCharacterBookName();
-        if (!book) throw new Error('当前角色未绑定世界书');
+        const pick = pickWriteWorldBook();
+        if (!pick.book) throw new Error(pick.reason);
+        const book = pick.book;
 
         const pos = chainPosOf(chain, nodeIdx);
         const nodes = Array.isArray(chain.nodes) ? chain.nodes : [];
@@ -1283,7 +1289,7 @@
 
         // 破甲段按本节点的主类型拼（2026-11-09 危晓：不管是不是 NSFW 都要挂）
         const systemPrompt = buildOutlineSystemPrompt(node.primary);
-        const ctxParts = await gatherContext(null);
+        const ctxParts = await gatherContext(null, { eventName: String((node && node.brief) || '').slice(0, 40), promptHint: prefs && prefs.promptHint, goal: prefs && prefs.goal });
         const prompt = buildChainNodePrompt(chain, nodeIdx, prefs,
             ctxParts.worldBook, buildOutlineContextText(ctxParts), prevExit);
         const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL);
@@ -1339,6 +1345,8 @@
             outline: parsed,
             outlineRaw: rawText,
             parseQuality: quality,
+            // 这次世界书取用的结论也留档（同单事件）
+            worldBookInfo: (ctxParts && ctxParts.worldBookInfo) || null,
             // M16：在链里的位置
             chain: {
                 id: chainId,
@@ -1382,6 +1390,8 @@
         const order = nodes.map((n, i) => (n && n.idx != null) ? parseInt(n.idx, 10) : (i + 1));
         const made = [];
         let prevExit = null;
+        // 整条链算一次生成流程：节点之间复用同一份世界书读取，不再每个节点重读全书（需求 §4.7）
+        beginWorldBookSession();
         for (let i = 0; i < order.length; i++) {
             step(`生成第 ${i + 1}/${order.length} 个节点`);
             const ev = await createChainNode(chain, order[i], chainId, prefs, prevExit);
@@ -1401,8 +1411,9 @@
         const context = ctx();
         if (!context) throw new Error('未取到酒馆上下文');
         if (!context.chatId) throw new Error('请先打开一个对话');
-        const book = getCharacterBookName();
-        if (!book) throw new Error('当前角色未绑定世界书');
+        const pick = pickWriteWorldBook();
+        if (!pick.book) throw new Error(pick.reason);
+        const book = pick.book;
 
         setBusy(true, false, '正在生成大纲，请稍候…', 'gen');
         try {
@@ -1411,7 +1422,8 @@
             // 破甲段按本次选择的主类型拼（2026-11-09 危晓：不管是不是 NSFW 都要挂）
             const systemPrompt = buildOutlineSystemPrompt(prefs && prefs.eventMainType);
             // 生成大纲同样需要剧情上下文与世界设定：楼层 + 纪要 + 世界书
-            const ctxParts = await gatherContext(null);
+            beginWorldBookSession();
+            const ctxParts = await gatherContext(null, { eventName, promptHint: prefs && prefs.promptHint, goal: prefs && prefs.goal });
             step('组装最终 prompt');
             const prompt = buildOutlinePrompt(eventName, prefs, ctxParts.worldBook, buildOutlineContextText(ctxParts));
             const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL);
@@ -1423,8 +1435,16 @@
             }
             // 2026-11-05 M2 评审 4.2：同样改读 structure，否则进度条永远显示 0 个节点
             const nodeCount = innerNodesOf(parsed).length;
+            // 2026-11-22：只有案件/推理类按信息节点跟踪进度，其他类型 nodeCount=0 是正常的
+            // （10-generate.js 里早就有同一个判据）。原来一律写「未识别到节点」，
+            // 生成日常杂务这类事件时会让人以为是解析失败。
+            const mtOfNode = String((parsed && parsed.event_type && parsed.event_type.primary) || '').trim();
+            const nodesType = !mtOfNode || /案件|推理/.test(mtOfNode);
             step(`解析完成：${nodeCount} 个信息节点`
-                + (nodeCount ? '' : '（未识别到节点，原始输出可在日志页查看）'));
+                + (nodeCount ? ''
+                    : (nodesType
+                        ? '（未识别到节点，原始输出可在日志页查看）'
+                        : '（本类型按自己的字段推进度，不用信息节点，属正常）')));
             // 结构残缺时，「解析完成」后面要跟一条醒目的步骤，让用户当场看见
             if (quality && !quality.ok) {
                 step(`⚠ 结构不完整：${quality.missing.join('；')}`);
@@ -1468,6 +1488,8 @@
                 outlineRaw: rawText,
                 // 解析质量留档：事后在事件详情页能看到这次生成到底缺了什么
                 parseQuality: quality,
+                // 这次世界书取用的结论也留档：生成完的结果区要照着它说人话
+                worldBookInfo: (ctxParts && ctxParts.worldBookInfo) || null,
                 tracker: {
                     triggeredNodes: [],
                     pendingNodes: [],
@@ -1530,8 +1552,9 @@
         }
         setBusy(true, false, '正在采用事件并写入世界书…', 'adopt');
         try {
-            const book = event.worldBook || getCharacterBookName();
-            if (!book) throw new Error('当前角色未绑定世界书');
+            const pick = pickWriteWorldBook();
+            const book = event.worldBook || pick.book;
+            if (!book) throw new Error(pick.reason);
             // 正文按「采用后的状态」写：此时 event.status 还是 draft，不传这个就会把 draft 写进世界书
             const content = buildEntryContent(event, 0, 'active');
             const res = await upsertEventEntry(
@@ -1980,7 +2003,8 @@
         try {
             startProgress('正在盘点事件状态');
             step('准备提示词');
-            const parts = await gatherContext(event);
+            beginWorldBookSession();
+            const parts = await gatherContext(event, { eventName: event && event.name, promptHint: (event && event.prefs && event.prefs.promptHint) || '', goal: (event && event.prefs && event.prefs.goal) || '' });
             const systemPrompt = buildInventorySystemPrompt();
             const prompt = buildInventoryPrompt(parts, event);
             const raw = await callModel(systemPrompt, prompt);
@@ -2024,7 +2048,7 @@
                     // 只保留本轮的建议，上一轮没处理的自然被覆盖
                     t.pendingNodes = Array.from(pending).sort((a, b) => a - b);
                     record.suggestedNodes = t.pendingNodes.slice();
-                    log(`半自动：模型建议打勾 ${t.pendingNodes.length ? t.pendingNodes.join('、') : '无'}，等待确认`);
+                    log(`半自动：模型建议计入 ${t.pendingNodes.length ? t.pendingNodes.join('、') : '无'}，等待确认`);
                 }
                 if (mode === 'auto') {
                     t.triggeredNodes = Array.from(triggered).sort((a, b) => a - b);
@@ -2051,7 +2075,7 @@
                         }
                         if (mode === 'auto') t.progress = Array.from(done).sort();
                         if (mode === 'semi') {
-                            log(`半自动：模型建议打勾 ${record.suggestedProgress.length} 个进度条目，等待确认`);
+                            log(`半自动：模型建议计入 ${record.suggestedProgress.length} 个进度条目，等待确认`);
                         }
                     }
                 }
@@ -2146,7 +2170,7 @@
             let deletedUid = null;
             if (event.entryUid != null || event.worldBook) {
                 // 位置现查，不用 event.entryUid —— 世界书可能被重排过
-                const book = event.worldBook || getCharacterBookName();
+                const book = event.worldBook || pickWriteWorldBook().book;
                 if (book) {
                     // 真正被删掉的是 findEventEntryUid 现查到的那个编号，不一定等于 event.entryUid
                     const before = findEventEntryUid(await readWorldBook(book), event);
@@ -2198,7 +2222,7 @@
     }
 
     /**
-     * 进度条目：把一个大纲里「能打勾的东西」统一成一张清单。
+     * 进度条目：把一个大纲里「能逐项计入的东西」统一成一张清单。
      *
      * 为什么需要（2026-11-06）：文档要求盘点页按类型渲染进度条目。
      * 原来只有案件能追踪——渲染入口是 innerNodesOf + if(nodes.length)，
@@ -2264,7 +2288,7 @@
                             key: 'obj:' + i,
                             id: i,
                             label: `${i + 1}. ${name}`,
-                            // 达成条件是判断「算不算完成」的依据，打勾时要看得见
+                            // 达成条件是判断「算不算完成」的依据，计入时要看得见
                             detail: cond ? `达成：${cond}` + (fail ? `｜失败：${fail}` : '') : (fail ? `失败：${fail}` : ''),
                         };
                     }),
@@ -2383,7 +2407,7 @@
         if (done.has(key)) done.delete(key);
         else done.add(key);
         event.tracker.progress = Array.from(done).sort();
-        log(`手动${done.has(key) ? '打勾' : '撤销'}进度 ${key}（当前已完成 ${event.tracker.progress.length} 项）`);
+        log(`手动${done.has(key) ? '计入' : '撤销'}进度 ${key}（当前已完成 ${event.tracker.progress.length} 项）`);
         saveMeta();
     }
 
@@ -2406,7 +2430,7 @@
         event.tracker.triggeredNodes = Array.from(triggered).sort((a, b) => a - b);
         event.tracker.nodeVetoed = Array.from(vetoed).sort((a, b) => a - b);
         event.tracker.pendingNodes = Array.from(pending).sort((a, b) => a - b);
-        log(`手动${triggered.has(id) ? '打勾' : '撤销'}节点 ${id}（当前已触发 ${event.tracker.triggeredNodes.length} 个）`);
+        log(`手动${triggered.has(id) ? '计入' : '撤销'}节点 ${id}（当前已触发 ${event.tracker.triggeredNodes.length} 个）`);
         saveMeta();
         // 撤勾的后果不直观：自动盘点以后也不会再勾它。这里说清楚，并给出恢复入口
         if (!triggered.has(id)) {
@@ -2461,7 +2485,7 @@
         event.tracker.nodeVetoed = Array.from(vetoed).sort((a, b) => a - b);
         event.tracker.pendingNodes = Array.from(pending).sort((a, b) => a - b);
         event.tracker.autoCommitted.push({ node: id, at: new Date().toISOString(), round: (event.inventories || []).length, confirmed: true });
-        log(`确认建议：节点 ${id} 已打勾（剩余待确认 ${pending.size} 个）`);
+        log(`确认建议：节点 ${id} 已计入（剩余待确认 ${pending.size} 个）`);
         saveMeta();
     }
 
@@ -2765,6 +2789,31 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
    46dvh 大约留出上下各四分之一给标题和按钮，同时给 180px 下限防止横屏时框太矮。 */
 .eo-details .eo-box{max-height:46dvh;min-height:180px;}
 .eo-subsec{margin:12px 0 4px;color:#8a6a1e;font-weight:600;font-size:12px;}
+/* 「从书里挑着屏蔽」的列表：有边框、有上下限，滚不滚动一眼看得出来。
+   原来只写了 max-height + overflow，条数多的时候看着就是一段没有边界的文字，
+   不知道下面还能滑（2026-11-19 危晓）。 */
+.eo-pick-list{max-height:340px;min-height:120px;overflow-y:auto;
+  border:1px solid rgba(184,134,11,.32);border-radius:9px;
+/* 已屏蔽条目：给个框、框内可滑，跟「世界书条目」那个列表一个观感
+   （2026-11-19 危晓：屏蔽的条目也要用框框起来，框内可以滑动）。 */
+.eo-block-list{max-height:220px;min-height:44px;overflow-y:auto;
+  border:1px solid rgba(184,134,11,.32);border-radius:9px;
+  background:var(--eo-bg);padding:6px 8px;margin:7px 0;
+  overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}
+  background:var(--eo-bg);padding:6px 8px;margin:7px 0;
+  overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}
+.eo-pick-item{border-bottom:1px dashed rgba(184,134,11,.22);}
+.eo-pick-item:last-child{border-bottom:none;}
+.eo-pick-sum{display:flex;align-items:center;gap:8px;cursor:pointer;
+  padding:7px 2px;list-style:none;font-size:13px;user-select:none;}
+.eo-pick-sum::-webkit-details-marker{display:none;}
+.eo-pick-sum::before{content:"▸ ";color:var(--eo-accent);flex:0 0 auto;}
+.eo-pick-item[open]>.eo-pick-sum::before{content:"▾ ";}
+.eo-pick-item.eo-open>.eo-pick-sum::before{content:"▾ ";}
+.eo-pick-body{max-height:220px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;
+  font-size:12px;line-height:1.5;color:var(--eo-text-2);
+  border:1px solid rgba(184,134,11,.28);border-radius:7px;background:var(--eo-bg-soft);
+  margin:2px 0 8px;padding:7px 9px;overscroll-behavior:contain;}
 
 /* 输入 */
 .eo-input{padding:6px 10px;border-radius:8px;border:1px solid rgba(184,134,11,.45);
@@ -2912,8 +2961,13 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
 .eo-sub{margin:2px 0 6px 18px;padding:6px 10px;border-left:3px solid #e6cd8a;background:var(--eo-bg);border-radius:0 6px 6px 0;}
 .eo-sub-title{font-size:13px;font-weight:600;color:var(--eo-text-2);margin-bottom:2px;}
 
-/* 打勾模式：标题上的问号 */
+/* 盘点模式：标题上的问号 */
 .eo-sec-inline{display:flex;align-items:center;gap:6px;}
+/* 折叠块标题里同时挂着文字、问号和条目数：用 flex + gap 排开，
+   否则小括号和问号会紧贴在文字上（2026-11-19 危晓） */
+.eo-sum-title{display:flex;align-items:center;gap:6px;}
+.eo-sum-note{margin-left:2px;font-weight:400;color:var(--eo-text-2);}
+.eo-sum-btn{margin-left:auto;font-weight:400;font-size:12px;color:var(--eo-text-2);cursor:pointer;border:1px solid rgba(184,134,11,.32);border-radius:6px;padding:1px 7px;}.eo-sum-btn:hover{color:var(--eo-text-1);background:var(--eo-bg-soft);}
 .eo-help{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;
   border-radius:50%;border:1px solid var(--eo-accent);color:#8a6a10;font-size:11px;font-weight:700;
   cursor:pointer;user-select:none;position:relative;background:#fff8e2;}
@@ -2928,7 +2982,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
 /* 重置按钮旁边的问号：按钮外侧留白，点它只弹说明，不会误触重置 */
 .eo-reset-row{display:flex;align-items:center;gap:8px;}
 
-/* 打勾模式：三档各占一行 */
+/* 盘点模式：三档各占一行 */
 .eo-modes{display:flex;flex-direction:column;gap:5px;margin:4px 0;}
 .eo-mode{display:flex;gap:8px;align-items:flex-start;padding:5px 8px;border-radius:6px;
   background:#fdf8ec;font-size:12px;line-height:1.6;color:var(--eo-text-6);}

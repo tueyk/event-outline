@@ -13,14 +13,57 @@
         return context && context.getRequestHeaders ? context.getRequestHeaders() : {};
     }
 
+    /**
+     * 世界书读取的内存缓存。
+     *
+     * 跨链路读一本两三 MB 的书要几百毫秒到几秒，而同一本书在一次生成流程里内容是不变的：
+     * 链式生成的多个节点会连着调 gatherContext，每次重读全书纯属浪费。
+     *
+     * 失效认三个动作：本扩展自己写书（writeWorldBook 里清掉）、用户在界面里点刷新
+     * （clearWorldBookCache），以及**每次生成流程开始**（beginWorldBookSession）。
+     * 最后这条是 2026-11-22 按需求 §4.7 补的：不做跨生成缓存——酒馆没有版本号接口，
+     * 拿不到「书被别处改过」的时机，跨生成留着只会读到旧快照（表现为刚改的条目带不进来）。
+     * 所以缓存的生命周期是「一次生成流程」，不是整个会话。
+     */
+    const worldBookCache = new Map();
+    /** 清掉某本书的缓存，传空则全清 */
+    function clearWorldBookCache(name) {
+        if (name == null) worldBookCache.clear();
+        else worldBookCache.delete(String(name));
+    }
+    /**
+     * 一次生成流程的开始：把上一轮读到的书全部作废。
+     * 流程内（链式生成的每个节点）继续复用同一份，流程结束不主动清——下一次开始时会清。
+     */
+    function beginWorldBookSession() {
+        worldBookCache.clear();
+    }
+
+    /**
+     * 最近一次取用的结论，给设置页显示用（需求 §9.2：单条超限 / 筛完为空 / 蓝灯超预算
+     * 这三类必须日志、设置页、生成面板结果区三处都能看到；结果区已有，日志已有，
+     * 设置页缺的就是这一份"上次怎么了"）。
+     * 只在内存里留最后一次，重启即失效，与需求"设置页能看到上次取用结论"一致。
+     */
+    let lastWorldBookResult = null;
+    function rememberWorldBookResult(info) {
+        lastWorldBookResult = info || null;
+    }
+    function getLastWorldBookResult() {
+        return lastWorldBookResult;
+    }
     async function readWorldBook(name) {
+        const key = String(name);
+        if (worldBookCache.has(key)) return worldBookCache.get(key);
         const res = await fetch('/api/worldinfo/get', {
             method: 'POST',
             headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
             body: JSON.stringify({ name }),
         });
         if (!res.ok) throw new Error(`读取世界书失败 HTTP ${res.status}`);
-        return await res.json();
+        const data = await res.json();
+        worldBookCache.set(key, data);
+        return data;
     }
 
     async function writeWorldBook(name, data) {
@@ -30,6 +73,12 @@
             body: JSON.stringify({ name, data }),
         });
         if (!res.ok) throw new Error(`写入世界书失败 HTTP ${res.status}`);
+        // 写完立刻作废这本书的内存缓存：写后回读校验必须读到刚落盘的内容，
+        // 缓存若还是旧的，回读校验会拿写入前的快照去比，等于自己骗自己。
+        clearWorldBookCache(name);
+        // 2026-11-19：书改了，设置页那份条目快照也过期了（新写的条目要能被看到、能进屏蔽列表）。
+        // 这里只作废缓存，不主动重读——设置页若开着，下一次取数自然会重读；没开就别白白请求。
+        invalidateSettingsEntries();
         return await res.json();
     }
 
@@ -433,6 +482,32 @@
     }
 
     /**
+     * 事件条目写回哪本书。
+     * 一期之前只认「角色绑定」那一本，没绑就直接报错；现在读设定有五个来源，
+     * 角色没绑书但勾了全局书、或对话绑了书，也一样能生成——再拿角色书当闸门就把人堵死了。
+     * 顺序按「写回最不会牵连别人」排：角色书最直观，其次对话书，最后才是全局书。
+     * 一本都没有时才报错，并且要说清楚该怎么办。
+     */
+    function pickWriteWorldBook() {
+        const context = ctx();
+        if (!context) return { book: null, reason: '未取到酒馆上下文' };
+        const chars = context.characters || [];
+        const chid = context.characterId;
+        const char = (chid != null && chars[chid]) || null;
+        const charBook = (char && char.data && char.data.extensions && char.data.extensions.world) || '';
+        if (charBook) return { book: charBook, reason: '' };
+        const cm = context.chatMetadata || {};
+        if (cm.world_info) return { book: String(cm.world_info), reason: '' };
+        const pu = context.powerUserSettings || {};
+        if (pu.persona_description_lorebook) return { book: String(pu.persona_description_lorebook), reason: '' };
+        return {
+            book: null,
+            reason: '这次要写回哪本世界书都定不下来：角色没绑世界书、对话没绑世界书、persona 也没设描述书。'
+                + '事件大纲要存进世界书才能被后续盘点认出来，请先给角色绑一本',
+        };
+    }
+
+    /**
      * 在已读出的世界书数据里，给一个事件找到它的条目，返回 uid（找不到返回 null）。
      *
      * 为什么不能只信 event.entryUid：世界书是别的东西也能整本重写的，
@@ -517,11 +592,198 @@
         return bar < 0 ? rest : rest.slice(0, bar);
     }
 
-    // ---------- 世界书常驻条目（生成上下文用） ----------
+    // ---------- 世界书四来源（2026-11-19 一期）----------
+    //
+    // 取法与酒馆 getSortedEntries() 保持一致的四个来源，外加角色附加书：
+    //   1. 全局勾选：/api/settings/get 里 settings.world_info.globalSelect
+    //   2. 角色绑定：characters[chid].data.extensions.world
+    //   3. 角色附加：settings.world_info.charLore 里本角色的 extraBooks
+    //   4. 对话绑定：chatMetadata.world_info
+    //   5. persona  ：powerUserSettings.persona_description_lorebook
+    //
+    // 为什么不走 getContext().loadWorldInfo：它内部有 worldInfoCache（world-info.js:2042），
+    // 命中缓存就不再发请求，而 /api/worldinfo/edit 这条路不会让缓存失效——
+    // 我们自己的 writeWorldBook 正是走 /api/worldinfo/edit，写完再去 loadWorldInfo 会读到旧快照。
+    // 所以条目数据统一走 /api/worldinfo/get（与 loadWorldInfo 内部发的请求完全同一个），
+    // 书单走 /api/settings/get。两条都是 HTTP，都不吃缓存。
 
     /**
-     * 判断一条世界书条目是否该拼进生成上下文。
-     * 只取蓝灯（constant: true，无条件常驻），并剔除三类：
+     * 读酒馆设置里与书单有关的那两个字段。
+     *
+     * 安全边界：/api/settings/get 返回的 settings 是整个设置文件的原始文本，里面有 API key、
+     * 代理口令等一切凭证。这里 parse 完只挑 globalSelect 与 charLore 两个字段返回，
+     * 其余一个字都不往外出——返回值里没有 settings 对象本身，日志里也就印不出来。
+     * 改动这段时别图省事把 parsed 整个 return 出去。
+     */
+    async function readWorldInfoSettings() {
+        const empty = { globalSelect: [], charLore: [], ok: false, reason: '' };
+        let res;
+        try {
+            res = await fetch('/api/settings/get', {
+                method: 'POST',
+                headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
+                body: JSON.stringify({}),
+                cache: 'no-cache',
+            });
+        } catch (e) {
+            return Object.assign({}, empty, { reason: `读取酒馆设置失败：${e.message}` });
+        }
+        if (!res.ok) {
+            return Object.assign({}, empty, { reason: `读取酒馆设置失败 HTTP ${res.status}` });
+        }
+        let parsed;
+        try {
+            const body = await res.json();
+            // settings 是文件原文，不是对象，必须自己 parse
+            parsed = JSON.parse(body && body.settings || '{}');
+        } catch (e) {
+            return Object.assign({}, empty, { reason: `酒馆设置解析失败：${e.message}` });
+        }
+        const wi = (parsed && parsed.world_info) || {};
+        return {
+            globalSelect: Array.isArray(wi.globalSelect) ? wi.globalSelect.filter(x => typeof x === 'string' && x) : [],
+            charLore: Array.isArray(wi.charLore) ? wi.charLore : [],
+            ok: true,
+            reason: '',
+        };
+    }
+
+    /**
+     * 角色名 → charLore 的匹配键。
+     * 酒馆用的键是 getCharaFilename()：characters[chid].avatar 去掉扩展名（utils.js:1342-1347），
+     * 不是角色显示名，也不是带扩展名的头像文件名。这里必须与它完全一致，
+     * 否则菜单里明明勾了附加书，我们一本都读不到。
+     */
+    function charLoreKeyOf(chid) {
+        const context = ctx();
+        if (!context) return '';
+        const chars = context.characters || [];
+        const id = chid == null ? context.characterId : chid;
+        if (id == null || !chars[id]) return '';
+        const avatar = String(chars[id].avatar || '');
+        return avatar.replace(/\.[^/.]+$/, '');
+    }
+
+    /**
+     * 汇总这次要考虑的全部书，按书名去重。
+     * 同一本书出现在多个来源时只读一次，来源记进 sources 供日志用。
+     * 返回 [{name, sources: []}]
+     */
+    async function collectWorldBooks() {
+        const context = ctx();
+        const books = [];
+        const index = new Map();
+        const push = (name, source) => {
+            const n = String(name || '').trim();
+            if (!n) return;
+            if (index.has(n)) {
+                const hit = index.get(n);
+                if (!hit.sources.includes(source)) hit.sources.push(source);
+                return;
+            }
+            const item = { name: n, sources: [source] };
+            index.set(n, item);
+            books.push(item);
+        };
+
+        if (context) {
+            // 角色绑定：酒馆把角色书与附加书合成「角色来源」，顺序也是先基础书后附加书
+            const chars = context.characters || [];
+            const chid = context.characterId;
+            const char = (chid != null && chars[chid]) || null;
+            const baseWorld = char && char.data && char.data.extensions && char.data.extensions.world;
+            push(baseWorld, '角色绑定');
+            // 对话绑定：chat_metadata.world_info 就是书名字符串（world-info.js:94 的 METADATA_KEY）
+            const cm = context.chatMetadata || {};
+            push(cm.world_info, '对话绑定');
+            // persona：酒馆只认 power_user.persona_description_lorebook 这一个全局字段，
+            // 不看 persona_descriptions[头像].connections——那是另一套未接线的设置
+            const pu = context.powerUserSettings || {};
+            push(pu.persona_description_lorebook, 'persona');
+        }
+
+        const wi = await readWorldInfoSettings();
+        if (!wi.ok) {
+            warn(`世界书：${wi.reason}，全局勾选与本角色附加书这一轮读不到，只能用角色绑定、对话绑定与 persona 三处`);
+        } else {
+            for (const n of wi.globalSelect) push(n, '全局勾选');
+            const key = charLoreKeyOf(context && context.characterId);
+            // 2026-11-19 修：原来只按头像名（去扩展名）精确比，比不中就整本附加书都读不到；
+            // 现在先精确比，再退回不分大小写、去掉扩展名的宽容比——键的形式随角色卡来源不同，
+            // 酒馆自己用 getCharaFilename 生成，我们这边只能尽力对。
+            const normKey = (x) => String(x || '').trim().replace(/.[^/.]+$/, '').toLowerCase();
+            const wantKey = normKey(key);
+            const mine = key
+                ? (wi.charLore.find(e => e && e.name === key)
+                    || (wantKey ? wi.charLore.find(e => e && normKey(e.name) === wantKey) : null))
+                : null;
+            if (mine && Array.isArray(mine.extraBooks)) {
+                for (const n of mine.extraBooks) push(n, '角色附加书');
+            }
+            if (key) debug(`世界书：charLore 匹配键=${key}，命中附加书 ${mine ? (mine.extraBooks || []).length : 0} 本`);
+        }
+
+        if (!books.length) debug('世界书：五个来源都没有书');
+        else debug('世界书来源：' + books.map(b => `${b.name}(${b.sources.join('/')})`).join('、'));
+        return books;
+    }
+
+    /**
+     * 把书单按来源写成一行（需求 §8 / 验收 3 要求「五个来源的书都在」）。
+     * 没有书的那一项也要写「无」——用户看不到 persona 那一行，就不知道是漏读了还是没设。
+     */
+    function describeBookSources(bookList) {
+        const order = ['角色绑定', '角色附加书', '对话绑定', '全局勾选', 'persona'];
+        const bySource = new Map();
+        for (const b of bookList || []) {
+            for (const s of b.sources || []) {
+                if (!bySource.has(s)) bySource.set(s, []);
+                if (bySource.get(s).indexOf(b.name) < 0) bySource.get(s).push(b.name);
+            }
+        }
+        const parts = order.map(s => `${s}「${(bySource.get(s) || []).length ? bySource.get(s).join('」/「') : '无'}」`);
+        // 兜底：将来加了新来源名，别在这一行里被吞掉
+        for (const [s, names] of bySource) {
+            if (order.indexOf(s) < 0) parts.push(`${s}「${names.join('」/「')}」`);
+        }
+        return parts.join('、');
+    }
+
+    // ---------- 条目筛选（蓝灯 / 绿灯） ----------
+
+    /** 正文规范化：只用来算哈希，不改变实际带进去的正文 */
+    function normalizeForHash(text) {
+        return String(text || '').replace(/\r\n?/g, '\n').replace(/\s+/g, ' ').trim();
+    }
+
+    /**
+     * 条目正文的稳定短标识：规范化后取 sha256 的前 64 位 hex。
+     * 用 sha256 而不是自造的 FNV（hashString 那个）：屏蔽项会被用户手抄到设置里，
+     * 哈希要跨设备、跨浏览器稳定，还得足够长到不会撞。
+     * sha256 走 WebCrypto，拿不到时退回 FNV 结果并补齐长度，保证字段形状不变。
+     */
+    async function textHash(text) {
+        const norm = normalizeForHash(text);
+        if (!norm) return '';
+        const subtle = (typeof crypto !== 'undefined' && crypto && crypto.subtle) || null;
+        if (subtle) {
+            try {
+                const buf = await subtle.digest('SHA-256', new TextEncoder().encode(norm));
+                const bytes = new Uint8Array(buf);
+                let hex = '';
+                for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
+                return hex.slice(0, WB_HASH_LEN);
+            } catch (e) {
+                debug(`世界书：sha256 计算失败，改用简易哈希：${e.message}`);
+            }
+        }
+        const pad = '0'.repeat(WB_HASH_LEN);
+        return (hashString(norm) + pad).slice(0, WB_HASH_LEN);
+    }
+
+    /**
+     * 判断一条世界书条目是否该当蓝灯拼进生成上下文。
+     * 只取蓝灯（constant: true，无条件常驻），并剔除几类技术条目：
      *   - TavernDB-ACU-*：shujuku 自动导出的表格副本与包裹标记，
      *     扩展已通过 collectSheetsFromChat 单独读表，拼进来是重复
      *   - [mvu_update]* / 变量列表：变量更新格式说明，只服务于主对话的 MVU，不产生剧情设定
@@ -532,6 +794,18 @@
     function shouldIncludeWorldEntry(entry) {
         if (!entry) return false;
         if (!entry.constant) return false;
+        return technicalEntryOk(entry);
+    }
+
+    /** 绿灯条目（非蓝灯、未禁用）在技术上是否可用：排除项与蓝灯共用一套 */
+    function shouldIncludeTriggeredEntry(entry) {
+        if (!entry) return false;
+        if (entry.constant) return false;
+        return technicalEntryOk(entry);
+    }
+
+    /** 不受蓝绿灯影响的通用排除：本扩展条目、shujuku 导出、变量说明、EJS 模板、空正文 */
+    function technicalEntryOk(entry) {
         if (entry.disable) return false;
         const comment = String(entry.comment || '');
         const content = String(entry.content || '');
@@ -546,90 +820,568 @@
         return true;
     }
 
-    /** 从世界书数据里筛出常驻条目，按 order 升序，返回 {entries, dropped} */
-    function pickWorldEntries(data) {
-        const all = Object.values((data && data.entries) || {});
-        const kept = [];
-        let dropped = 0;
-        for (const e of all) {
-            if (shouldIncludeWorldEntry(e)) {
-                kept.push({
-                    uid: e.uid,
-                    comment: String(e.comment || ''),
-                    order: Number(e.order) || 0,
-                    content: String(e.content || '').trim(),
-                });
-            } else if (e && e.constant && !e.disable) {
-                dropped++;
-            }
-        }
-        kept.sort((a, b) => (a.order - b.order) || (a.uid - b.uid));
-        return { entries: kept, dropped };
-    }
-
-    /** 把常驻条目拼成一段文本，超字数上限时按 order 顺序截断 */
-    function buildWorldBookBlock(entries, maxChars) {
-        const lines = [];
-        let used = 0;
-        let kept = 0;
-        let truncated = false;
-        const cap = Number(maxChars) || 0;
-        for (const e of entries) {
-            const piece = `〔${e.comment || '未命名'}〕\n${e.content}`;
-            if (cap > 0 && used + piece.length > cap) { truncated = true; break; }
-            lines.push(piece);
-            used += piece.length;
-            kept++;
-        }
-        return { text: lines.join('\n\n'), used, kept, truncated };
+    /** 条目正文里参与匹配的关键词列表（酒馆的 key 是字符串数组） */
+    function entryKeys(entry) {
+        const raw = entry && entry.key;
+        if (Array.isArray(raw)) return raw.map(k => String(k || '')).filter(k => k);
+        if (typeof raw === 'string') return raw.split(',').map(k => k.trim()).filter(k => k);
+        return [];
     }
 
     /**
-     * 读角色世界书的常驻条目，失败返回 null 并写 warn。
-     * 返回 {bookName, text, kept, dropped, truncated, used}
+     * 把条目整理成内部统一形状。字数按正文 trim 后的长度算，
+     * 与日志里报的字数是同一个口径（不把备注名算进去）。
      */
-    async function loadWorldBookContext() {
-        const s = getSettings();
-        if (!s.worldbook || s.worldbook.enabled === false) {
-            debug('世界书：设置里已关闭，本次不带设定');
-            return null;
-        }
-        const bookName = getCharacterBookName();
-        if (!bookName) {
-            debug('世界书：当前角色没有绑定世界书');
-            return null;
-        }
-        let data;
-        try {
-            data = await readWorldBook(bookName);
-        } catch (e) {
-            error(`角色世界书「${bookName}」读取失败，本次生成将不含任何设定：${e.message}。`
-                + '生成结果很可能与世界观不符，请检查世界书是否存在，或酒馆本身是否连得上');
-            return null;
-        }
-        const total = Object.keys((data && data.entries) || {}).length;
-        const picked = pickWorldEntries(data);
-        debug(`世界书「${bookName}」共 ${total} 条，筛选后保留 ${picked.entries.length} 条、剔除 ${picked.dropped} 条`);
-        if (!picked.entries.length) {
-            warn(`角色世界书「${bookName}」有 ${total} 条但筛不出可用的常驻条目，本次生成不含设定`);
-            return null;
-        }
-        const built = buildWorldBookBlock(picked.entries, s.worldbook.maxChars);
-        log(`世界书「${bookName}」带入 ${built.kept} 条常驻设定，共 ${built.used} 字`
-            + (picked.dropped ? `，剔除 ${picked.dropped} 条技术或重复条目` : '')
-            + (built.truncated ? `，已达 ${s.worldbook.maxChars} 字上限并截断` : ''));
-        if (built.truncated) {
-            warn(`世界书超出 ${s.worldbook.maxChars} 字上限，后面的条目没有带进去，可在设置里调高上限或精简条目`);
-        }
-        debug(`世界书带入条目：${built.kept ? '' : '（空）'}` + picked.entries.slice(0, built.kept)
-            .map(e => e.comment).join('、'));
+    function toWorkEntry(bookName, uid, entry) {
+        const comment = String(entry && entry.comment || '');
+        const content = String(entry && entry.content || '').trim();
+        const keys = entryKeys(entry);
         return {
-            bookName,
-            text: built.text,
-            kept: built.kept,
-            dropped: picked.dropped,
-            truncated: built.truncated,
-            used: built.used,
+            book: bookName,
+            uid,
+            // 备注名保留原文：比对屏蔽项时拿它做判据，补「未命名条目」前缀会让两边对不上
+            comment,
+            name: comment || `未命名条目 ${uid}`,
+            order: Number(entry && entry.order) || 0,
+            content,
+            length: content.length,
+            keys,
+            // 次级关键词与大小写（2026-11-22 补，需求 §4.3）：
+            // selective=true 且 keysecondary 非空时按 selectiveLogic 判（0=AND ANY、2=NOT ANY）；
+            // 其他档位按主关键词命中即带，并在日志里标注「该条目的次级逻辑未实现」。
+            keysecondary: entryKeys({ key: entry && entry.keysecondary }),
+            caseSensitive: !!(entry && entry.caseSensitive),
+            selective: !!(entry && entry.selective),
+            selectiveLogic: entry && entry.selectiveLogic,
+            // 蓝灯/绿灯标记。屏蔽日志要分开报「其中常驻几条」，
+            // 而屏蔽之后条目已经分不出来源了，所以这个标记得跟着条目走
+            isConstant: !!(entry && entry.constant),
         };
+    }
+    /** 从一本书的数据里按类别挑出条目：蓝灯与绿灯分开 */
+    function classifyBook(bookName, data) {
+        const entries = (data && data.entries) || {};
+        const constants = [];
+        const triggered = [];
+        let total = 0;
+        let disabled = 0;
+        for (const uid of Object.keys(entries)) {
+            const e = entries[uid];
+            if (!e) continue;
+            total++;
+            if (e.disable) { disabled++; continue; }
+            if (e.constant) {
+                if (shouldIncludeWorldEntry(e)) constants.push(toWorkEntry(bookName, uid, e));
+            } else if (shouldIncludeTriggeredEntry(e)) {
+                triggered.push(toWorkEntry(bookName, uid, e));
+            }
+        }
+        return { total, disabled, constants, triggered };
+    }
+
+    /**
+     * 屏蔽判定：uid / 名字 / 正文哈希任一命中就算同一条。
+     * 三个字段是「或」不是「与」——用户可能只记得备注名，也可能只拿到正文。
+     */
+    async function isBlockedEntry(entry, blocked) {
+        if (!blocked || !blocked.length) return false;
+        const uid = String(entry.uid);
+        const name = String(entry.name || '');
+        let hash = '';
+        for (const b of blocked) {
+            if (!b) continue;
+            if (b.uid != null && String(b.uid) === uid) return true;
+            if (b.name && String(b.name) === name) return true;
+            if (b.hash) {
+                if (!hash) hash = await textHash(entry.content);
+                if (String(b.hash) === hash) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 屏蔽项里哪些一条都没对上。设置页要把它们单独列出来，
+     * 否则用户以为屏蔽生效了，实际什么都没挡住。
+     */
+    async function findUnmatchedBlocks(blocked, allEntries) {
+        const out = [];
+        for (const b of blocked || []) {
+            if (!b) continue;
+            let hit = false;
+            for (const e of allEntries) {
+                if (b.uid != null && String(b.uid) === String(e.uid)) { hit = true; break; }
+                if (b.name && String(b.name) === String(e.name)) { hit = true; break; }
+                if (b.hash) {
+                    const h = await textHash(e.content);
+                    if (String(b.hash) === h) { hit = true; break; }
+                }
+            }
+            if (!hit) out.push(b);
+        }
+        return out;
+    }
+
+    /**
+     * 绿灯命中判定（需求 §4.3，2026-11-22 补齐次级词与大小写）。
+     *
+     * 1. 主关键词 `key` 任一出现在语料里 → 命中；
+     * 2. 条目 `selective === true` 且 `keysecondary` 非空时按 `selectiveLogic` 判：
+     *    0 = AND ANY（次级词至少命中一个才带）、2 = NOT ANY（次级词一个都不许命中才带）；
+     *    其他档位（AND ALL / NOT ALL）一期按「主关键词命中即带」，并把条目标进 unsupported，
+     *    由调用方在日志里统一写「该条目的次级逻辑未实现」；
+     * 3. 子串匹配；`caseSensitive: true` 时区分大小写，否则两边都转小写比
+     *    （小写语料由调用方算一次传进来，别让每条条目都 toLowerCase 一遍整段剧情）。
+     *
+     * 返回 { hit, hits, matched, unsupported }。hits / matched 只算主关键词——
+     * 次级词只当门槛，不参与稀有度加权，也不进「命中几个词」的排序。
+     */
+    function matchTriggeredEntry(entry, corpusText, corpusLower) {
+        const keys = entry.keys;
+        if (!keys.length) return { hit: false, hits: 0, matched: [], unsupported: false };
+        const cs = !!entry.caseSensitive;
+        const raw = String(corpusText == null ? '' : corpusText);
+        const hay = cs ? raw : String(corpusLower == null ? raw.toLowerCase() : corpusLower);
+        const test = (k) => {
+            const s = String(k == null ? '' : k);
+            if (!s) return false;
+            return hay.includes(cs ? s : s.toLowerCase());
+        };
+        const matched = keys.filter(test);
+        if (!matched.length) return { hit: false, hits: 0, matched: [], unsupported: false };
+
+        const sec = entry.keysecondary || [];
+        if (!entry.selective || !sec.length) {
+            return { hit: true, hits: matched.length, matched, unsupported: false };
+        }
+        const logic = Number(entry.selectiveLogic);
+        const secHit = sec.filter(test).length;
+        if (logic === 0) return { hit: secHit > 0, hits: matched.length, matched, unsupported: false };
+        if (logic === 2) return { hit: secHit === 0, hits: matched.length, matched, unsupported: false };
+        return { hit: true, hits: matched.length, matched, unsupported: true };
+    }
+    /**
+     * 稀有度权重：一个关键词被越少的条目共用，越说明它专指这条设定。
+     * score += 1/共用条数，只在本轮参与召回的绿灯条目里统计。
+     * 返回 Map<keyword, weight>
+     */
+    function buildRarityWeights(entries) {
+        const count = new Map();
+        for (const e of entries) {
+            for (const k of new Set(e.keys)) {
+                count.set(k, (count.get(k) || 0) + 1);
+            }
+        }
+        const weight = new Map();
+        for (const [k, n] of count) weight.set(k, n > 0 ? 1 / n : 0);
+        return weight;
+    }
+
+    /**
+     * 绿灯四段排序（2026-11-19 一期）：
+     *   1. 稀有度权重高的在前
+     *   2. 命中关键词多的在前
+     *   3. 字数少的在前
+     *   4. uid 升序（跨书时用书名兜底，保证稳定）
+     */
+    function sortTriggered(hits) {
+        return hits.slice().sort((a, b) => {
+            if (b.score !== a.score) return b.score - a.score;
+            if (b.hits !== a.hits) return b.hits - a.hits;
+            if (a.entry.length !== b.entry.length) return a.entry.length - b.entry.length;
+            if (a.entry.book !== b.entry.book) return a.entry.book < b.entry.book ? -1 : 1;
+            const ua = Number(a.entry.uid) || 0;
+            const ub = Number(b.entry.uid) || 0;
+            return ua - ub;
+        });
+    }
+
+    /** 预估 token：中文字数 ÷ 1.5，只用于日志给个量级 */
+    function estimateTokens(chars) {
+        return Math.round((Number(chars) || 0) / 1.5);
+    }
+
+    // ---------- 组装带入内容（2026-11-19 一期）----------
+
+    /**
+     * 蓝灯装填：按 order 降序逐条 unshift，装不下的跳过。
+     *
+     * 为什么不是「从头往下追加到装不下」：order 大的条目在世界书里排得靠前，
+     * 也就更该留在结果的最前面。逐条 unshift 保证最终顺序是 order 从大到小，
+     * 先放进去的（order 大的）留在尾部不被挤出。
+     *
+     * 2026-11-22 措辞修正：跳过装不下的那条会继续尝试后面更小的条目，
+     * 所以丢掉的不一定是「order 最小的」——可能是中间某条大的装不下、
+     * 而比它更小的反而装进去了。日志按实际情况写「装不下的」，不再说「order 最小」。
+     */
+    function fillConstants(entries, budget, maxEntryChars) {
+        const sorted = entries.slice().sort((a, b) => {
+            if (b.order !== a.order) return b.order - a.order;
+            const ua = Number(a.uid) || 0;
+            const ub = Number(b.uid) || 0;
+            return ua - ub;
+        });
+        const picked = [];
+        const overLimit = [];
+        const dropped = [];
+        let used = 0;
+        for (const e of sorted) {
+            if (maxEntryChars > 0 && e.length > maxEntryChars) {
+                overLimit.push(e);
+                continue;
+            }
+            if (used + e.length > budget) {
+                dropped.push(e);
+                continue;
+            }
+            picked.unshift(e);
+            used += e.length;
+        }
+        return { picked, overLimit, dropped, used };
+    }
+
+    /**
+     * 绿灯装填：按已排好序的命中列表往下装，装不下的往后记丢弃。
+     * 单条超限的整条丢，不截半条——截断的设定比没有设定更误导。
+     *
+     * 2026-11-22 按需求 §4.4 改成「从末尾丢」：一旦有一条装不下，它后面（得分更低）的全部丢，
+     * 不再跳过它去捡后面更短的——否则实际带进来的顺序与稀有度排名不一致，日志排序也对不上。
+     */
+    function fillTriggered(hits, budget, maxEntryChars, usedBefore) {
+        const picked = [];
+        const overLimit = [];
+        const dropped = [];
+        let used = usedBefore;
+        let full = false;
+        for (const h of hits) {
+            const e = h.entry;
+            if (maxEntryChars > 0 && e.length > maxEntryChars) {
+                overLimit.push(e);
+                continue;
+            }
+            if (full || used + e.length > budget) {
+                full = true;
+                dropped.push(e);
+                continue;
+            }
+            picked.push(e);
+            used += e.length;
+        }
+        return { picked, overLimit, dropped, used };
+    }
+
+    /** 把条目列表拼成最终文本，每条一行〔备注名〕+ 正文，条与条之间空一行 */
+    function joinEntries(entries) {
+        return entries.map(e => `〔${e.name}〕\n${e.content}`).join('\n\n');
+    }
+
+    /**
+     * 一次完整的设定取用：四来源汇总 → 逐本读 → 分类 → 屏蔽 → 命中 → 排序 → 预算 → 组装。
+     *
+     * 返回结构化结果，不再用 null 表示失败：
+     *   { ok, text, used, kept, tokens, budget, emptyKind, message, detail }
+     * emptyKind 用来区分「为什么没带进来」，设置页与结果区都要按它出不同的话：
+     *   'disabled'   设置里关了
+     *   'no-book'    五个来源都没有书
+     *   'read-fail'  有书但一本都没读成
+     *   'no-entry'   有书有内容，但一条可用条目都没有（全被排除/屏蔽/超限）
+     *   'no-hit'     有可用条目，但绿灯一条都没命中
+     *   'dropped'    命中过，但全被预算或单条上限丢掉
+     */
+    async function loadWorldBookContext(options) {
+        const s = getSettings();
+        const wb = s.worldbook || {};
+        const resolved = Object.assign({
+            budget: clampMaxChars(wb.maxChars),
+            maxEntryChars: clampMaxEntryChars(wb.maxEntryChars, clampMaxChars(wb.maxChars)),
+        }, options || {});
+        const blocked = Array.isArray(wb.blockedEntries) ? wb.blockedEntries : [];
+        const result = {
+            ok: false,
+            text: '',
+            used: 0,
+            kept: 0,
+            keptList: [],
+            tokens: 0,
+            budget: resolved.budget,
+            emptyKind: '',
+            message: '',
+            detail: {},
+        };
+
+        if (wb.enabled === false) {
+            debug('世界书：设置里已关闭，本次不带设定');
+            return Object.assign(result, { emptyKind: 'disabled' });
+        }
+
+        // 一、书单
+        const bookList = await collectWorldBooks();
+        if (!bookList.length) {
+            result.emptyKind = 'no-book';
+            result.message = '当前对话没有任何世界书：角色没绑书、对话没绑书、没勾全局书、persona 也没设描述书';
+            // 2026-11-22：失败路径也要打书单行——排障时最需要的就是「到底去读了哪几本」，
+            // 以前只有成功路径打，出问题时反而是空的（验收 3 也因此判不了）
+            log('世界书取用：书目 0 本（角色绑定「无」、角色附加书「无」、对话绑定「无」、全局勾选「无」、persona「无」）');
+            debug('世界书：' + result.message);
+            return result;
+        }
+
+        // 二、逐本读
+        const constants = [];
+        const triggered = [];
+        const all = [];
+        const failed = [];
+        let totalEntries = 0;
+        let disabledEntries = 0;
+        for (const info of bookList) {
+            let data;
+            try {
+                data = await readWorldBook(info.name);
+            } catch (e) {
+                failed.push({ name: info.name, reason: e.message });
+                continue;
+            }
+            const cls = classifyBook(info.name, data);
+            totalEntries += cls.total;
+            disabledEntries += cls.disabled;
+            for (const e of cls.constants) { e.sources = info.sources; constants.push(e); all.push(e); }
+            for (const e of cls.triggered) { e.sources = info.sources; triggered.push(e); all.push(e); }
+        }
+        result.detail = {
+            books: bookList.map(b => ({ name: b.name, sources: b.sources })),
+            failed,
+            totalEntries,
+            disabledEntries,
+            constantCount: constants.length,
+            triggeredCount: triggered.length,
+        };
+
+        if (failed.length) {
+            warn('世界书：' + failed.map(f => `「${f.name}」${f.reason}`).join('；')
+                + '。这些书本次没有带上，请确认它们还在酒馆的世界书列表里');
+        }
+        if (!constants.length && !triggered.length) {
+            result.emptyKind = failed.length === bookList.length ? 'read-fail' : 'no-entry';
+            result.message = failed.length === bookList.length
+                ? `这次要读的 ${bookList.length} 本书全都读取失败，一本都没读成`
+                : `读了 ${bookList.length - failed.length} 本书共 ${totalEntries} 条，没有一条能用的（已排除事件条目、shujuku 导出、变量说明、禁用条目与空正文）`;
+            // 同样：失败也要有书单行，并写清哪本失败、为什么
+            log(`世界书取用：书目 ${bookList.length} 本（${describeBookSources(bookList)}），`
+                + `读取失败 ${failed.length} 本，可用条目 0 条`
+                + (failed.length ? '；失败原因：' + failed.map(f => `「${f.name}」${f.reason}`).join('；') : ''));
+            debug('世界书：' + result.message);
+            return result;
+        }
+
+        // 三、屏蔽
+        const blockedOut = [];
+        const constantsLeft = [];
+        for (const e of constants) {
+            if (await isBlockedEntry(e, blocked)) blockedOut.push(e);
+            else constantsLeft.push(e);
+        }
+        const triggeredLeft = [];
+        for (const e of triggered) {
+            if (await isBlockedEntry(e, blocked)) blockedOut.push(e);
+            else triggeredLeft.push(e);
+        }
+
+        // 四、命中与排序
+        const corpusText = String(resolved.corpus || '');
+        // 小写语料只算一次：每条条目都 toLowerCase 一遍整段剧情太浪费
+        const corpusLower = corpusText.toLowerCase();
+        // 稀有度在「参与召回的条目」里统计：蓝灯 + 绿灯（需求 §4.4），被屏蔽的不算—
+        // 把 ACU / EJS 算进来会稀释真设定，但蓝灯的关键词同样是这本书的一部分，不能漏
+        const weights = buildRarityWeights(constantsLeft.concat(triggeredLeft));
+        const hits = [];
+        const unsupportedLogic = [];
+        for (const e of triggeredLeft) {
+            const m = matchTriggeredEntry(e, corpusText, corpusLower);
+            if (!m.hit) continue;
+            if (m.unsupported) unsupportedLogic.push(e.name);
+            let score = 0;
+            for (const k of m.matched) score += weights.get(k) || 0;
+            hits.push({ entry: e, hits: m.hits, matched: m.matched, score });
+        }
+        const sortedHits = sortTriggered(hits);
+
+        // 五、预算
+        const constFill = fillConstants(constantsLeft, resolved.budget, resolved.maxEntryChars);
+        const trigFill = fillTriggered(sortedHits, resolved.budget, resolved.maxEntryChars, constFill.used);
+
+        const pieces = constFill.picked.concat(trigFill.picked);
+        const used = trigFill.used;
+        result.used = used;
+        result.kept = pieces.length;
+        result.keptList = pieces;
+        result.tokens = estimateTokens(used);
+        result.text = joinEntries(pieces);
+        result.detail = Object.assign(result.detail, {
+            blocked: blockedOut.length,
+            constantPicked: constFill.picked.length,
+            triggeredPicked: trigFill.picked.length,
+            constantOverLimit: constFill.overLimit,
+            triggeredOverLimit: trigFill.overLimit,
+            constantDropped: constFill.dropped,
+            triggeredDropped: trigFill.dropped,
+            sortedHits,
+            overLimit: constFill.overLimit.concat(trigFill.overLimit),
+            dropped: constFill.dropped.concat(trigFill.dropped),
+        });
+
+        // 六、判定「为什么没带进来」（2026-11-22 按需求 §9 的三分类重写：
+        //     没有可筛条目 / 有可筛但没命中 / 命中但全被丢掉——三类修法不同，不能合成一句）
+        const overLimitCount = result.detail.overLimit.length;
+        const usableCount = constantsLeft.length + triggeredLeft.length;
+        if (!pieces.length) {
+            if (!usableCount) {
+                result.emptyKind = 'no-entry';
+                result.message = blockedOut.length
+                    ? `读了 ${bookList.length - failed.length} 本书，可用的 ${blockedOut.length} 条设定全被屏蔽了，本次没有可筛的条目`
+                    : `读了 ${bookList.length - failed.length} 本书共 ${totalEntries} 条，按排除项过滤后没有一条能用的`;
+            } else if (!sortedHits.length) {
+                result.emptyKind = 'no-hit';
+                result.message = `读了 ${bookList.length - failed.length} 本书，可用设定 ${usableCount} 条`
+                    + `（蓝灯 ${constantsLeft.length} 条、绿灯 ${triggeredLeft.length} 条），`
+                    + `但没有一条被最近楼层、事件名、框架提示或目的里的词命中`;
+            } else {
+                result.emptyKind = 'dropped';
+                result.message = `命中了 ${sortedHits.length} 条设定，但一条都没装进去：`
+                    + (overLimitCount ? `${overLimitCount} 条超过单条上限 ${resolved.maxEntryChars} 字，` : '')
+                    + `合计需要 ${sortedHits.reduce((n, h) => n + h.entry.length, 0)} 字，预算只有 ${resolved.budget} 字`;
+            }
+            debug('世界书：' + result.message);
+            return result;
+        }
+
+        // 七、日志（带入名单是验收的唯一依据）
+        result.ok = true;
+        result.message = `带入 ${pieces.length} 条设定，共 ${used} 字`;
+        const pct = resolved.budget ? Math.round(used / resolved.budget * 100) : 0;
+        const constChars = constantsLeft.reduce((n, e) => n + e.length, 0);
+        const hitChars = hits.reduce((n, h) => n + h.entry.length, 0);
+        // 书目与来源（需求 §8 / 验收 3）必须走 log 不能走 debug：debug 只在设置里开了开关才进日志，
+        // 验收时翻日志会什么都看不到（2026-11-22 修）
+        log(`世界书取用：书目 ${bookList.length - failed.length} 本（${describeBookSources(bookList)}），`
+            + `共 ${totalEntries} 条（禁用 ${disabledEntries} 条），`
+            + `可用蓝灯 ${constantsLeft.length} 条 ${constChars} 字、绿灯 ${triggeredLeft.length} 条，`
+            + `命中 ${hits.length} 条 ${hitChars} 字` + (failed.length ? `；读取失败 ${failed.length} 本` : ''));
+        const corpus = resolved.corpusParts || {};
+        // 2026-11-22 修：这里原来用中文标签当键去取（corpus['最近楼层']），而 corpusParts 的键是
+        // recent / eventName / hint / goal，取不到就一律显示 0 字——日志「扫描语料全 0」但实际有命中，
+        // 就是这个 bug。改成标签与键配对，并按需求 §8 把没填的标出来。
+        const corpusLine = [['最近楼层', 'recent'], ['事件名', 'eventName'], ['框架提示', 'hint'], ['目的', 'goal']]
+            .map(([label, k]) => {
+                const v = String(corpus[k] || '');
+                return `${label} ${v.length} 字${v ? '' : '（未填，已跳过）'}`;
+            }).join('、');
+        log(`世界书带入名单（共 ${pieces.length} 条，合计 ${used} 字，约 ${result.tokens} token，`
+            + `已用 ${pct}%，预算 ${resolved.budget} 字）：`
+            + pieces.map(e => `\n  · ${e.name} ${e.length} 字${e.sources ? `（${e.sources.join('/')}）` : ''}`).join(''));
+        log(`世界书扫描语料：${corpusLine}；扫描楼数 ${resolved.matchFloors || 0} 楼（不进提示词）`);
+        if (pct >= 80) {
+            // 需求 §8：预算使用率超 80% 用 warn——快到上限时得让人看见，不然下一次就静默丢条目了
+            warn(`世界书预算已用 ${pct}%（${used}/${resolved.budget} 字），再调大命中范围或条目数会撞上限`);
+        }
+        if (unsupportedLogic.length) {
+            log(`世界书次级逻辑未实现：${unsupportedLogic.length} 条条目的 selectiveLogic 既不是 AND ANY 也不是 NOT ANY，`
+                + `按「主关键词命中即带」处理（${unsupportedLogic.join('、')}）`);
+        }
+        if (blockedOut.length) {
+            // 屏蔽掉的单独记账，不并进「超限丢弃」：一个是你自己划掉的，一个是预算不够砍的，
+            // 混在一起报就分不清该调哪个参数（需求 §4.5.1 点名要这样分）
+            const blockedChars = blockedOut.reduce((n, e) => n + e.length, 0);
+            const blockedConst = blockedOut.filter(e => e.order != null && e.isConstant).length;
+            log(`世界书屏蔽 ${blockedOut.length} 条 / ${blockedChars} 字（其中常驻 ${blockedConst} 条）`
+                + blockedOut.map(e => `\n  · ${e.name} ${e.length} 字`).join(''));
+        }
+        if (overLimitCount) {
+            warn(`世界书单条超限：${overLimitCount} 条超过 ${resolved.maxEntryChars} 字没带进去`
+                + result.detail.overLimit.map(e => `\n  · ${e.name} ${e.length} 字`).join('')
+                + '，可调高单条上限，或把这条设定拆成几条');
+        }
+        // 蓝灯与绿灯的超预算分开报（需求 §8）：两者丢的规则不同——蓝灯按 order 降序逐条尝试、
+        // 装不下的跳过；绿灯按稀有度从末尾丢。该调的参数也不一样，
+        // 合成一句「世界书超预算」等于没说是谁的预算没了
+        if (constFill.dropped.length) {
+            warn(`世界书蓝灯超预算：${constFill.dropped.length} 条装不进 ${resolved.budget} 字预算`
+                + constFill.dropped.map(e => `\n  · ${e.name} order=${e.order} ${e.length} 字`).join('')
+                + '（按 order 降序依次尝试，装不下的跳过，其后更小的条目仍可能装入）'
+                + '，可调高预算，或去设置页把用不上的常驻条目屏蔽掉');
+        }
+        if (trigFill.dropped.length) {
+            warn(`世界书绿灯超预算：按稀有度排序从末尾丢弃 ${trigFill.dropped.length} 条（预算 ${resolved.budget} 字）`
+                + trigFill.dropped.map(e => `\n  · ${e.name} ${e.length} 字`).join('')
+                + '，可调高预算或精简条目');
+        }
+        return result;
+    }
+
+
+    /**
+     * 把这次世界书取用的结论写进结果区（2026-11-19 一期）。
+     *
+     * 需求点名的三类提示——单条超限、筛完为空、蓝灯超预算——必须在三处都看得见：
+     * 日志、设置页、生成面板结果区。日志是给排障的，设置页是给配参数时看的，
+     * 结果区才是「刚生成完，我当场要知道这次带了什么」的那一处。
+     * 所以这里不重新判断，只把 loadWorldBookContext 已经算好的结论翻译成一句话
+     * ——判断逻辑只留一份，免得两处口径对不上。
+     */
+    function describeWorldBookOutcome(info) {
+        if (!info) return '';
+        if (info.ok) {
+            const pct = info.budget ? Math.round(info.used / info.budget * 100) : 0;
+            let s = `这次带了 ${info.kept} 条设定，共 ${info.used} 字（约 ${info.tokens} token，已用 ${pct}%）`;
+            const extra = [];
+            if (info.overLimit && info.overLimit.length) extra.push(`${info.overLimit.length} 条超单条上限`);
+            if (info.dropped && info.dropped.length) extra.push(`${info.dropped.length} 条超预算被丢`);
+            if (info.blocked) extra.push(`屏蔽 ${info.blocked} 条`);
+            if (extra.length) s += '；' + extra.join('，');
+            return s;
+        }
+        const shown = info.message || '';
+        switch (info.emptyKind) {
+            case 'disabled':
+                return '世界书读取已关闭，这次没有带任何设定。';
+            case 'no-book':
+                return '这次没有任何世界书可读：角色没绑书、对话没绑书、没勾全局书、persona 也没设描述书。';
+            // 2026-11-22：下面四类改成「有 message 就直接用 message」。
+            // 原来是把固定前缀 + message 拼起来，而 message 本身就写全了原因，
+            // 结果出现「有可用的设定，但没有一条被…命中。读了 1 本书，可用设定 118 条…」这种重复。
+            case 'read-fail':
+                return shown || '世界书读取失败，这次没有带设定。';
+            case 'no-entry':
+                return shown || '读了世界书，但没有一条能用的（事件条目、shujuku 导出、变量说明、禁用条目都排除了）。';
+            case 'no-hit':
+                return shown || '有可用的设定，但没有一条被最近楼层、事件名、框架提示或目的里的词命中。';
+            case 'dropped':
+                return shown || '命中了设定，但一条都没装进去。';
+            default:
+                return shown || '世界书：没有可用设定';
+        }
+    }
+
+    /**
+     * 设定总量上限的规整：低于下限一律顶到下限，空值回默认。
+     * 「0 = 不限」这个语义在 2026-11-19 一期废掉：不限等于把整本书塞进提示词，
+     * 用户以为是「都带上」，实际是把上下文挤爆，所以最小值钉死在 5000。
+     */
+    function clampMaxChars(raw) {
+        const n = Math.round(Number(raw));
+        if (!Number.isFinite(n) || n <= 0) return WB_MAX_CHARS_DEFAULT;
+        return Math.max(WB_MAX_CHARS_MIN, n);
+    }
+
+    /**
+     * 单条上限的规整：不得大于总量预算的一半。
+     * 单条就吃掉大半预算的话，剩下的条目全被挤掉，日志看着像「带了 1 条」，
+     * 其实是被一条霸占了。保存时由 UI 侧拒绝并说明，这里只做最后一次兜底。
+     */
+    function clampMaxEntryChars(raw, maxChars) {
+        const budget = clampMaxChars(maxChars);
+        const half = Math.floor(budget / 2);
+        const n = Math.round(Number(raw));
+        const base = Number.isFinite(n) && n > 0 ? n : WB_MAX_ENTRY_CHARS_DEFAULT;
+        return Math.max(WB_MAX_ENTRY_CHARS_MIN, Math.min(base, half));
     }
 

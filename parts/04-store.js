@@ -31,9 +31,11 @@
         s.tracker = Object.assign({}, DEFAULT_SETTINGS.tracker, s.tracker || {});
         s.retention = Object.assign({}, DEFAULT_SETTINGS.retention, s.retention || {});
         s.memory = Object.assign({}, DEFAULT_SETTINGS.memory, s.memory || {});
-        // 后加的两组也要补：老对话的设置里没有这两项，
+        // 后加的一组也要补：老对话的设置里没有这一项，
         // 不补的话 s.worldbook 是 undefined，下面直接读 .maxChars 会抛异常
+        // （2026-11-22：llm 嵌套组合并已随「LLM 选条目」拆出一期一并删除）
         s.worldbook = Object.assign({}, DEFAULT_SETTINGS.worldbook, s.worldbook || {});
+        if (!Array.isArray(s.worldbook.blockedEntries)) s.worldbook.blockedEntries = [];
         s.preset = Object.assign({}, DEFAULT_SETTINGS.preset, s.preset || {});
         return s;
     }

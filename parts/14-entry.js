@@ -35,6 +35,9 @@
         try {
             context.eventSource.on(context.eventTypes.CHAT_CHANGED, () => {
                 healEntryUids().catch(e => warn('校正条目位置失败', e));
+                // 2026-11-19：换对话或换角色，能读到的世界书可能整本不一样，内存里那份条目快照必须作废。
+                // 这是「点屏蔽不再重读」之后仅剩的三处重读时机之一（另两处：点刷新、本扩展写完书）。
+                reloadWorldBookEntries('换对话或换角色');
                 if (S.panelEl && S.panelEl.classList.contains('eo-open')) renderPanel();
             });
         } catch (e) {
@@ -108,7 +111,32 @@
         findEventEntryUid,
         commentMatchesEvent,
         getCharacterBookName,
+        pickWriteWorldBook,
+        loadWorldBookContext,
+        collectWorldBooks,
+        readWorldInfoSettings,
+        readWorldBook,
+        clearWorldBookCache,
+        beginWorldBookSession,
+        rememberWorldBookResult,
+        getLastWorldBookResult,
+        describeBookSources,
+        textHash,
+        clampMaxChars,
+        clampMaxEntryChars,
+        findUnmatchedBlocks,
+        describeWorldBookOutcome,
         collectSheetsFromChat,
+        collectSettingsEntries,
+        pullBlockedText,
+        // 2026-11-19：屏蔽条目的增删与「重读世界书」的时机收口，留给测试与排障直接调。
+        addBlockedEntry,
+        removeBlockedEntryAt,
+        removeBlockedEntry,
+        peekEntriesSnapshot,
+        entriesForLookup,
+        reloadWorldBookEntries,
+        computeSettingsEntries,
         // 2026-11-10 排障入口（只读，不改任何东西）：
         // __debugState()      看忙碌、待选、进度这些运行状态；
         // __chainPrompt(pos)  打印第 pos 个节点最终发出去的提示词全文，

@@ -28,7 +28,9 @@
     // 这个数字会被三处用到：设置页输入框、转述开关的折半/倍增、生成时读楼。
     // 三处各自默认值或各自兜底过，就会出现「界面显示 15、实际读了别的」这种对不上的情况，
     // 所以统一走这一对函数。
-    const FLOORS_DEFAULT = 15;
+    // 2026-11-19 一期：默认从 15 改成 8，与 DEFAULT_SETTINGS.memory.recentFloors 同步改，
+    // 两处对不上就会重演「界面显示一个数、实际读另一个数」的老问题
+    const FLOORS_DEFAULT = 8;
     const FLOORS_MIN = 1;
     const FLOORS_MAX = 100;
     /**

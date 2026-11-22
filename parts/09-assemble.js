@@ -210,10 +210,11 @@
     }
 
     /** 收集上下文三个部分 */
-    async function gatherContext(event) {
+    async function gatherContext(event, prefs) {
         const s = getSettings();
         const resolved = resolveAdapter();
         debug(`拼装上下文：适配器=${resolved.adapter.id}，降级=${!!resolved.degraded}`);
+        const wbCfg = s.worldbook || {};
         const out = {
             stateCard: buildStateCard(event),
             worldBook: '',
@@ -221,21 +222,58 @@
             jiyaoDetail: '',
             recentChat: '',
             adapterId: resolved.adapter.id,
+            worldBookInfo: null,
         };
 
-        // 第一层半：角色世界书的常驻设定（蓝灯）。generateRaw 不自动带世界书，必须自己拼
-        step('读取角色世界书');
+        // 第一层半：世界书设定。generateRaw 不自动带世界书，必须自己拼。
+        // 扫描语料是四项：最近楼层 + 事件名 + 框架提示 + 目的，空项跳过。
+        // 读楼层用的是 worldbook.matchFloors（只用于匹配、不进提示词），
+        // 与 memory.recentFloors（进提示词）是两个独立参数，不能互相顶替。
+        step('读取世界书');
         try {
-            const wb = await loadWorldBookContext();
-            if (wb) {
+            const matchFloors = clampFloors(wbCfg.matchFloors);
+            const matchChat = await collectRecentFloors(matchFloors);
+            const corpusParts = {
+                recent: matchChat,
+                eventName: String((event && event.name) || (prefs && prefs.eventName) || '').trim(),
+                hint: String((prefs && prefs.promptHint) || '').trim(),
+                goal: String((prefs && prefs.goal) || '').trim(),
+            };
+            const corpus = [corpusParts.recent, corpusParts.eventName, corpusParts.hint, corpusParts.goal]
+                .filter(x => x).join('\n\n');
+            const wb = await loadWorldBookContext({
+                corpus,
+                corpusParts,
+                matchFloors,
+            });
+            out.worldBookInfo = {
+                ok: wb.ok,
+                emptyKind: wb.emptyKind,
+                message: wb.message,
+                kept: wb.kept,
+                used: wb.used,
+                tokens: wb.tokens,
+                budget: wb.budget,
+                // 结果区要把「丢了几条、屏蔽几条、模型挑没挑」说清楚，
+                // 只留四个数字的话，用户在面板上看不到为什么少了条目
+                overLimit: (wb.detail && wb.detail.overLimit) || [],
+                dropped: (wb.detail && wb.detail.dropped) || [],
+                blocked: (wb.detail && wb.detail.blocked) || 0,
+            };
+            if (wb.ok) {
                 out.worldBook = wb.text;
-                step(`世界书已载入：${wb.kept} 条常驻设定，${wb.used} 字`);
+                step(`世界书已载入：${wb.kept} 条设定，${wb.used} 字`);
             } else {
-                step('世界书：未启用或没有可用条目');
+                step(wb.message || '世界书：没有可用设定');
             }
+            // 设置页要能显示"上次取用怎么了"（需求 §9.2 三处提示里的设置页那一处）
+            rememberWorldBookResult(out.worldBookInfo);
         } catch (e) {
             warn('世界书带入失败，本次不带设定', e);
             step('世界书读取失败，已跳过');
+            out.worldBookInfo = { ok: false, emptyKind: 'read-fail', message: `世界书读取失败：${e.message}` };
+            // 失败也要记一笔，否则设置页那行还停在上一次成功的结果上，看起来像这次也正常
+            rememberWorldBookResult(out.worldBookInfo);
         }
 
         // 第二层：记忆召回
