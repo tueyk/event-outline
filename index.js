@@ -9,7 +9,7 @@
     'use strict';
 
     const MODULE = 'event_outline';
-    const VERSION = '0.2.0';
+    const VERSION = '0.2.1';
     const ENTRY_PREFIX = '▸事件｜';
     // 待选事件最多留几个：生成不再直接写世界书，草稿得有个上限。
     // 2026-11-10 危晓定：改成可配置，默认 5。上限放在设置页「待选上限」里。
@@ -84,8 +84,22 @@
             // 有些卡里玩家的输入只是给 AI 的指令，AI 楼会把用户楼的内容转述一遍，
             // 两份都读就是同一件事读了两遍，既浪费 token 又让模型以为发生了两次。
             narrationMode: false,
+            // 2026-11-22 二期：纪要取用三模式（需求 §5.3、§10）
+            // follow = 跟随 shujuku 生效模式（classic → 总结模式，其余 → 精选模式）
+            jiyaoMode: 'follow',
+            // 点名模式下最多给多少条概览。2026-11-22 二期：这个键已不参与取用——
+            // 精选模式的目录改由 jiyaoCatalogRows 管，且取的是「最近 N 条」而不是开头。
+            // 保留它是为了老设置文件里已有的值不报错，界面上也不再显示
             jiyaoOverviewMax: 60,
             jiyaoRecentRows: 30,
+            // 精选模式铺多少条纪要目录（§7.4.1）
+            jiyaoCatalogRows: 100,
+            // 精读时带不带「重要对话」列（§10）
+            jiyaoIncludeTalk: true,
+            // 精选模式的纪要正文总字数上限；总结模式与固定窗口不受它约束（§7.5、§10）
+            jiyaoMaxDetailChars: 12000,
+            // 表识别的人工指定：{ sheet_xxx: 'chronicle' | 'global' | … }（§4.5）
+            sheetManualMap: {},
         },
         // M16 事件链（2026-11-09）
         chain: {
@@ -4571,6 +4585,9 @@
      */
     function beginWorldBookSession() {
         worldBookCache.clear();
+        // 2026-11-22 二期：纪要取用结果也按「一轮生成」作废，别把上一轮的状态表/纪要
+        // 当成这一轮的（键里已有楼层数与设置，这里是更早的一道闸）
+        if (typeof resetJiyaoMemo === 'function') resetJiyaoMemo();
     }
 
     /**
@@ -5928,6 +5945,14 @@
         crossfire: '交火',
     };
 
+    /** 纪要取用三模式的名字（2026-11-22 二期，需求 §5.3） */
+    const JIYAO_MODE_LABEL = {
+        follow: '跟随',
+        summary: '总结模式',
+        pick: '精选模式',
+        window: '固定窗口',
+    };
+
     /** 从楼层里收集 sheet 数据，返回 Map<sheetKey, sheet> */
     function collectSheetsFromChat() {
         const context = ctx();
@@ -6018,19 +6043,159 @@
         }
     }
 
-    /** 按名字找纪要表（不按 key，见设计 §4.3） */
-    function findChronicleSheet(sheets) {
-        for (const sheet of sheets.values()) {
-            if (sheet && sheet.name === CHRONICLE_NAME) return sheet;
+    // ==================== 5.1 表识别（二期，2026-11-22） ====================
+    // 需求：docs-repo/02_需求/20261116-1817-危晓-二期-shujuku适配-需求.md §4
+    // shujuku 内置两套表头，同一份存档里两套并存；用户还能存模板预设、导入模板、
+    // 用 patch_sheet_schema 改列名，所以列名与列序都不能预先写死。
+    // 只有第 0 列 row_id 是它导入校验强制的（validateImportedTemplateObject_ACU），
+    // 其余一律按列名找；认不出就跳过这一列，绝不按位置猜。
+
+    /** 表名/列名规范化：与 shujuku 的 canonicalizeDisplayName_ACU 同一套（§4.4） */
+    function canonicalName(v) {
+        return String(v == null ? '' : v).normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+    }
+
+    /**
+     * 概念词表（§4.4 第一层）。names 里既有中文表名，也有内置 uid 的尾段——
+     * 命中任意一个就算认出这张表。
+     */
+    const SHEET_CONCEPTS = [
+        { id: 'chronicle', label: '纪要表',
+          names: ['纪要表', '纪要', 'chronicle', 'summary', 'ji_yao_biao'] },
+        { id: 'global', label: '全局数据表',
+          names: ['全局数据表', '全局状态', 'global_data', 'quan_ju_shu_ju_biao'] },
+        { id: 'protagonist', label: '主角信息表',
+          names: ['主角信息表', '主角信息', 'protagonist', 'zhu_jue_xin_xi_biao'] },
+        { id: 'characters', label: '重要角色表',
+          names: ['重要角色表', '重要角色', 'important_non_romance', 'zhong_yao_jiao_se_biao'] },
+        { id: 'skills', label: '主角技能表',
+          names: ['主角技能表', '技能表', 'skill', 'zhu_jue_ji_neng_biao'] },
+        { id: 'inventory', label: '背包物品表',
+          names: ['背包物品表', '背包', '物品表', 'inventory', 'bei_bao_wu_pin_biao'] },
+        { id: 'quests', label: '任务与事件表',
+          names: ['任务与事件表', '任务表', 'quest', 'ren_wu_yu_shi_jian_biao'] },
+        { id: 'options', label: '选项表',
+          names: ['选项表', 'options', 'xuan_xiang_biao'] },
+    ];
+
+    /**
+     * 列名概念词表（§4.4 第二层）。两套内置表头的列名都在里面：
+     * 新表头的「编码索引」在第 1 列、旧表头在最后一列，所以只能按名字找。
+     * 2026-11-22 真机：这里只放纪要表真正用到的五列。原来还混进了 location / time，
+     * 而纪要表根本没有这两列，于是每次解析都打一条「缺少列 location、time」——
+     * 用户日志里刷了十几遍，看着像出错。状态表不用这套映射（它按表头整列输出）。
+     */
+    const COLUMN_CONCEPTS = {
+        code: ['编码索引', '编码', 'code_index'],
+        span: ['时间跨度', 'time_span'],
+        summary: ['概览', 'summary'],
+        text: ['纪要', '纪要内容', 'chronicle_text'],
+        talk: ['重要对话', 'key_dialogue'],
+    };
+
+    /** 人工指定表（§4.5）：设置里 memory.sheetManualMap = { sheet_xxx: 'chronicle' } */
+    function sheetManualMap() {
+        const s = getSettings();
+        const m = (s.memory && s.memory.sheetManualMap) || {};
+        return (m && typeof m === 'object') ? m : {};
+    }
+
+    /** 认出一张表属于哪个概念：人工指定优先，其次表名 / uid 词表 */
+    function matchSheetConcept(sheet, key, manual) {
+        const forced = manual && key ? manual[key] : null;
+        if (forced && SHEET_CONCEPTS.some(c => c.id === forced)) return forced;
+        const hay = [canonicalName(sheet && sheet.name), canonicalName(key)];
+        for (const c of SHEET_CONCEPTS) {
+            for (const n of c.names) {
+                const w = canonicalName(n);
+                if (!w) continue;
+                if (hay.some(h => h && (h === w || h.includes(w)))) return c.id;
+            }
         }
-        // 退回 key 匹配
+        return null;
+    }
+
+    /** 第三层兜底：从 sheet.sourceData.ddl 里按序取列名（用户改中文名时物理名更稳定） */
+    function ddlColumnNames(sheet) {
+        try {
+            const ddl = sheet && sheet.sourceData && sheet.sourceData.ddl;
+            if (!ddl || typeof ddl !== 'string') return [];
+            const m = ddl.match(/\(([\s\S]*)\)/);
+            if (!m) return [];
+            return m[1].split(',')
+                .map(part => String(part).trim().split(/\s+/)[0])
+                .map(x => String(x || '').replace(/[`"']/g, ''))
+                .filter(Boolean);
+        } catch (e) {
+            debug('DDL 解析失败，跳过第三层兜底', e);
+            return [];
+        }
+    }
+
+    /** 建「概念 → 下标」映射（§4.4）：先认中文表头，再退 DDL 物理列名 */
+    function buildColumnMap(sheet, concepts) {
+        const content = sheet && sheet.content;
+        const header = Array.isArray(content && content[0]) ? content[0].map(x => canonicalName(x)) : [];
+        const ddl = ddlColumnNames(sheet).map(x => canonicalName(x));
+        const map = {};
+        for (const [field, words] of Object.entries(concepts)) {
+            let hit = -1;
+            for (const w of words) {
+                const cw = canonicalName(w);
+                hit = header.findIndex(h => h && (h === cw || h.includes(cw)));
+                if (hit >= 0) break;
+            }
+            if (hit < 0) {
+                for (const w of words) {
+                    const cw = canonicalName(w);
+                    hit = ddl.findIndex(h => h && (h === cw || h.includes(cw)));
+                    if (hit >= 0) break;
+                }
+                if (hit >= 0) debug(`表「${(sheet && sheet.name) || ''}」的「${field}」列走 DDL 兜底，下标 ${hit}`);
+            }
+            map[field] = hit;
+        }
+        return map;
+    }
+
+    /** 把一张表拼成「列名：值｜列名：值」的行文本，跳过 row_id 与空列 */
+    function sheetToText(sheet) {
+        const content = sheet && sheet.content;
+        if (!Array.isArray(content) || content.length < 2) return '';
+        const header = content[0].map(x => String(x || '').trim());
+        const lines = [];
+        for (let i = 1; i < content.length; i++) {
+            const r = content[i];
+            if (!Array.isArray(r)) continue;
+            const cells = [];
+            for (let c = 1; c < header.length; c++) {
+                const v = String(r[c] == null ? '' : r[c]).trim();
+                if (v) cells.push(`${header[c]}：${v}`);
+            }
+            if (cells.length) lines.push(cells.join('｜'));
+        }
+        return lines.join('\n');
+    }
+
+    /** 找纪要表：先按概念词表（表名 + uid），再退回内置 key（老存档） */
+    function findChronicleSheet(sheets) {
+        const manual = sheetManualMap();
+        for (const [k, sheet] of sheets.entries()) {
+            if (matchSheetConcept(sheet, k, manual) === 'chronicle') return sheet;
+        }
         for (const [k, sheet] of sheets.entries()) {
             if (k === 'sheet_ji_yao_biao') return sheet;
         }
         return null;
     }
 
-    /** 解析纪要表二维数组 -> [{code, span, summary, text}] */
+    /**
+     * 解析纪要表 -> [{rowId, code, span, summary, text, talk}]
+     * 2026-11-22 二期改：纯按列名取（§4.4），删掉按位置兜底。
+     * 旧写法在列认不出时按固定下标兜底取（编码找不到就用第 1 列），在旧表头上把
+     * 「时间跨度」当编码读，在新表头上又蒙对——两套表头并存时，蒙对一半比全错更难查。
+     * 「重要对话」原来从没取过（实测 201 条 16,536 字，全是 NPC 原话），这次一并读进来。
+     */
     function parseChronicle(sheet) {
         const content = sheet && sheet.content;
         if (!Array.isArray(content) || content.length < 2) {
@@ -6038,73 +6203,436 @@
             return [];
         }
         const header = content[0].map(x => String(x || '').trim());
-        const idx = name => header.findIndex(h => h.includes(name));
-        const iCode = idx('编码');
-        const iSpan = idx('时间跨度');
-        const iSum = idx('概览');
-        const iText = idx('纪要');
+        const map = buildColumnMap(sheet, COLUMN_CONCEPTS);
 
-        // 表头认不出来是严重问题：字段会按错误的列取，纪要内容会串行
-        if (iCode < 0) {
-            error(`纪要表表头里找不到「编码」列，当前表头：${header.join('｜') || '（空）'}。`
-                + '列会按位置兜底取，纪要内容可能取错列');
+        // 认不出编码列就整表跳过，不猜位置（§4.4 末条）
+        if (map.code < 0) {
+            error(`纪要表找不到「编码索引」列，这张表本次跳过。表头：${header.join('｜') || '（空）'}。`
+                + '如果它确实是纪要表，去设置页的表识别里手动指定');
+            return [];
         }
-        const missingCols = [];
-        if (iSpan < 0) missingCols.push('时间跨度');
-        if (iSum < 0) missingCols.push('概览');
-        if (iText < 0) missingCols.push('纪要');
-        if (missingCols.length) {
-            warn(`纪要表缺少列：${missingCols.join('、')}，这些字段会按位置兜底取。表头：${header.join('｜')}`);
-        }
+        const missing = Object.keys(COLUMN_CONCEPTS).filter(k => map[k] < 0);
+        if (missing.length) debug(`纪要表缺少列：${missing.join('、')}（这些字段留空，不影响其余列）`);
 
         const rows = [];
         let skipped = 0;
         for (let i = 1; i < content.length; i++) {
             const r = content[i];
             if (!Array.isArray(r)) { skipped++; continue; }
-            const code = String(r[iCode >= 0 ? iCode : 1] || '').trim();
+            const cell = k => (map[k] >= 0 ? String(r[map[k]] == null ? '' : r[map[k]]).trim() : '');
+            const code = cell('code');
             if (!code) { skipped++; continue; }
             rows.push({
+                // 第 0 列恒为 row_id，这是全文唯一允许按位置读的地方（§4.3）
+                rowId: String(r[0] == null ? '' : r[0]).trim(),
                 code,
-                span: String(r[iSpan >= 0 ? iSpan : 2] || '').trim(),
-                summary: String(r[iSum >= 0 ? iSum : 3] || '').trim(),
-                text: String(r[iText >= 0 ? iText : 4] || '').trim(),
+                span: cell('span'),
+                summary: cell('summary'),
+                text: cell('text'),
+                talk: cell('talk'),
             });
         }
         const emptyText = rows.filter(r => !r.text).length;
-        if (emptyText) {
-            warn(`纪要表有 ${emptyText} 条记录的「纪要」列是空的，这些条目对生成没有参考价值`);
-        }
+        if (emptyText) warn(`纪要表有 ${emptyText} 条记录的「纪要」列是空的，这些条目对生成没有参考价值`);
         debug(`纪要表解析：共 ${content.length - 1} 行数据，采用 ${rows.length} 条，跳过 ${skipped} 行（无编码或不是数组）`);
         return rows;
     }
 
     /**
-     * 读 shujuku 当前填表模式。
-     * 实测路径（shujuku 1.3）：
-     *   chat_metadata.TavernDB_ACU_ScopedConfig.fillModeByIsolationKey[隔离码].mode
-     * 隔离码在未启用数据隔离时是空字符串。
-     * 读不到返回 null，由调用方显示「模式未识别」。
+     * 读 shujuku 的会话级配置（§5.1）。
+     * 位置：chat_metadata.TavernDB_ACU_ScopedConfig。
+     * 隔离码优先空串，没有就取 recordedAt 最新的一条。
      */
-    function detectShujukuMode() {
+    function shujukuScope() {
         const context = ctx();
         const meta = (context && context.chatMetadata) || {};
         const scoped = meta.TavernDB_ACU_ScopedConfig;
         if (!scoped || typeof scoped !== 'object') return null;
+        const pick = (box) => {
+            if (!box || typeof box !== 'object') return null;
+            if (box[''] && typeof box[''] === 'object') return box[''];
+            let best = null;
+            for (const rec of Object.values(box)) {
+                if (!rec || typeof rec !== 'object') continue;
+                if (!best || (Number(rec.recordedAt) || 0) > (Number(best.recordedAt) || 0)) best = rec;
+            }
+            return best;
+        };
+        return {
+            scoped,
+            flight: pick(scoped.flightModeByIsolationKey),
+            fill: pick(scoped.fillModeByIsolationKey),
+        };
+    }
 
-        const byKey = scoped.fillModeByIsolationKey;
-        if (!byKey || typeof byKey !== 'object') return null;
+    /**
+     * 读 shujuku 当前生效的填表模式（§5.1）。
+     * 2026-11-22 二期改：飞航开关优先。源码 resolveCurrentChatFillMode_ACU() 的第一句
+     * 就是 if (isClassicModeActiveForCurrentChat_ACU()) return {mode:"classic"}——
+     * 飞航一开，fillModeByIsolationKey 里选什么都被盖住。
+     * 判定顺序反了，会在经典模式下按精选模式取，读到的是已经被大总结归纳掉的行。
+     */
+    function detectShujukuMode() {
+        const scope = shujukuScope();
+        if (!scope) return null;
+        if (scope.flight && scope.flight.enabled === true) return 'classic';
+        const mode = scope.fill && scope.fill.mode;
+        return mode ? String(mode) : null;
+    }
 
-        // 优先空隔离码，否则取记录时间最新的一条
-        const empty = byKey[''];
-        if (empty && typeof empty === 'object' && empty.mode) return String(empty.mode);
+    /** 飞航模式隐藏的纪要行（§7.1）：存的是 row_id，不是编码索引 */
+    function chronicleHiddenRowIds() {
+        const scope = shujukuScope();
+        const rec = scope && scope.flight;
+        const raw = (rec && (rec.hiddenRowIds || rec.hiddenRows)) || [];
+        const set = new Set();
+        if (Array.isArray(raw)) raw.forEach(x => set.add(String(x == null ? '' : x).trim()));
+        else if (raw && typeof raw === 'object') Object.keys(raw).forEach(k => set.add(String(k).trim()));
+        return set;
+    }
 
-        let best = null;
-        for (const rec of Object.values(byKey)) {
-            if (!rec || typeof rec !== 'object' || !rec.mode) continue;
-            if (!best || (Number(rec.recordedAt) || 0) > (Number(best.recordedAt) || 0)) best = rec;
+    /** 大总结表的 key（§7.3），只在 classic 下存在 */
+    function bigSummarySheetKey() {
+        const scope = shujukuScope();
+        const rec = scope && scope.flight;
+        const k = rec && (rec.bigSummarySheetKey || rec.bigSummaryKey);
+        return k ? String(k) : null;
+    }
+
+    // ==================== 5.2 纪要取用三模式（二期，2026-11-22） ====================
+    // §7.3 总结 / §7.4 精选 / §7.5 固定窗口，三者并列、不分主从。
+
+    /** 设置里的纪要模式 → 实际生效模式（§5.3、§7.2） */
+    function resolveJiyaoMode(shujukuMode, settingMode) {
+        const want = String(settingMode || 'follow');
+        if (want === 'summary' || want === 'pick' || want === 'window') return want;
+        return shujukuMode === 'classic' ? 'summary' : 'pick';
+    }
+
+    /**
+     * 语料抽词（2026-11-22 重写）。
+     * 原来按标点把语料切成短语：「接到一个悬赏委托」「目标正是洛伦兹」——
+     * 中文没有空格，切出来是一句话不是词，拿整段短语去表和纪要里找，一次都命不中。
+     * 真机实测：事件「意外追杀」+ 目的 27 字，纪要命中 0 条、角色命中 0 人。改成两向：
+     *   ① 表里有专名的（人名、地点），反过来去语料里查——这是「这次事件里的洛伦兹、石桥镇」；
+     *   ② 语料本身切 3–4 字 n-gram，按在纪要里的出现频率过滤掉没区分度的，再去纪要里查。
+     */
+    function corpusGrams(corpusParts) {
+        const raw = [
+            corpusParts && corpusParts.eventName,
+            corpusParts && corpusParts.hint,
+            corpusParts && corpusParts.goal,
+        ].filter(Boolean).join('\n');
+        const clean = raw.replace(/\s+/g, '');
+        const out = new Set();
+        for (let n = 3; n <= 4; n++) {
+            for (let i = 0; i + n <= clean.length; i++) out.add(clean.slice(i, i + n));
         }
-        return best ? String(best.mode) : null;
+        return { text: raw, grams: Array.from(out) };
+    }
+
+    /**
+     * 从状态表里抽专名：人名与地点，按「·」等分隔拆成单段。
+     * 「马洛·灰木」拆成「马洛」「灰木」，「石桥镇·断桥旅店·后院」拆成三段——
+     * 事件里写的是「石桥镇」还是「断桥旅店」都能命中。
+     */
+    function collectProperNouns(sheets) {
+        const manual = sheetManualMap();
+        const persons = new Set();
+        const places = new Set();
+        const split = (text, set) => {
+            String(text == null ? '' : text).split(/[·•・\s\/、,，]+/).forEach(w => {
+                const t = w.trim();
+                if (t.length >= 2) set.add(t);
+            });
+        };
+        const NAME_COLS = ['姓名', '人物名称', 'name'];
+        const LOC_COLS = ['所在地点', '主角当前所在地点', '当前详细地点', 'current_location'];
+        const findCol = (header, words) => {
+            for (const w of words) {
+                const i = header.findIndex(h => String(h || '').includes(w));
+                if (i >= 0) return i;
+            }
+            return -1;
+        };
+        for (const [k, sheet] of sheets.entries()) {
+            const c = matchSheetConcept(sheet, k, manual);
+            if (c !== 'characters' && c !== 'protagonist' && c !== 'global') continue;
+            const header = ((sheet && sheet.content) || [])[0] || [];
+            const iName = findCol(header, NAME_COLS);
+            const iLoc = findCol(header, LOC_COLS);
+            for (const r of (((sheet && sheet.content) || []).slice(1))) {
+                if (!Array.isArray(r)) continue;
+                if (iName >= 0) split(r[iName], persons);
+                if (iLoc >= 0) split(r[iLoc], places);
+            }
+        }
+        return { persons, places };
+    }
+
+    /** 词在纪要里出现的条数占比；越高越没区分度（「石桥镇」这种当前所在地谁都有） */
+    function chronicleTermFreq(rows, words) {
+        const texts = rows.map(r => [r.summary, r.talk].join('\n'));
+        const freq = {};
+        for (const w of words) {
+            let c = 0;
+            for (const t of texts) if (t.indexOf(w) >= 0) c++;
+            freq[w] = texts.length ? c / texts.length : 0;
+        }
+        return freq;
+    }
+
+    /**
+     * 纪要本地命中（§7.4.2）：专名人名 + 过滤后的 n-gram，命中后带相关度分数。
+     * 人名不设频率上限——主线人物在几十条纪要里出现是常态，按频率丢掉他，
+     * 恰恰会把「这次要杀的那个人」的旧事全删掉。地名与普通 n-gram 才受 IDF 约束。
+     *
+     * 2026-11-22 改排序（真机实测驱动）：命中 80 条、预算只装得下 31 条时，
+     * 「按表内原顺序排」等于装进最早的一批（AM0001、AM0044…），最相关的反而被挤掉。
+     * 改成按相关度降序、同分取最近的：命中人名数多的优先，其次 n-gram 命中数多的，
+     * 再同分取表内靠后（更新）的。实测同预算能装 41 条 11,875 字，且装的是多重命中的那些。
+     */
+    function chronicleHits(rows, corpusParts, proper) {
+        if (!rows.length) return [];
+        const { text, grams } = corpusGrams(corpusParts);
+        if (!text) return [];
+        // 2026-11-22 真机修：collectProperNouns 返回的是 Set，不是数组；
+        // 这里直接 .filter 会抛 `persons.filter is not a function`，整段记忆被跳过。
+        // 沙箱里传的是普通数组所以没炸，只有真机才暴露——测试补一条传 Set 的。
+        const persons = Array.from((proper && proper.persons) || []);
+        const places = Array.from((proper && proper.places) || []);
+        const personCand = persons.filter(w => text.indexOf(w) >= 0);
+        const placeCand = places.filter(w => text.indexOf(w) >= 0);
+        const freq = chronicleTermFreq(rows, placeCand.concat(grams));
+        const placeHits = placeCand.filter(w => freq[w] <= 0.5);
+        const gramHits = grams.filter(w => freq[w] <= 0.10);
+        if (!personCand.length && !placeHits.length && !gramHits.length) return [];
+
+        const scored = [];
+        rows.forEach((r, idx) => {
+            const brief = [r.summary, r.talk].join('\n');
+            const full = r.text || '';
+            let person = 0;
+            for (const w of personCand) if (brief.indexOf(w) >= 0 || full.indexOf(w) >= 0) person++;
+            let gram = 0;
+            for (const w of placeHits) if (brief.indexOf(w) >= 0 || full.indexOf(w) >= 0) gram += 2;
+            for (const w of gramHits) {
+                if (brief.indexOf(w) >= 0 || (w.length >= 3 && full.indexOf(w) >= 0)) gram++;
+            }
+            if (person || gram) scored.push({ row: r, idx, person, gram });
+        });
+
+        scored.sort((a, b) => (b.person - a.person) || (b.gram - a.gram) || (b.idx - a.idx));
+        return scored.map(s => Object.assign({}, s.row, { score: { person: s.person, gram: s.gram } }));
+    }
+
+    /**
+     * 按模式组装纪要上下文（§7.3 / §7.4 / §7.5）。
+     * 返回 { mode, list, detail, meta }：list 是目录块（总结/固定窗口为空），detail 是正文块。
+     */
+    function buildJiyaoContext(rows, opts) {
+        const s = getSettings();
+        const m = s.memory || {};
+        const shujukuMode = opts && opts.shujukuMode;
+        let mode = resolveJiyaoMode(shujukuMode, m.jiyaoMode);
+        const meta = { mode, shujukuMode, rows: rows.length };
+
+        // 总结模式必须有 classic（§7.2）：切走后大总结表是化石、隐藏行也全部恢复可见
+        if (mode === 'summary' && shujukuMode !== 'classic') {
+            warn(`纪要模式：设的是「总结模式」，但当前不是经典表格模式（${shujukuMode || '未识别'}），`
+                + '大总结表只在飞航模式下有意义，本次按精选模式取');
+            mode = 'pick';
+            meta.mode = mode;
+            meta.note = 'summary-fallback';
+        }
+
+        if (mode === 'window') {
+            // 固定窗口（§7.5）：不设字数上限，用户自己设条数
+            const n = Math.max(1, Number(m.jiyaoRecentRows) || 30);
+            const tail = rows.slice(-n);
+            meta.kept = tail.length;
+            meta.words = tail.reduce((a, r) => a + r.text.length, 0);
+            return {
+                mode,
+                list: '',
+                detail: tail.map(r => `${r.code}｜${r.span}\n${r.text}`).join('\n\n'),
+                meta,
+            };
+        }
+
+        if (mode === 'summary') {
+            // 总结模式（§7.3）：大总结 + 可见纪要，不筛选、不截断、不调模型
+            const sheets = collectSheetsFromChat();
+            const key = bigSummarySheetKey();
+            const summarySheet = key ? sheets.get(key) : null;
+            const hidden = chronicleHiddenRowIds();
+            const visible = rows.filter(r => !hidden.has(r.rowId));
+            const bigText = summarySheet ? sheetToText(summarySheet) : '';
+            meta.kept = visible.length;
+            meta.hidden = rows.length - visible.length;
+            meta.bigRows = summarySheet ? Math.max(0, (summarySheet.content || []).length - 1) : 0;
+            const detail = (bigText ? `<大总结>\n${bigText}\n</大总结>\n\n` : '')
+                + visible.map(r => `${r.code}｜${r.span}\n${r.text}`).join('\n\n');
+            meta.words = detail.length;
+            return { mode, list: '', detail, meta };
+        }
+
+        // 精选模式（§7.4）：目录 + 本地命中正文，零调用
+        const catalogRows = Math.max(1, Number(m.jiyaoCatalogRows) || 100);
+        const catalog = rows.slice(-catalogRows);
+        const listLines = catalog.map(r => `- ${r.code}｜${r.summary}`);
+        if (rows.length > catalog.length) listLines.push(`更早的 ${rows.length - catalog.length} 条概览未列出。`);
+
+        const hits = chronicleHits(rows, opts && opts.corpusParts, opts && opts.proper);
+        const budget = Math.max(0, Number(m.jiyaoMaxDetailChars) || 12000);
+        const withTalk = m.jiyaoIncludeTalk !== false;
+        const blocks = [];
+        let used = 0;
+        let cut = 0;
+        for (const r of hits) {
+            const body = (withTalk && r.talk) ? `${r.text}\n（重要对话）${r.talk}` : r.text;
+            const block = `${r.code}｜${r.span}\n${body}`;
+            if (used + block.length > budget) { cut++; continue; }
+            used += block.length;
+            blocks.push(block);
+        }
+        meta.catalog = catalog.length;
+        meta.hits = hits.length;
+        meta.kept = blocks.length;
+        meta.cut = cut;
+        meta.words = used;
+        return { mode, list: listLines.join('\n'), detail: blocks.join('\n\n'), meta };
+    }
+
+    // ==================== 5.2.1 链式生成间的复用（§13.3） ====================
+    // 链式生成一次事件会连着调几次 gatherContext，纪要取用与状态表在「同一对话 + 同一楼层数 +
+    // 同一事件名 + 同一套纪要设置」下必然一样，没必要每层重扫一遍全部楼层。
+    // 一期踩过的坑是「跨生成也复用」（外部改了书仍读旧快照），所以键里带上楼层数与设置，
+    // 任何一项变了就重算，不留跨生成的旧值。
+    let jiyaoMemo = null;
+
+    function jiyaoMemoKey(event) {
+        const context = ctx();
+        const chat = (context && context.chat) || [];
+        const st = getSettings();
+        const m = (st && st.memory) || {};
+        const id = (context && (context.chatId || (context.chatMetadata && context.chatMetadata.id))) || '';
+        return [
+            String(id || ''),
+            String(chat.length),
+            String((event && event.name) || ''),
+            String(m.jiyaoMode || ''),
+            String(m.jiyaoCatalogRows || ''),
+            String(m.jiyaoRecentRows || ''),
+            String(m.jiyaoIncludeTalk === false ? 0 : 1),
+            String(m.jiyaoMaxDetailChars || ''),
+        ].join('|');
+    }
+
+    /** 同一轮的链式节点复用一次取用结果；键不匹配就重算（§13.3） */
+    function packJiyaoForEvent(event, build) {
+        const key = jiyaoMemoKey(event);
+        if (jiyaoMemo && jiyaoMemo.key === key) {
+            debug('纪要取用：复用本轮已算好的结果（链式节点间）');
+            return jiyaoMemo.value;
+        }
+        const value = build();
+        jiyaoMemo = { key, value };
+        return value;
+    }
+
+    /** 新一轮生成入口清一次，避免上一轮的结果被当成这一轮的（对照一期 beginWorldBookSession） */
+    function resetJiyaoMemo() {
+        jiyaoMemo = null;
+    }
+
+    // ==================== 5.3 状态表（六张，四模式通用，§6） ====================
+
+    const STATE_TABLE_ORDER = ['global', 'protagonist', 'characters', 'skills', 'inventory', 'quests'];
+
+    /**
+     * 取六张状态表（§6）。直接读楼层里的表数据，不读 shujuku 塞进世界书的那份导出快照
+     * ——快照是给生成模型看的，可能滞后一轮；事件大纲要的是最新值。
+     */
+    /**
+     * 重要角色表按专名筛行（2026-11-22 加）。
+     * 真机实测：24 人 8,133 字，其中 19 人已离场且与当前事件无关，占了状态表三分之二。
+     * 判据不按「在场 / 离场」硬切——那会把「去霍林村找赫尔曼」这种事件的人漏掉，
+     * 而是拿这张表自己的姓名与所在地点去语料里找：事件写了「洛伦兹」「石桥镇」，
+     * 洛伦兹和石桥镇上的三个人就进来。
+     * 兜底：一个都没命中 → 退回在场的；在场的也没有 → 全带（否则模型会以为这世界没人）。
+     */
+    function filterCharacterSheet(sheet, corpusText, keepAll) {
+        const content = (sheet && sheet.content) || [];
+        if (keepAll || content.length < 2 || !corpusText) return sheet;
+        const header = content[0] || [];
+        const findCol = (words) => {
+            for (const w of words) {
+                const i = header.findIndex(h => String(h || '').includes(w));
+                if (i >= 0) return i;
+            }
+            return -1;
+        };
+        const iName = findCol(['姓名', '人物名称']);
+        const iLoc = findCol(['所在地点', '当前详细地点', 'current_location']);
+        const iState = findCol(['在场状态']);
+        const iAway = findCol(['是否离场']);
+        const split = (v) => String(v == null ? '' : v).split(/[·•・\s\/、,，]+/).map(x => x.trim()).filter(x => x.length >= 2);
+        const isPresent = (r) => {
+            const st = iState >= 0 ? String(r[iState] || '') : '';
+            const aw = iAway >= 0 ? String(r[iAway] || '') : '';
+            if (st) return st.includes('在场');
+            if (aw) return !(aw.includes('是') || aw.includes('离'));
+            return true;   // 两列都没有 → 当未知，按在场处理，别把新角色漏光
+        };
+        const rows = content.slice(1).filter(r => Array.isArray(r));
+        const hit = rows.filter(r => {
+            const terms = split(iName >= 0 ? r[iName] : '').concat(split(iLoc >= 0 ? r[iLoc] : ''));
+            return terms.some(w => corpusText.indexOf(w) >= 0);
+        });
+        let picked = hit;
+        let how = 'keyword';
+        if (!picked.length) {
+            picked = rows.filter(isPresent);
+            how = 'present';
+        }
+        if (!picked.length) {
+            picked = rows;
+            how = 'all';
+        }
+        return {
+            name: sheet.name,
+            content: [header].concat(picked),
+            filter: { total: rows.length, kept: picked.length, how },
+        };
+    }
+
+    function buildStateTablesText(sheets, corpusParts) {
+        const manual = sheetManualMap();
+        const { text: corpusText } = corpusGrams(corpusParts);
+        const byConcept = new Map();
+        for (const [k, sheet] of sheets.entries()) {
+            const c = matchSheetConcept(sheet, k, manual);
+            if (!c || c === 'chronicle' || c === 'options') continue;
+            if (!byConcept.has(c)) byConcept.set(c, sheet);
+        }
+        const blocks = [];
+        const found = [];
+        let charFilter = null;
+        for (const id of STATE_TABLE_ORDER) {
+            let sheet = byConcept.get(id);
+            if (!sheet) continue;
+            if (id === 'characters') {
+                sheet = filterCharacterSheet(sheet, corpusText, false);
+                charFilter = sheet.filter || null;
+            }
+            const body = sheetToText(sheet);
+            if (!body) continue;   // 空表整张跳过，不输出标题（§6.3）
+            const def = SHEET_CONCEPTS.find(c => c.id === id);
+            blocks.push(`# ${def ? def.label : id}\n${body}`);
+            found.push(def ? def.label : id);
+        }
+        return { text: blocks.join('\n\n'), tables: found, charFilter };
     }
 
     function shujukuAdapter() {
@@ -6113,14 +6641,11 @@
             label: 'shujuku 纪要',
             detect() {
                 const sheets = collectSheetsFromChat();
-                const sheet = findChronicleSheet(sheets);
-                const rows = parseChronicle(sheet);
-                return rows.length > 0;
+                return parseChronicle(findChronicleSheet(sheets)).length > 0;
             },
             describe() {
                 const sheets = collectSheetsFromChat();
-                const sheet = findChronicleSheet(sheets);
-                const rows = parseChronicle(sheet);
+                const rows = parseChronicle(findChronicleSheet(sheets));
                 if (!rows.length) return '未检测到纪要数据';
                 const mode = detectShujukuMode();
                 const modeText = mode ? (MODE_LABEL[mode] || mode) : '模式未识别';
@@ -6131,6 +6656,9 @@
             },
             mode() {
                 return detectShujukuMode();
+            },
+            sheets() {
+                return collectSheetsFromChat();
             },
         };
     }
@@ -6154,24 +6682,55 @@
     ];
 
     /** 分步诊断 shujuku 接入状态，供设置页显示 */
+    /**
+     * 分步诊断 shujuku 接入状态，供设置页「体检」按钮显示。
+     * 2026-11-22 二期扩：补飞航开关、表识别结果、状态表、纪要模式四项——
+     * 「装了记忆插件但记得更少」这类问题，全靠这一段一次说清。
+     */
     function diagnoseShujuku() {
         const out = [];
+        const st = getSettings();
+        const scope = shujukuScope();
         const mode = detectShujukuMode();
-        out.push(mode ? `模式：${MODE_LABEL[mode] || mode}` : '模式：未识别（ScopedConfig 里没有记录）');
+        const flightOn = !!(scope && scope.flight && scope.flight.enabled === true);
+        out.push(mode
+            ? `模式：${MODE_LABEL[mode] || mode}${flightOn ? '（飞航开关开着，填表模式被它盖住）' : ''}`
+            : '模式：未识别（ScopedConfig 里没有记录）');
 
         const sheets = collectSheetsFromChat();
         out.push(`从楼层扫到表格：${sheets.size} 张${sheets.size ? '（' + Array.from(sheets.keys()).slice(0, 6).join('、') + '）' : ''}`);
 
+        // 表识别结果（§4.4 三层匹配 + §4.5 人工指定）
+        const manual = sheetManualMap();
+        const seen = [];
+        for (const [k, sh] of sheets) {
+            const c = matchSheetConcept(sh, k, manual);
+            const def = c ? SHEET_CONCEPTS.find(x => x.id === c) : null;
+            seen.push(`${(sh && sh.name) || k}→${def ? def.label : '未识别'}${manual[k] ? '（手动指定）' : ''}`);
+        }
+        out.push(`表识别：${seen.length ? seen.join('；') : '（没有扫到表）'}`);
+
+        // 状态表（§6）：六张，四模式下都读
+        const state = buildStateTablesText(sheets);
+        out.push(`状态表：读到 ${state.tables.length} 张${state.tables.length ? '（' + state.tables.join('、') + '）' : ''}，${state.text.length} 字`);
+
+        // 纪要模式（§5.3 / §7.2）：设置值 → 实际生效值
+        const want = (st.memory && st.memory.jiyaoMode) || 'follow';
+        const actual = resolveJiyaoMode(mode, want);
+        out.push(`纪要模式：设置「${JIYAO_MODE_LABEL[want] || want}」→ 实际「${JIYAO_MODE_LABEL[actual] || actual}」`
+            + (want === 'summary' && actual !== 'summary' ? '（设了总结模式但当前不是经典表格模式，已按精选模式取）' : ''));
+
         const sheet = findChronicleSheet(sheets);
         if (!sheet) {
-            out.push('纪要表：未找到（按 name「纪要表」和 key sheet_ji_yao_biao 都没匹配到）');
+            out.push('纪要表：未找到（表名与 uid 词表都没匹配到；去「表识别」里手动指定）');
             return out;
         }
-        out.push(`纪要表：已找到（key 匹配，${(sheet.content || []).length} 行）`);
+        out.push(`纪要表：已找到（${(sheet.content || []).length} 行）`);
         const rows = parseChronicle(sheet);
         out.push(`解析出纪要：${rows.length} 条${rows.length ? '（' + rows[0].code + ' … ' + rows[rows.length - 1].code + '）' : ''}`);
         if (!rows.length && sheet.content && sheet.content.length >= 1) {
             out.push('表头：' + (sheet.content[0] || []).join(' | '));
+            out.push('解析为 0 条说明「编码索引」那一列没认出来，不是表里没数据。');
         }
         return out;
     }
@@ -7764,11 +8323,19 @@
         }
         const hint = String(prefs.promptHint || '').trim();
         if (hint) {
+            // 2026-11-22 危晓：这一栏从「建议」改成硬约束，并支持一行一个桥段。
+            // 原来写「尽量采纳」「冲突时优先保证结构」，等于明确告诉模型可以不照做。
+            const beats = hint.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
             lines.push('');
-            lines.push('【事件框架提示（用户亲手填写的想法，尽量采纳）】');
-            lines.push(hint);
-            lines.push('说明：这是用户自己构思的大致框架或想要的桥段。能融进结构就融进去；');
-            lines.push('与公平性、结构完整性冲突时，优先保证结构完整，再尽量保留用户的意图。');
+            lines.push('【桥段要求（用户指定，必须写进大纲）】');
+            if (beats.length > 1) {
+                lines.push(`用户指定了 ${beats.length} 个桥段，按下面的顺序逐个落到大纲里：`);
+                beats.forEach((b, i) => lines.push(`${i + 1}. ${b}`));
+            } else {
+                lines.push(hint);
+            }
+            lines.push('这是硬性要求，不是参考：每个桥段都必须在大纲里有对应的情节或节点；');
+            lines.push('可以补充与改编，但不能省略，也不能用别的桥段替换。');
         }
         return lines.join('\n');
     }
@@ -8035,6 +8602,15 @@
         lines.push('');
         lines.push('【本节点要写什么】');
         lines.push(`主类型：${node.primary || ''}`);
+        // 2026-11-22 危晓：节点也能选次类型了，提示词里要写进去，否则选了等于没选
+        {
+            const nodeSubs = Array.isArray(node.subTypes) ? node.subTypes.filter(Boolean) : [];
+            if (nodeSubs.length) {
+                lines.push(`次类型：${nodeSubs.join('、')}（围绕主类型展开，不要喧宾夺主）`);
+            } else {
+                lines.push('次类型：未指定，按主类型与这一环的内容自行搭配');
+            }
+        }
         lines.push(`这一环要做的：${node.brief || ''}`);
         // 2026-11-10 危晓报：节点里配的事件参数从来不生效。
         // 根因是这里从头到尾没读过 __chainNodePrefs[pos-1].prefs，只用骨架的 primary/brief，
@@ -8831,6 +9407,13 @@
 
     function buildOutlineContextText(ctxParts) {
         const parts = [];
+        // 2026-11-22 二期：状态表排在纪要之前（需求 §7.4 的固定顺序：状态表 → 目录 → 命中正文）
+        if (ctxParts.stateTables) {
+            parts.push('<当前状态>');
+            parts.push('以下是故事进行到这个时间点时的当前状态，取自记忆插件的最新记录：');
+            parts.push(ctxParts.stateTables);
+            parts.push('</当前状态>');
+        }
         if (ctxParts.jiyaoList) {
             parts.push('【纪要概览】（shujuku 纪要，编号 AMxxxx）');
             parts.push(ctxParts.jiyaoList);
@@ -8929,6 +9512,14 @@
         parts.push('');
         parts.push('【事件状态卡】');
         parts.push(ctxParts.stateCard || '（无）');
+        // 2026-11-22 二期：状态表接在状态卡之后、纪要之前（需求 §6.2 的措辞与 §7.4 的顺序）
+        if (ctxParts.stateTables) {
+            parts.push('');
+            parts.push('<当前状态>');
+            parts.push('以下是故事进行到这个时间点时的当前状态，取自记忆插件的最新记录：');
+            parts.push(ctxParts.stateTables);
+            parts.push('</当前状态>');
+        }
         if (ctxParts.jiyaoList) {
             parts.push('');
             parts.push('【纪要概览】（shujuku 纪要，编号 AMxxxx）');
@@ -9167,9 +9758,23 @@
             worldBook: '',
             jiyaoList: '',
             jiyaoDetail: '',
+            jiyaoMeta: null,
+            stateTables: '',
+            stateTablesFound: [],
             recentChat: '',
             adapterId: resolved.adapter.id,
             worldBookInfo: null,
+        };
+
+        // 扫描语料：事件名 / 框架提示 / 目的 三项不依赖异步，先算好。
+        // 2026-11-22 真机修：原来它写在下面世界书那一层的 try 块里，第二层取不到，
+        // 报 `corpusParts is not defined`，整段记忆被跳过——日志里只留一行 warn，很容易看漏。
+        // 现在提到 try 外，第二层的纪要本地命中也用同一份语料。
+        const corpusParts = {
+            recent: '',
+            eventName: String((event && event.name) || (prefs && prefs.eventName) || '').trim(),
+            hint: String((prefs && prefs.promptHint) || '').trim(),
+            goal: String((prefs && prefs.goal) || '').trim(),
         };
 
         // 第一层半：世界书设定。generateRaw 不自动带世界书，必须自己拼。
@@ -9180,12 +9785,7 @@
         try {
             const matchFloors = clampFloors(wbCfg.matchFloors);
             const matchChat = await collectRecentFloors(matchFloors);
-            const corpusParts = {
-                recent: matchChat,
-                eventName: String((event && event.name) || (prefs && prefs.eventName) || '').trim(),
-                hint: String((prefs && prefs.promptHint) || '').trim(),
-                goal: String((prefs && prefs.goal) || '').trim(),
-            };
+            corpusParts.recent = matchChat;
             const corpus = [corpusParts.recent, corpusParts.eventName, corpusParts.hint, corpusParts.goal]
                 .filter(x => x).join('\n\n');
             const wb = await loadWorldBookContext({
@@ -9223,30 +9823,68 @@
             rememberWorldBookResult(out.worldBookInfo);
         }
 
-        // 第二层：记忆召回
+        // 第二层：记忆召回（2026-11-22 二期）
+        // 需求 §6 状态表四模式通用、§7 纪要三模式分流。
+        // 旧实现是「llm 模式给前 60 条概览、其余给最近 30 条正文」，而且概览方向取反了（取的是开局）。
         if (resolved.adapter.id === 'shujuku-jiyao' && resolved.adapter.rows) {
-            step('读取 shujuku 纪要');
+            step('读取 shujuku 记忆');
             try {
-                const rows = resolved.adapter.rows();
-                const mode = resolved.adapter.mode ? resolved.adapter.mode() : null;
-                const recentRows = Math.max(1, Number(s.memory.jiyaoRecentRows) || 30);
+                // 楼层只扫一次：表数据一次拿到，纪要从同一份 Map 里解析。
+                // rows() 和 sheets() 各调一次会把全部楼层扫两遍，存档大时这个开销不小
+                const sheets = resolved.adapter.sheets ? resolved.adapter.sheets() : collectSheetsFromChat();
+                const rows = parseChronicle(findChronicleSheet(sheets));
+                const shujukuMode = resolved.adapter.mode ? resolved.adapter.mode() : null;
 
-                if (mode === 'llm' && rows.length > recentRows) {
-                    // 点名模式：先给概览清单
-                    const head = rows.slice(0, Math.max(1, Number(s.memory.jiyaoOverviewMax) || 60));
-                    out.jiyaoList = head.map(r => `${r.code}｜${r.span}｜${r.summary}`).join('\n');
-                    out.jiyaoDetail = '';
-                    log(`纪要召回：LLM 模式，共 ${rows.length} 条，带入前 ${head.length} 条概览供点名`);
+                // 状态表：六张，四模式通用（§6）
+                // 与纪要取用一起在链式节点间复用（§13.3）：同一轮里楼层和设置没变，没必要每层重扫
+                // 专名从状态表里抽（人名、地点），角色表按它筛行、纪要按它加权（2026-11-22）
+                const proper = collectProperNouns(sheets);
+                const packed = packJiyaoForEvent(event, () => ({
+                    state: buildStateTablesText(sheets, corpusParts),
+                    jy: buildJiyaoContext(rows, { shujukuMode, corpusParts, proper }),
+                }));
+                const state = packed.state;
+                out.stateTables = state.text;
+                out.stateTablesFound = state.tables;
+
+                // 纪要：按生效模式分流（§7.3 总结 / §7.4 精选 / §7.5 固定窗口）
+                const jy = packed.jy;
+                out.jiyaoList = jy.list;
+                out.jiyaoDetail = jy.detail;
+                out.jiyaoMeta = jy.meta;
+
+                const modeText = JIYAO_MODE_LABEL[jy.mode] || jy.mode;
+                const shuText = MODE_LABEL[shujukuMode] || shujukuMode || '未识别';
+                log(`记忆取用：记忆源=shujuku，模式=${shuText}，纪要模式=${modeText}（设置 ${s.memory.jiyaoMode || 'follow'}）`);
+                if (state.tables.length) {
+                    log(`状态表：读到 ${state.tables.length} 张（${state.tables.join('、')}），${state.text.length} 字`);
                 } else {
-                    // 固定窗口：直接给最近 N 条正文
-                    const tail = rows.slice(-recentRows);
-                    out.jiyaoList = '';
-                    out.jiyaoDetail = tail.map(r => `${r.code}｜${r.span}\n${r.text}`).join('\n\n');
-                    log(`纪要召回：${MODE_LABEL[mode] || mode || '未知'}模式，共 ${rows.length} 条，带入最近 ${tail.length} 条正文`);
+                    warn('状态表：一张都没认出来，本次不带当前状态。表名或列名被改过时，去设置页的表识别里手动指定');
                 }
+                // 角色表按专名筛过之后要说清筛掉了谁，否则用户只看到字数变少
+                if (state.charFilter) {
+                    const cf = state.charFilter;
+                    const howText = {
+                        keyword: '按事件里的关键词命中',
+                        present: '没命中关键词，退回在场的',
+                        all: '关键词与在场都没命中，全带',
+                    }[cf.how] || cf.how;
+                    log(`重要角色表：${cf.total} 人 → ${cf.kept} 人（${howText}）`);
+                }
+                if (jy.mode === 'summary') {
+                    log(`纪要取用：大总结 ${jy.meta.bigRows} 行 + 可见纪要 ${jy.meta.kept} 条 / ${jy.meta.words} 字`
+                        + `（隐藏 ${jy.meta.hidden || 0} 条），未调用模型`);
+                } else if (jy.mode === 'window') {
+                    log(`纪要取用：固定窗口最近 ${jy.meta.kept} 条正文 / ${jy.meta.words} 字（不设字数上限），未调用模型`);
+                } else {
+                    log(`纪要取用：目录 ${jy.meta.catalog} 条 / ${jy.list.length} 字，本地命中 ${jy.meta.hits} 条，`
+                        + `带入 ${jy.meta.kept} 条正文 / ${jy.meta.words} 字`
+                        + `${jy.meta.cut ? `（超预算丢弃 ${jy.meta.cut} 条）` : ''}`);
+                }
+                step(`记忆已载入：状态表 ${state.tables.length} 张、纪要 ${jy.meta.kept} 条`);
             } catch (e) {
-                warn('纪要读取失败，降级为纯楼层', e);
-                step('纪要读取失败，已降级为纯楼层');
+                warn('记忆读取失败，本次不带纪要', e);
+                step('记忆读取失败，已跳过');
             }
         }
 
@@ -9262,9 +9900,10 @@
         }
 
         // 汇总一行，一眼看清这次到底喂了什么
-        const total = out.worldBook.length + out.stateCard.length
+        const total = out.worldBook.length + out.stateCard.length + out.stateTables.length
             + out.jiyaoList.length + out.jiyaoDetail.length + out.recentChat.length;
         log(`上下文汇总：世界书 ${out.worldBook.length} 字、事件卡 ${out.stateCard.length} 字、`
+            + `状态表 ${out.stateTables.length} 字、`
             + `纪要概览 ${out.jiyaoList.length} 字、纪要正文 ${out.jiyaoDetail.length} 字、`
             + `最近楼层 ${floors} 楼${narration ? '（转述模式，只取 AI 楼）' : ''}共 ${out.recentChat.length} 字，合计 ${total} 字`);
         if (total < 500) {
@@ -14452,7 +15091,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
     }
 
     const TABS = [
-        { key: 'gen', label: '生成事件' },
+        { key: 'gen', label: '生成' },
         { key: 'inv', label: '盘点' },
         { key: 'log', label: '日志' },
         { key: 'set', label: '设置' },
@@ -15141,7 +15780,6 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
                 ? `当前没有进行中的事件（对话：${tag.label}）。上方有 ${draftN} 个待选`
                     + '（' + [singleN ? `${singleN} 个单事件` : '', chainN ? `${chainN} 条事件链` : '']
                         .filter(Boolean).join('、') + '）'
-                    + '，点「采用」即可开始；也可以继续生成新的来比较。'
                 : `当前没有进行中的事件（对话：${tag.label}）。填好下面的事件名和偏好即可开始。生成后先进待选，满意再采用。`);
         page.appendChild(statusBox);
 
@@ -15527,10 +16165,6 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
                 ? `待选事件链（${dChains.size}/${draftCap('chain')}）`
                 : `待选事件（${dSingles.length}/${draftCap('single')}）`));
 
-            attachHelp(dHead, '生成后先放在这里，不写世界书、不设为当前事件。看看满意就点「采用」，'
-                + '不满意就点「丢弃」，或者调一调偏好再生成一个来比较。\n'
-                + `单事件最多同时保留 ${draftCap('single')} 个；链按条数算，最多 ${draftCap('chain')} 条，`
-                + '一条链不管几个节点都只占 1 个链名额、也不占单事件的名额。超出时最早的会被挤掉。');
             page.appendChild(dHead);
 
             // M16：待选里同一条链的事件归组显示。
@@ -15644,18 +16278,22 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
      * 表现就是「难度等级的文字描述在，下拉框和下面全都没了」。
      */
     function makeSelect(row, labelText, options, current, onChange, desc) {
-        const lab = el('label', null, labelText);
-        lab.style.minWidth = '92px';
-        row.appendChild(lab);
-        // 有说明就挂个问号，跟在标签后头；没说明就什么都不加
-        if (desc) {
-            attachHelp(lab, desc, true);
-            lab.style.display = 'flex';
-            lab.style.alignItems = 'center';
-            lab.style.gap = '4px';
-            // 问号占位置，最小宽度放开，避免标签被挤或被撑宽
-            lab.style.minWidth = 'auto';
-            lab.style.flex = '0 0 auto';
+        // 2026-11-22：labelText 传空就不生成标签。有些地方上一行已经有节标题，
+        // 再给一行同名标签等于把「难度等级」写了两遍（生成页就踩过）
+        if (labelText) {
+            const lab = el('label', null, labelText);
+            lab.style.minWidth = '92px';
+            row.appendChild(lab);
+            // 有说明就挂个问号，跟在标签后头；没说明就什么都不加
+            if (desc) {
+                attachHelp(lab, desc, true);
+                lab.style.display = 'flex';
+                lab.style.alignItems = 'center';
+                lab.style.gap = '4px';
+                // 问号占位置，最小宽度放开，避免标签被挤或被撑宽
+                lab.style.minWidth = 'auto';
+                lab.style.flex = '0 0 auto';
+            }
         }
         const sel = el('select', 'eo-sel');
         sel.style.flex = '1';
@@ -15784,11 +16422,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
                 // 标题行的问号只解释标题本身。问号仍然挂在标题行上，不在按钮边框里。
                 btnLast.title = '把下面这套事件参数恢复成上一次用过的那一套。上次的值一直留着，'
                     + '点「重置为默认」才会清掉。已经在用上次那套时这个按钮不会亮。';
-                attachHelp(prefSec, '下面这些是这次事件的参数：写什么、写多少、难到什么程度。'
-                    + '它们会原样写进生成大纲的提示词，模型按你的选择来决定结构。');
                 page.appendChild(prefSec);
-                page.appendChild(el('div', 'eo-hint',
-                    '这里是「这次想玩什么样的体验」，会原样写进生成大纲的提示词，模型按你的选择决定难度和危险程度。不确定选哪个的，留着「根据当前情况自行设定」就行，模型会自己配一套合理的。'));
+
         
                 // 单项下拉（大致模式下的档位、详细模式下的子项都用它）
         
@@ -16037,8 +16672,6 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
                     if (opts.repaint) opts.repaint();
                 });
                 rstRow.appendChild(btnReset);
-                attachHelp(rstRow, '把事件名、事件目的、框架提示、额外要求和全部事件参数拨回默认值。'
-                    + '已经生成的待选事件不受影响，它们各自记着自己生成时的那份设置。', true);
                 // 链里每个节点自己的重置由外层提供，这里不重复
                 if (opts.showReset === false) rstRow.style.display = 'none';
                 page.appendChild(rstRow);
@@ -16130,7 +16763,6 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         // 先把节点拿在手里再挂问号：page.lastChild 在真实 DOM 里可能是空白文本节点，
         // appendChild 到文本节点上会直接抛错，整页就渲染不下去
         const chainSec = el('div', 'eo-sec eo-sec-inline', '链级设置');
-        attachHelp(chainSec, '这些是整条链共用的，不属于任何单个节点。');
         page.appendChild(chainSec);
 
         const n = chainNodeCountOf(prefs.__chainNodes);
@@ -16159,7 +16791,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
                 persistGenForm();
                 repaintPage();
             },
-            '这条链由几个事件串成。默认 3 个。太长的话世界书条目会变多，模型也容易在后面跑偏。');
+            null);
         page.appendChild(nRow);
 
         // 链级难度等级：整条链的强度基准，各节点参数里写「根据难度等级自行设定」的按它推导
@@ -16171,7 +16803,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
                 lvOpts.map(o => ({ value: o, label: o })),
                 prefs[PREF_LEVEL_ITEM.key] || PREF_AUTO_NEW,
                 (v) => { prefs[PREF_LEVEL_ITEM.key] = v; persistGenForm(); },
-                '整条链的强度基准。各节点参数里显示「根据难度等级自行设定」的项都按它推导。');
+                null);
         }
         page.appendChild(lvRow);
 
@@ -16185,14 +16817,11 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         });
         pressureRow.appendChild(pi);
         page.appendChild(pressureRow);
-        page.appendChild(el('div', 'eo-hint',
-            '整条链的时间压力与紧迫感。留空则由模型按剧情自己定。'));
 
         // ③ 各节点
         page.appendChild(el('div', 'eo-sec eo-sec-inline', '各节点'));
         page.appendChild(el('div', 'eo-hint',
-            '每个节点是一个独立事件，各选各的主类型、各配各的事件参数。'
-            + '类型留空就由模型按剧情自己排。'));
+            '每个节点是一个独立事件，各选各的主类型、各配各的事件参数。'));
 
         const list = el('div', 'eo-chainnodes');
         for (let i = 0; i < n; i++) {
@@ -16289,7 +16918,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         const box = el('details', 'eo-nodetrig');
         const hasAny = cur.triggers.some(t => t && String(t.condition || '').trim());
         const sum = el('summary', 'eo-nodetrig-sum',
-            '衔接条件' + (hasAny ? `（已填 ${cur.triggers.length} 条）` : '（不填就由模型来定）'));
+            '衔接条件' + (hasAny ? `（已填 ${cur.triggers.length} 条）` : ''));
         box.appendChild(sum);
 
         if (!others.length) {
@@ -16347,9 +16976,6 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
                 listBox.appendChild(row);
             });
 
-            if (!cur.triggers.length) {
-                listBox.appendChild(el('div', 'eo-hint', '还没填：留空的话，由模型在骨架里自己想一个过渡条件。'));
-            }
         };
         paint();
         box.appendChild(listBox);
@@ -16388,7 +17014,14 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
 
         // 主类型
         const tyRow = el('div', 'eo-row');
-        tyRow.appendChild(el('span', null, '主类型'));
+        // 2026-11-22 危晓：节点的主类型也标星号（与单事件页一致；这里留空是「模型自定」，但用户填了才更准）
+        const tyLab = el('span', null, '主类型');
+        const tyStar = el('span', null, '*');
+        tyStar.style.color = '#d9534f';
+        tyStar.style.marginLeft = '2px';
+        tyLab.appendChild(tyStar);
+        tyLab.title = '建议填，留空则由模型自定';
+        tyRow.appendChild(tyLab);
         const sel = el('select', 'eo-sel');
         sel.style.flex = '1';
         const optAuto = el('option', null, '（模型自定）');
@@ -16414,13 +17047,45 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         tyRow.appendChild(sel);
         body.appendChild(tyRow);
 
+        // 2026-11-22 危晓：节点也要能选次类型，和单事件页一致（最多 3 个，可不选）
+        {
+            if (!Array.isArray(cur.subTypes)) cur.subTypes = [];
+            const subWrap = el('div', 'eo-row eo-subtype-wrap');
+            subWrap.appendChild(el('label', null, '次类型'));
+            const subBox = el('div', 'eo-subtypes');
+            const selSet = new Set(cur.subTypes.filter(Boolean));
+            for (const t of getSubTypes()) {
+                const b = el('button', 'eo-btn eo-subtype' + (selSet.has(t) ? ' eo-subtype-on' : ''), t);
+                b.type = 'button';
+                b.addEventListener('click', () => {
+                    if (selSet.has(t)) {
+                        selSet.delete(t);
+                    } else {
+                        if (selSet.size >= MAX_SUB_TYPES) {
+                            log(`次类型最多选 ${MAX_SUB_TYPES} 个，先取消一个再选`);
+                            return;
+                        }
+                        selSet.add(t);
+                    }
+                    b.className = 'eo-btn eo-subtype' + (selSet.has(t) ? ' eo-subtype-on' : '');
+                    cur.subTypes = Array.from(selSet);
+                    persistGenForm();
+                    paintSum();
+                });
+                subBox.appendChild(b);
+            }
+            subWrap.appendChild(subBox);
+            subWrap.appendChild(el('span', 'eo-hint', `已选 ${selSet.size}/${MAX_SUB_TYPES}`));
+            body.appendChild(subWrap);
+        }
+
         // 概要
         // 2026-11-14 危晓：这一项和下面「事件目的」看着重复。根因是占位符说的是
         // 「这一环要做什么」，而目的那一格的例子反而更具体，两边都在讲"做什么"。
         // 现在把边界写死：这里只写动作本身（去哪儿、干什么），一句话、当目录用；
         // 结果意图归「事件目的」，过程走法归「框架提示」。
         const brRow = el('div', 'eo-row');
-        brRow.appendChild(el('span', null, '做什么'));
+        // 2026-11-22 危晓：这个标签和下面的「事件目的」看着重复，去掉标签，靠占位符说明
         const bi = elAuto(null, cur.brief, '一句话＋动作：进桦木沟找那头翻篱的兽崽');
         bi.style.flex = '1';
         bi.addEventListener('input', () => {
@@ -16456,10 +17121,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
             // 「事件目的」＝这一环最终要达成什么（结果，硬约束）；
             // 「框架提示」＝怎么走（过程，软建议）。
             // 说明收进问号，与单事件页同一交互；留空说法统一成「不填就由模型来定」。
-            const goalLab = makeSectionLabel('事件目的 · 这一环最终要达成什么',
-                '写「到这一环结束时，局面该变成什么样」。'
-                + '结果约束：填了会严格执行，大纲围绕它展开，但不直白写进正文让玩家一眼看穿。'
-                + '不填就由模型按当前剧情自行判断。');
+            const goalLab = makeSectionLabel('事件目的', null);
             goalLab.classList.add('eo-hint');
             body.appendChild(goalLab);
             const goalIn = el('textarea', 'eo-input eo-textarea');
@@ -16472,10 +17134,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
             });
             body.appendChild(goalIn);
 
-            const hintLab = makeSectionLabel('框架提示 · 想怎么走',
-                '写顺序、桥段或细节。'
-                + '过程建议：能融就融，与结构完整性冲突时让位于结构。'
-                + '不填就完全由模型设计。');
+            const hintLab = makeSectionLabel('桥段要求',
+                '一行一个桥段，多个桥段用换行分开。');
             hintLab.classList.add('eo-hint');
             body.appendChild(hintLab);
             const hintIn = el('textarea', 'eo-input eo-textarea');
@@ -16553,8 +17213,6 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         nameInput.addEventListener('change', persistGenForm);
         nameRow.appendChild(nameInput);
         page.appendChild(nameRow);
-        page.appendChild(el('div', 'eo-hint',
-            '事件名可以留空。留空时模型会读当前剧情，自己起一个 4-12 字的事件名。想自己起就填这里。'));
 
         // 偏好状态放在闭包里，切换大致/详细或改档位只重绘内容区，
         // 不重建折叠壳，所以不会自己折回去
@@ -16565,8 +17223,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         // --- 事件类型：主类型单选，次类型最多三个 ---
         page.appendChild(el('div', 'eo-sec', '事件类型'));
         page.appendChild(el('div', 'eo-hint',
-            `主类型只能选一个，次类型最多选 ${MAX_SUB_TYPES} 个，两个都可以不选，不选就由模型按当前剧情判断。`
-            + '末尾的「自定义」可以直接手打一个类型，打了就记住，下次还在列表里。'));
+            `主类型必选，次类型最多 ${MAX_SUB_TYPES} 个（可不选）。`
+            + '列表末尾的「自定义」可选可手打，打了会记住。'));
 
         // 自定义类型（2026-11-04）：选「＋自定义」就地弹输入框，输入的名字存进设置，
         // 写回 mainTypes / subTypes，之后和内置类型一样出现在列表里
@@ -16598,7 +17256,14 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         }
 
         const mainRow = el('div', 'eo-row');
-        mainRow.appendChild(el('label', null, '主类型'));
+        // 2026-11-22 危晓：必选字段标星号，别让人点了「开始生成」才发现没选
+        const mainLab = el('label', null, '主类型');
+        const mainStar = el('span', null, '*');
+        mainStar.style.color = '#d9534f';
+        mainStar.style.marginLeft = '2px';
+        mainLab.appendChild(mainStar);
+        mainLab.title = '必选';
+        mainRow.appendChild(mainLab);
         const mainSel = el('select', 'eo-sel');
         mainSel.style.flex = '1';
         // 2026-11-05 M1：主类型改成必选（定稿 1B）。
@@ -16758,10 +17423,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         // 2026-11-14 危晓：标题要和链节点那边一致，否则同一功能在两个页面叫两个名字。
         // 说明文字收进问号（与「事件参数」「参与者规模」同一交互），
         // 原来两三行常驻说明把这一屏撑得很挤。
-        const goalSec = makeSectionLabel('事件目的 · 最终要达成什么',
-            '写「事件结束时局面该变成什么样」。'
-            + '结果约束：填了会严格执行，大纲围绕它展开，但不直白写进正文让玩家一眼看穿。'
-            + '不填就由模型按当前剧情自行判断。');
+        const goalSec = makeSectionLabel('事件目的', null);
         page.appendChild(goalSec);
         const goalInput = el('textarea', 'eo-input eo-textarea');
         goalInput.rows = 3;
@@ -16771,14 +17433,14 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         goalInput.addEventListener('change', persistGenForm);
         page.appendChild(goalInput);
 
-        const hintSec = makeSectionLabel('框架提示 · 想怎么走',
-            '写顺序、桥段或细节。'
-            + '过程建议：能融就融，与结构完整性冲突时让位于结构。'
-            + '不填就完全由模型设计。');
+        // 2026-11-22 危晓：这一栏从「建议」改成硬约束，名字跟着改。
+        // 支持一行一个桥段，提示词那边会按行拆成编号列表给模型（08-ooc.js）
+        const hintSec = makeSectionLabel('桥段要求',
+            '一行一个桥段，多个桥段用换行分开。');
         page.appendChild(hintSec);
         const hintInput = el('textarea', 'eo-input eo-textarea');
-        hintInput.rows = 4;
-        hintInput.placeholder = '开场列车遭遇暴雪被困，死者身中十二刀；每个乘客的证词互相印证却彼此矛盾；结尾靠一枚烧焦的信纸残片把所有人的旧案串起来';
+        hintInput.rows = 5;
+        hintInput.placeholder = '开场列车遭遇暴雪被困\n死者身中十二刀\n每个乘客的证词互相印证却彼此矛盾\n结尾靠一枚烧焦的信纸残片把所有人的旧案串起来';
         hintInput.value = prefs.promptHint || '';
         hintInput.addEventListener('input', () => { prefs.promptHint = hintInput.value; persistGenForm(); });
         hintInput.addEventListener('change', persistGenForm);
@@ -16795,14 +17457,14 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         // 它定的是整件事的强度档，下面那些子项里写「根据难度等级自行设定」的都按它推导，
         // 所以位置要在事件参数之上，不能埋在参数里面
         page.appendChild(el('div', 'eo-sec eo-sec-inline', PREF_LEVEL_ITEM.label));
-        page.appendChild(el('div', 'eo-hint',
-            '这次事件整体的强度档位。下面是事件参数，其中凡是显示「根据难度等级自行设定」的项，'
-            + '都会按这里选的等级成套推导。档位可以在设置页「难度等级」里按你的角色卡改。'));
+
         {
             const lvOpts = [PREF_AUTO_NEW].concat(getDifficultyLevels());
-            const lvRow = makePrefSelect(prefs, PREF_LEVEL_ITEM.key, PREF_LEVEL_ITEM.label,
+            // 2026-11-22 危晓（截图）：上一行已经有「难度等级」节标题 + 说明，
+            // 这里再出一个「难度等级 ?」的标签就是同一个名字写两遍，标签和问号都去掉
+            const lvRow = makePrefSelect(prefs, PREF_LEVEL_ITEM.key, '',
                 lvOpts.map(o => ({ value: o, label: o })),
-                PREF_LEVEL_ITEM.desc);
+                null);
             page.appendChild(lvRow);
             // 等级变了，下面各组的「自行设定」文案跟着变。
             // 参数区在下面才渲染，它的重绘函数此刻还拿不到，所以先留个盒子，
@@ -17990,6 +18652,120 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
             page.appendChild(sub);
         }
 
+        // --- 纪要取用模式（2026-11-22 二期，需求 §5.3、§7.2）---
+        // 三模式并列，「跟随模式决定」是默认项：选它就是「自动」。
+        // 选「总结模式」但当前不是经典表格模式时标不可用——大总结表只在飞航模式下有意义，
+        // 切走后那张表停在切走那一刻（§7.2），不是建议而是硬前提。
+        const jmRow = el('div', 'eo-row');
+        jmRow.appendChild(el('label', null, '纪要模式'));
+        const jmSel = el('select', 'eo-sel');
+        markKey(jmSel, 'set.jiyaoMode');
+        const shuModeNow = detectShujukuMode();
+        const jiyaoModeNow = String((s.memory && s.memory.jiyaoMode) || 'follow');
+        for (const [k, label] of Object.entries(JIYAO_MODE_LABEL)) {
+            const o = el('option', null, k === 'follow'
+                ? `跟随模式决定（记忆插件当前：${MODE_LABEL[shuModeNow] || shuModeNow || '未识别'}）`
+                : (k === 'summary' && shuModeNow !== 'classic'
+                    ? `${label}（当前不可用：不是经典表格模式）`
+                    : label));
+            o.value = k;
+            jmSel.appendChild(o);
+        }
+        jmSel.value = jiyaoModeNow;
+        jmSel.addEventListener('change', () => {
+            getSettings().memory.jiyaoMode = jmSel.value;
+            saveSettings();
+            log(`纪要模式已切换为「${JIYAO_MODE_LABEL[jmSel.value] || jmSel.value}」`);
+            repaintPage();
+        });
+        jmRow.appendChild(jmSel);
+        // 2026-11-22 危晓反馈：「跟随模式决定」那项只显示记忆插件的模式，看不出实际取哪种纪要。
+        // 后面直接写算出来的结果，省得再去点体检对一遍。
+        const jmNow = resolveJiyaoMode(shuModeNow, jiyaoModeNow);
+        jmRow.appendChild(el('span', 'eo-hint', `→ 本次实际：${JIYAO_MODE_LABEL[jmNow] || jmNow}`));
+        page.appendChild(jmRow);
+
+        // 纪要正文上限（2026-11-22 危晓要求可设置）。只作用于精选模式：
+        // 总结模式与固定窗口按用户在 shujuku 里自己设的条数走，不替他收口（需求 §7.5、§10）
+        const jyCharRow = el('div', 'eo-row');
+        jyCharRow.appendChild(el('label', null, '纪要正文上限'));
+        const jyCharIn = el('input', 'eo-input');
+        markKey(jyCharIn, 'set.jiyaoMaxDetailChars');
+        jyCharIn.type = 'number';
+        jyCharIn.min = '1000';
+        jyCharIn.max = '200000';
+        jyCharIn.step = '1000';
+        jyCharIn.value = String(Number(s.memory.jiyaoMaxDetailChars) || 12000);
+        jyCharIn.style.width = '92px';
+        jyCharIn.addEventListener('change', () => {
+            const v = Math.min(200000, Math.max(1000, Math.round(Number(jyCharIn.value) || 12000)));
+            jyCharIn.value = String(v);
+            getSettings().memory.jiyaoMaxDetailChars = v;
+            saveSettings();
+            log(`纪要正文上限已改为 ${v} 字`);
+        });
+        jyCharRow.appendChild(jyCharIn);
+        jyCharRow.appendChild(el('span', 'eo-hint', '字，只作用于精选模式；装不下时按相关度丢后面的'));
+        page.appendChild(jyCharRow);
+
+        // --- 表识别（2026-11-22 二期，需求 §4.5）---
+        // 三层匹配都认不出的极端情况（用户把列全改名）交给这里；手动指定的优先级高于自动识别。
+        // 2026-11-22 危晓要求：默认折叠，只有识别出问题时才自动展开并提示。
+        if (resolved.adapter.id === 'shujuku-jiyao') {
+            const manualMap = (s.memory && s.memory.sheetManualMap) || {};
+            let scanned = new Map();
+            try { scanned = collectSheetsFromChat(); } catch (e) { warn('表识别：读楼层里的表失败', e); }
+            const unrecognized = [];
+            for (const [k, sh] of scanned) {
+                if (!matchSheetConcept(sh, k, {})) unrecognized.push((sh && sh.name) || k);
+            }
+            const chronicleFound = !!findChronicleSheet(scanned);
+            const troubleText = [
+                unrecognized.length ? `${unrecognized.length} 张表没认出来` : '',
+                !chronicleFound ? '没找到纪要表' : '',
+            ].filter(Boolean).join('、');
+            const sheetSub = el('details', 'eo-sub');
+            sheetSub.open = !!troubleText;
+            sheetSub.appendChild(el('summary', 'eo-sub-title', troubleText
+                ? `└ 表识别：${troubleText}（已展开，可手动指定）`
+                : '└ 表识别（正常）'));
+            sheetSub.appendChild(el('div', 'eo-hint',
+                '当前对话里扫到的表。自动识别不对时在右边手动指定，手动结果优先于自动识别，刷新后仍然保留。'));
+            if (!scanned.size) {
+                sheetSub.appendChild(el('div', 'eo-hint', '这个对话里还没扫到任何表。'));
+            }
+            for (const [key, sheet] of scanned) {
+                const row = el('div', 'eo-row');
+                const rowCount = Math.max(0, (((sheet && sheet.content) || []).length) - 1);
+                row.appendChild(el('span', null, `${(sheet && sheet.name) || key}（${rowCount} 行）`));
+                const sel = el('select', 'eo-sel');
+                markKey(sel, 'set.sheetManual.' + key);
+                const auto = matchSheetConcept(sheet, key, {});
+                const autoDef = auto ? SHEET_CONCEPTS.find(c => c.id === auto) : null;
+                const optAuto = el('option', null, autoDef ? `自动：${autoDef.label}` : '自动：未识别');
+                optAuto.value = '';
+                sel.appendChild(optAuto);
+                for (const c of SHEET_CONCEPTS) {
+                    const o = el('option', null, c.label);
+                    o.value = c.id;
+                    sel.appendChild(o);
+                }
+                sel.value = manualMap[key] || '';
+                sel.addEventListener('change', () => {
+                    const st = getSettings();
+                    st.memory.sheetManualMap = st.memory.sheetManualMap || {};
+                    if (sel.value) st.memory.sheetManualMap[key] = sel.value;
+                    else delete st.memory.sheetManualMap[key];
+                    saveSettings();
+                    log(`表识别：${key} 手动指定为「${sel.value ? ((SHEET_CONCEPTS.find(c => c.id === sel.value) || {}).label || sel.value) : '自动'}」`);
+                    repaintPage();
+                });
+                row.appendChild(sel);
+                sheetSub.appendChild(row);
+            }
+            page.appendChild(sheetSub);
+        }
+
         const flRow = el('div', 'eo-row');
         flRow.appendChild(el('label', null, '最近楼层'));
         const flIn = el('input', 'eo-input');
@@ -18042,10 +18818,6 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         });
         narRow.appendChild(narChk);
         const narLab = el('span', null, '转述模式（最近楼层只读 AI 楼）');
-        attachHelp(narLab, '有些角色卡里，你的输入只是给 AI 的指令（比如「继续」「去酒馆」），'
-            + 'AI 那一楼会把内容转述一遍。这种卡开着本项：读最近楼层时跳过用户楼，只取 AI 楼，'
-            + '避免同一段剧情读两遍——既省 token，也免得模型把一件事当成发生了两次。'
-            + '如果你的卡是用户楼写场景、AI 楼写回应这种分工，那就保持关闭。', true);
         narRow.appendChild(narLab);
         page.appendChild(narRow);
 
@@ -18153,14 +18925,6 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         }
         if (wbHint.textContent) page.appendChild(wbHint);
 
-        // 上次生成的世界书结论（2026-11-22，需求 §9.2：单条超限 / 筛完为空 / 蓝灯超预算
-        // 这三类必须日志、设置页、生成面板结果区三处都看得到——设置页缺的就是这一行）
-        const lastWb = getLastWorldBookResult();
-        const lastWbRow = el('div', lastWb && lastWb.ok === false ? 'eo-bad' : 'eo-hint');
-        lastWbRow.textContent = lastWb
-            ? `上次生成：${describeWorldBookOutcome(lastWb)}`
-            : '还没有生成过事件；生成一次后，这里会显示上次带了哪些设定、有没有条目被丢掉。';
-        page.appendChild(lastWbRow);
         // --- 世界书设定取用：屏蔽条目 + 条目列表（2026-11-19 一期）---
         // 2026-11-22：「模型筛选」整块随 LLM 选条目拆出一期，这里只剩屏蔽条目与世界书条目两块。
         // 屏蔽条目（2026-11-19 一期）：有些设定条目就是不想让它进提示词（剧透、过期设定、别人的书）。
@@ -19432,9 +20196,6 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         // 单事件与链各算各的，默认都是 5。改完立刻生效，不用重开面板。
         const capSec = el('div', 'eo-sec eo-sec-inline');
         capSec.appendChild(el('span', null, '待选上限'));
-        attachHelp(capSec, '生成出来的事件先放进「待选」，不写世界书。这里是两类各留几个：'
-            + `单事件最多留 ${DRAFT_CAP_MAX} 个，链按条数算、一条链不管几个节点都只占 1 个名额，两类互不占位。`
-            + '超出上限时最早的那个会被挤掉。');
         page.appendChild(capSec);
         const capRow = el('div', 'eo-row');
         const mkCapInput = (key, label) => {
@@ -19474,8 +20235,9 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         const st = getSettings();
         if (!st.chain) st.chain = { manual: false };
 
-        page.appendChild(el('div', 'eo-hint',
-            '生成事件链时，每一步是否要你确认。'));
+        // 2026-11-22：这一段原来没画节标题，设置页里只看到一段说明和一个勾选框，
+        // 不知道属于哪一项。分段函数各画各的标题，这里补上。
+        page.appendChild(el('div', 'eo-sec', '事件链'));
 
         const row = el('div', 'eo-row');
         const chk = el('input');
@@ -19490,12 +20252,9 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
             log('事件链逐条生成模式：' + (chk.checked ? '手动确认' : '自动'));
         });
         row.appendChild(chk);
-        row.appendChild(el('span', null, '逐条生成时，每条生成完都停下来等我确认'));
+        // 2026-11-22 危晓：整段精简成一行，说明文字全去
+        row.appendChild(el('span', null, '逐节点事件生成时，每条生成完需等待确认'));
         page.appendChild(row);
-
-        page.appendChild(el('div', 'eo-hint',
-            '不勾（默认）：生成完一条自动往下，整条链一次跑完，中途可以随时中断。'
-            + '勾上：每生成一条就停下，你看过之后再点「生成下一个」。'));
     }
 
     /** 设置页：界面（悬浮球开关） */
@@ -19523,6 +20282,9 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         page.appendChild(el('div', 'eo-sec', '世界书'));
         const bookRow = el('div', 'eo-row');
         const btnCheck = el('button', 'eo-btn', '自检世界书');
+        attachHelp(btnCheck, '读一遍准备写入事件的那本世界书，数出：总条目、本扩展写的事件条目、'
+            + 'shujuku 导出的纪要条目，并核对条目结构有没有缺字段。只读，不改任何东西。'
+            + '生成事件之前点一下，能提前发现「书没绑对」「导出条目丢了」这类问题。');
         const checkOut = el('div', 'eo-hint');
         btnCheck.addEventListener('click', async () => {
             btnCheck.disabled = true;
@@ -19854,6 +20616,19 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         getSettings,
         resolveAdapter,
         detectShujukuMode,
+        parseChronicle,
+        findChronicleSheet,
+        buildJiyaoContext,
+        buildStateTablesText,
+        canonicalName,
+        matchSheetConcept,
+        shujukuScope,
+        chronicleHiddenRowIds,
+        resetJiyaoMemo,
+        collectProperNouns,
+        filterCharacterSheet,
+        corpusGrams,
+        chronicleHits,
         listEventEntries,
         findEventEntryUid,
         commentMatchesEvent,

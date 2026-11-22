@@ -37,6 +37,9 @@
      */
     function beginWorldBookSession() {
         worldBookCache.clear();
+        // 2026-11-22 二期：纪要取用结果也按「一轮生成」作废，别把上一轮的状态表/纪要
+        // 当成这一轮的（键里已有楼层数与设置，这里是更早的一道闸）
+        if (typeof resetJiyaoMemo === 'function') resetJiyaoMemo();
     }
 
     /**

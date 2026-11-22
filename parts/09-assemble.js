@@ -220,9 +220,23 @@
             worldBook: '',
             jiyaoList: '',
             jiyaoDetail: '',
+            jiyaoMeta: null,
+            stateTables: '',
+            stateTablesFound: [],
             recentChat: '',
             adapterId: resolved.adapter.id,
             worldBookInfo: null,
+        };
+
+        // 扫描语料：事件名 / 框架提示 / 目的 三项不依赖异步，先算好。
+        // 2026-11-22 真机修：原来它写在下面世界书那一层的 try 块里，第二层取不到，
+        // 报 `corpusParts is not defined`，整段记忆被跳过——日志里只留一行 warn，很容易看漏。
+        // 现在提到 try 外，第二层的纪要本地命中也用同一份语料。
+        const corpusParts = {
+            recent: '',
+            eventName: String((event && event.name) || (prefs && prefs.eventName) || '').trim(),
+            hint: String((prefs && prefs.promptHint) || '').trim(),
+            goal: String((prefs && prefs.goal) || '').trim(),
         };
 
         // 第一层半：世界书设定。generateRaw 不自动带世界书，必须自己拼。
@@ -233,12 +247,7 @@
         try {
             const matchFloors = clampFloors(wbCfg.matchFloors);
             const matchChat = await collectRecentFloors(matchFloors);
-            const corpusParts = {
-                recent: matchChat,
-                eventName: String((event && event.name) || (prefs && prefs.eventName) || '').trim(),
-                hint: String((prefs && prefs.promptHint) || '').trim(),
-                goal: String((prefs && prefs.goal) || '').trim(),
-            };
+            corpusParts.recent = matchChat;
             const corpus = [corpusParts.recent, corpusParts.eventName, corpusParts.hint, corpusParts.goal]
                 .filter(x => x).join('\n\n');
             const wb = await loadWorldBookContext({
@@ -276,30 +285,68 @@
             rememberWorldBookResult(out.worldBookInfo);
         }
 
-        // 第二层：记忆召回
+        // 第二层：记忆召回（2026-11-22 二期）
+        // 需求 §6 状态表四模式通用、§7 纪要三模式分流。
+        // 旧实现是「llm 模式给前 60 条概览、其余给最近 30 条正文」，而且概览方向取反了（取的是开局）。
         if (resolved.adapter.id === 'shujuku-jiyao' && resolved.adapter.rows) {
-            step('读取 shujuku 纪要');
+            step('读取 shujuku 记忆');
             try {
-                const rows = resolved.adapter.rows();
-                const mode = resolved.adapter.mode ? resolved.adapter.mode() : null;
-                const recentRows = Math.max(1, Number(s.memory.jiyaoRecentRows) || 30);
+                // 楼层只扫一次：表数据一次拿到，纪要从同一份 Map 里解析。
+                // rows() 和 sheets() 各调一次会把全部楼层扫两遍，存档大时这个开销不小
+                const sheets = resolved.adapter.sheets ? resolved.adapter.sheets() : collectSheetsFromChat();
+                const rows = parseChronicle(findChronicleSheet(sheets));
+                const shujukuMode = resolved.adapter.mode ? resolved.adapter.mode() : null;
 
-                if (mode === 'llm' && rows.length > recentRows) {
-                    // 点名模式：先给概览清单
-                    const head = rows.slice(0, Math.max(1, Number(s.memory.jiyaoOverviewMax) || 60));
-                    out.jiyaoList = head.map(r => `${r.code}｜${r.span}｜${r.summary}`).join('\n');
-                    out.jiyaoDetail = '';
-                    log(`纪要召回：LLM 模式，共 ${rows.length} 条，带入前 ${head.length} 条概览供点名`);
+                // 状态表：六张，四模式通用（§6）
+                // 与纪要取用一起在链式节点间复用（§13.3）：同一轮里楼层和设置没变，没必要每层重扫
+                // 专名从状态表里抽（人名、地点），角色表按它筛行、纪要按它加权（2026-11-22）
+                const proper = collectProperNouns(sheets);
+                const packed = packJiyaoForEvent(event, () => ({
+                    state: buildStateTablesText(sheets, corpusParts),
+                    jy: buildJiyaoContext(rows, { shujukuMode, corpusParts, proper }),
+                }));
+                const state = packed.state;
+                out.stateTables = state.text;
+                out.stateTablesFound = state.tables;
+
+                // 纪要：按生效模式分流（§7.3 总结 / §7.4 精选 / §7.5 固定窗口）
+                const jy = packed.jy;
+                out.jiyaoList = jy.list;
+                out.jiyaoDetail = jy.detail;
+                out.jiyaoMeta = jy.meta;
+
+                const modeText = JIYAO_MODE_LABEL[jy.mode] || jy.mode;
+                const shuText = MODE_LABEL[shujukuMode] || shujukuMode || '未识别';
+                log(`记忆取用：记忆源=shujuku，模式=${shuText}，纪要模式=${modeText}（设置 ${s.memory.jiyaoMode || 'follow'}）`);
+                if (state.tables.length) {
+                    log(`状态表：读到 ${state.tables.length} 张（${state.tables.join('、')}），${state.text.length} 字`);
                 } else {
-                    // 固定窗口：直接给最近 N 条正文
-                    const tail = rows.slice(-recentRows);
-                    out.jiyaoList = '';
-                    out.jiyaoDetail = tail.map(r => `${r.code}｜${r.span}\n${r.text}`).join('\n\n');
-                    log(`纪要召回：${MODE_LABEL[mode] || mode || '未知'}模式，共 ${rows.length} 条，带入最近 ${tail.length} 条正文`);
+                    warn('状态表：一张都没认出来，本次不带当前状态。表名或列名被改过时，去设置页的表识别里手动指定');
                 }
+                // 角色表按专名筛过之后要说清筛掉了谁，否则用户只看到字数变少
+                if (state.charFilter) {
+                    const cf = state.charFilter;
+                    const howText = {
+                        keyword: '按事件里的关键词命中',
+                        present: '没命中关键词，退回在场的',
+                        all: '关键词与在场都没命中，全带',
+                    }[cf.how] || cf.how;
+                    log(`重要角色表：${cf.total} 人 → ${cf.kept} 人（${howText}）`);
+                }
+                if (jy.mode === 'summary') {
+                    log(`纪要取用：大总结 ${jy.meta.bigRows} 行 + 可见纪要 ${jy.meta.kept} 条 / ${jy.meta.words} 字`
+                        + `（隐藏 ${jy.meta.hidden || 0} 条），未调用模型`);
+                } else if (jy.mode === 'window') {
+                    log(`纪要取用：固定窗口最近 ${jy.meta.kept} 条正文 / ${jy.meta.words} 字（不设字数上限），未调用模型`);
+                } else {
+                    log(`纪要取用：目录 ${jy.meta.catalog} 条 / ${jy.list.length} 字，本地命中 ${jy.meta.hits} 条，`
+                        + `带入 ${jy.meta.kept} 条正文 / ${jy.meta.words} 字`
+                        + `${jy.meta.cut ? `（超预算丢弃 ${jy.meta.cut} 条）` : ''}`);
+                }
+                step(`记忆已载入：状态表 ${state.tables.length} 张、纪要 ${jy.meta.kept} 条`);
             } catch (e) {
-                warn('纪要读取失败，降级为纯楼层', e);
-                step('纪要读取失败，已降级为纯楼层');
+                warn('记忆读取失败，本次不带纪要', e);
+                step('记忆读取失败，已跳过');
             }
         }
 
@@ -315,9 +362,10 @@
         }
 
         // 汇总一行，一眼看清这次到底喂了什么
-        const total = out.worldBook.length + out.stateCard.length
+        const total = out.worldBook.length + out.stateCard.length + out.stateTables.length
             + out.jiyaoList.length + out.jiyaoDetail.length + out.recentChat.length;
         log(`上下文汇总：世界书 ${out.worldBook.length} 字、事件卡 ${out.stateCard.length} 字、`
+            + `状态表 ${out.stateTables.length} 字、`
             + `纪要概览 ${out.jiyaoList.length} 字、纪要正文 ${out.jiyaoDetail.length} 字、`
             + `最近楼层 ${floors} 楼${narration ? '（转述模式，只取 AI 楼）' : ''}共 ${out.recentChat.length} 字，合计 ${total} 字`);
         if (total < 500) {

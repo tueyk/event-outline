@@ -1145,11 +1145,19 @@
         }
         const hint = String(prefs.promptHint || '').trim();
         if (hint) {
+            // 2026-11-22 危晓：这一栏从「建议」改成硬约束，并支持一行一个桥段。
+            // 原来写「尽量采纳」「冲突时优先保证结构」，等于明确告诉模型可以不照做。
+            const beats = hint.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
             lines.push('');
-            lines.push('【事件框架提示（用户亲手填写的想法，尽量采纳）】');
-            lines.push(hint);
-            lines.push('说明：这是用户自己构思的大致框架或想要的桥段。能融进结构就融进去；');
-            lines.push('与公平性、结构完整性冲突时，优先保证结构完整，再尽量保留用户的意图。');
+            lines.push('【桥段要求（用户指定，必须写进大纲）】');
+            if (beats.length > 1) {
+                lines.push(`用户指定了 ${beats.length} 个桥段，按下面的顺序逐个落到大纲里：`);
+                beats.forEach((b, i) => lines.push(`${i + 1}. ${b}`));
+            } else {
+                lines.push(hint);
+            }
+            lines.push('这是硬性要求，不是参考：每个桥段都必须在大纲里有对应的情节或节点；');
+            lines.push('可以补充与改编，但不能省略，也不能用别的桥段替换。');
         }
         return lines.join('\n');
     }
@@ -1416,6 +1424,15 @@
         lines.push('');
         lines.push('【本节点要写什么】');
         lines.push(`主类型：${node.primary || ''}`);
+        // 2026-11-22 危晓：节点也能选次类型了，提示词里要写进去，否则选了等于没选
+        {
+            const nodeSubs = Array.isArray(node.subTypes) ? node.subTypes.filter(Boolean) : [];
+            if (nodeSubs.length) {
+                lines.push(`次类型：${nodeSubs.join('、')}（围绕主类型展开，不要喧宾夺主）`);
+            } else {
+                lines.push('次类型：未指定，按主类型与这一环的内容自行搭配');
+            }
+        }
         lines.push(`这一环要做的：${node.brief || ''}`);
         // 2026-11-10 危晓报：节点里配的事件参数从来不生效。
         // 根因是这里从头到尾没读过 __chainNodePrefs[pos-1].prefs，只用骨架的 primary/brief，
@@ -2212,6 +2229,13 @@
 
     function buildOutlineContextText(ctxParts) {
         const parts = [];
+        // 2026-11-22 二期：状态表排在纪要之前（需求 §7.4 的固定顺序：状态表 → 目录 → 命中正文）
+        if (ctxParts.stateTables) {
+            parts.push('<当前状态>');
+            parts.push('以下是故事进行到这个时间点时的当前状态，取自记忆插件的最新记录：');
+            parts.push(ctxParts.stateTables);
+            parts.push('</当前状态>');
+        }
         if (ctxParts.jiyaoList) {
             parts.push('【纪要概览】（shujuku 纪要，编号 AMxxxx）');
             parts.push(ctxParts.jiyaoList);
@@ -2310,6 +2334,14 @@
         parts.push('');
         parts.push('【事件状态卡】');
         parts.push(ctxParts.stateCard || '（无）');
+        // 2026-11-22 二期：状态表接在状态卡之后、纪要之前（需求 §6.2 的措辞与 §7.4 的顺序）
+        if (ctxParts.stateTables) {
+            parts.push('');
+            parts.push('<当前状态>');
+            parts.push('以下是故事进行到这个时间点时的当前状态，取自记忆插件的最新记录：');
+            parts.push(ctxParts.stateTables);
+            parts.push('</当前状态>');
+        }
         if (ctxParts.jiyaoList) {
             parts.push('');
             parts.push('【纪要概览】（shujuku 纪要，编号 AMxxxx）');

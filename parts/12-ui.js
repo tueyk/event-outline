@@ -401,7 +401,7 @@
     }
 
     const TABS = [
-        { key: 'gen', label: '生成事件' },
+        { key: 'gen', label: '生成' },
         { key: 'inv', label: '盘点' },
         { key: 'log', label: '日志' },
         { key: 'set', label: '设置' },
@@ -1090,7 +1090,6 @@
                 ? `当前没有进行中的事件（对话：${tag.label}）。上方有 ${draftN} 个待选`
                     + '（' + [singleN ? `${singleN} 个单事件` : '', chainN ? `${chainN} 条事件链` : '']
                         .filter(Boolean).join('、') + '）'
-                    + '，点「采用」即可开始；也可以继续生成新的来比较。'
                 : `当前没有进行中的事件（对话：${tag.label}）。填好下面的事件名和偏好即可开始。生成后先进待选，满意再采用。`);
         page.appendChild(statusBox);
 
@@ -1476,10 +1475,6 @@
                 ? `待选事件链（${dChains.size}/${draftCap('chain')}）`
                 : `待选事件（${dSingles.length}/${draftCap('single')}）`));
 
-            attachHelp(dHead, '生成后先放在这里，不写世界书、不设为当前事件。看看满意就点「采用」，'
-                + '不满意就点「丢弃」，或者调一调偏好再生成一个来比较。\n'
-                + `单事件最多同时保留 ${draftCap('single')} 个；链按条数算，最多 ${draftCap('chain')} 条，`
-                + '一条链不管几个节点都只占 1 个链名额、也不占单事件的名额。超出时最早的会被挤掉。');
             page.appendChild(dHead);
 
             // M16：待选里同一条链的事件归组显示。
@@ -1593,18 +1588,22 @@
      * 表现就是「难度等级的文字描述在，下拉框和下面全都没了」。
      */
     function makeSelect(row, labelText, options, current, onChange, desc) {
-        const lab = el('label', null, labelText);
-        lab.style.minWidth = '92px';
-        row.appendChild(lab);
-        // 有说明就挂个问号，跟在标签后头；没说明就什么都不加
-        if (desc) {
-            attachHelp(lab, desc, true);
-            lab.style.display = 'flex';
-            lab.style.alignItems = 'center';
-            lab.style.gap = '4px';
-            // 问号占位置，最小宽度放开，避免标签被挤或被撑宽
-            lab.style.minWidth = 'auto';
-            lab.style.flex = '0 0 auto';
+        // 2026-11-22：labelText 传空就不生成标签。有些地方上一行已经有节标题，
+        // 再给一行同名标签等于把「难度等级」写了两遍（生成页就踩过）
+        if (labelText) {
+            const lab = el('label', null, labelText);
+            lab.style.minWidth = '92px';
+            row.appendChild(lab);
+            // 有说明就挂个问号，跟在标签后头；没说明就什么都不加
+            if (desc) {
+                attachHelp(lab, desc, true);
+                lab.style.display = 'flex';
+                lab.style.alignItems = 'center';
+                lab.style.gap = '4px';
+                // 问号占位置，最小宽度放开，避免标签被挤或被撑宽
+                lab.style.minWidth = 'auto';
+                lab.style.flex = '0 0 auto';
+            }
         }
         const sel = el('select', 'eo-sel');
         sel.style.flex = '1';
@@ -1733,11 +1732,8 @@
                 // 标题行的问号只解释标题本身。问号仍然挂在标题行上，不在按钮边框里。
                 btnLast.title = '把下面这套事件参数恢复成上一次用过的那一套。上次的值一直留着，'
                     + '点「重置为默认」才会清掉。已经在用上次那套时这个按钮不会亮。';
-                attachHelp(prefSec, '下面这些是这次事件的参数：写什么、写多少、难到什么程度。'
-                    + '它们会原样写进生成大纲的提示词，模型按你的选择来决定结构。');
                 page.appendChild(prefSec);
-                page.appendChild(el('div', 'eo-hint',
-                    '这里是「这次想玩什么样的体验」，会原样写进生成大纲的提示词，模型按你的选择决定难度和危险程度。不确定选哪个的，留着「根据当前情况自行设定」就行，模型会自己配一套合理的。'));
+
         
                 // 单项下拉（大致模式下的档位、详细模式下的子项都用它）
         
@@ -1986,8 +1982,6 @@
                     if (opts.repaint) opts.repaint();
                 });
                 rstRow.appendChild(btnReset);
-                attachHelp(rstRow, '把事件名、事件目的、框架提示、额外要求和全部事件参数拨回默认值。'
-                    + '已经生成的待选事件不受影响，它们各自记着自己生成时的那份设置。', true);
                 // 链里每个节点自己的重置由外层提供，这里不重复
                 if (opts.showReset === false) rstRow.style.display = 'none';
                 page.appendChild(rstRow);
@@ -2079,7 +2073,6 @@
         // 先把节点拿在手里再挂问号：page.lastChild 在真实 DOM 里可能是空白文本节点，
         // appendChild 到文本节点上会直接抛错，整页就渲染不下去
         const chainSec = el('div', 'eo-sec eo-sec-inline', '链级设置');
-        attachHelp(chainSec, '这些是整条链共用的，不属于任何单个节点。');
         page.appendChild(chainSec);
 
         const n = chainNodeCountOf(prefs.__chainNodes);
@@ -2108,7 +2101,7 @@
                 persistGenForm();
                 repaintPage();
             },
-            '这条链由几个事件串成。默认 3 个。太长的话世界书条目会变多，模型也容易在后面跑偏。');
+            null);
         page.appendChild(nRow);
 
         // 链级难度等级：整条链的强度基准，各节点参数里写「根据难度等级自行设定」的按它推导
@@ -2120,7 +2113,7 @@
                 lvOpts.map(o => ({ value: o, label: o })),
                 prefs[PREF_LEVEL_ITEM.key] || PREF_AUTO_NEW,
                 (v) => { prefs[PREF_LEVEL_ITEM.key] = v; persistGenForm(); },
-                '整条链的强度基准。各节点参数里显示「根据难度等级自行设定」的项都按它推导。');
+                null);
         }
         page.appendChild(lvRow);
 
@@ -2134,14 +2127,11 @@
         });
         pressureRow.appendChild(pi);
         page.appendChild(pressureRow);
-        page.appendChild(el('div', 'eo-hint',
-            '整条链的时间压力与紧迫感。留空则由模型按剧情自己定。'));
 
         // ③ 各节点
         page.appendChild(el('div', 'eo-sec eo-sec-inline', '各节点'));
         page.appendChild(el('div', 'eo-hint',
-            '每个节点是一个独立事件，各选各的主类型、各配各的事件参数。'
-            + '类型留空就由模型按剧情自己排。'));
+            '每个节点是一个独立事件，各选各的主类型、各配各的事件参数。'));
 
         const list = el('div', 'eo-chainnodes');
         for (let i = 0; i < n; i++) {
@@ -2238,7 +2228,7 @@
         const box = el('details', 'eo-nodetrig');
         const hasAny = cur.triggers.some(t => t && String(t.condition || '').trim());
         const sum = el('summary', 'eo-nodetrig-sum',
-            '衔接条件' + (hasAny ? `（已填 ${cur.triggers.length} 条）` : '（不填就由模型来定）'));
+            '衔接条件' + (hasAny ? `（已填 ${cur.triggers.length} 条）` : ''));
         box.appendChild(sum);
 
         if (!others.length) {
@@ -2296,9 +2286,6 @@
                 listBox.appendChild(row);
             });
 
-            if (!cur.triggers.length) {
-                listBox.appendChild(el('div', 'eo-hint', '还没填：留空的话，由模型在骨架里自己想一个过渡条件。'));
-            }
         };
         paint();
         box.appendChild(listBox);
@@ -2337,7 +2324,14 @@
 
         // 主类型
         const tyRow = el('div', 'eo-row');
-        tyRow.appendChild(el('span', null, '主类型'));
+        // 2026-11-22 危晓：节点的主类型也标星号（与单事件页一致；这里留空是「模型自定」，但用户填了才更准）
+        const tyLab = el('span', null, '主类型');
+        const tyStar = el('span', null, '*');
+        tyStar.style.color = '#d9534f';
+        tyStar.style.marginLeft = '2px';
+        tyLab.appendChild(tyStar);
+        tyLab.title = '建议填，留空则由模型自定';
+        tyRow.appendChild(tyLab);
         const sel = el('select', 'eo-sel');
         sel.style.flex = '1';
         const optAuto = el('option', null, '（模型自定）');
@@ -2363,13 +2357,45 @@
         tyRow.appendChild(sel);
         body.appendChild(tyRow);
 
+        // 2026-11-22 危晓：节点也要能选次类型，和单事件页一致（最多 3 个，可不选）
+        {
+            if (!Array.isArray(cur.subTypes)) cur.subTypes = [];
+            const subWrap = el('div', 'eo-row eo-subtype-wrap');
+            subWrap.appendChild(el('label', null, '次类型'));
+            const subBox = el('div', 'eo-subtypes');
+            const selSet = new Set(cur.subTypes.filter(Boolean));
+            for (const t of getSubTypes()) {
+                const b = el('button', 'eo-btn eo-subtype' + (selSet.has(t) ? ' eo-subtype-on' : ''), t);
+                b.type = 'button';
+                b.addEventListener('click', () => {
+                    if (selSet.has(t)) {
+                        selSet.delete(t);
+                    } else {
+                        if (selSet.size >= MAX_SUB_TYPES) {
+                            log(`次类型最多选 ${MAX_SUB_TYPES} 个，先取消一个再选`);
+                            return;
+                        }
+                        selSet.add(t);
+                    }
+                    b.className = 'eo-btn eo-subtype' + (selSet.has(t) ? ' eo-subtype-on' : '');
+                    cur.subTypes = Array.from(selSet);
+                    persistGenForm();
+                    paintSum();
+                });
+                subBox.appendChild(b);
+            }
+            subWrap.appendChild(subBox);
+            subWrap.appendChild(el('span', 'eo-hint', `已选 ${selSet.size}/${MAX_SUB_TYPES}`));
+            body.appendChild(subWrap);
+        }
+
         // 概要
         // 2026-11-14 危晓：这一项和下面「事件目的」看着重复。根因是占位符说的是
         // 「这一环要做什么」，而目的那一格的例子反而更具体，两边都在讲"做什么"。
         // 现在把边界写死：这里只写动作本身（去哪儿、干什么），一句话、当目录用；
         // 结果意图归「事件目的」，过程走法归「框架提示」。
         const brRow = el('div', 'eo-row');
-        brRow.appendChild(el('span', null, '做什么'));
+        // 2026-11-22 危晓：这个标签和下面的「事件目的」看着重复，去掉标签，靠占位符说明
         const bi = elAuto(null, cur.brief, '一句话＋动作：进桦木沟找那头翻篱的兽崽');
         bi.style.flex = '1';
         bi.addEventListener('input', () => {
@@ -2405,10 +2431,7 @@
             // 「事件目的」＝这一环最终要达成什么（结果，硬约束）；
             // 「框架提示」＝怎么走（过程，软建议）。
             // 说明收进问号，与单事件页同一交互；留空说法统一成「不填就由模型来定」。
-            const goalLab = makeSectionLabel('事件目的 · 这一环最终要达成什么',
-                '写「到这一环结束时，局面该变成什么样」。'
-                + '结果约束：填了会严格执行，大纲围绕它展开，但不直白写进正文让玩家一眼看穿。'
-                + '不填就由模型按当前剧情自行判断。');
+            const goalLab = makeSectionLabel('事件目的', null);
             goalLab.classList.add('eo-hint');
             body.appendChild(goalLab);
             const goalIn = el('textarea', 'eo-input eo-textarea');
@@ -2421,10 +2444,8 @@
             });
             body.appendChild(goalIn);
 
-            const hintLab = makeSectionLabel('框架提示 · 想怎么走',
-                '写顺序、桥段或细节。'
-                + '过程建议：能融就融，与结构完整性冲突时让位于结构。'
-                + '不填就完全由模型设计。');
+            const hintLab = makeSectionLabel('桥段要求',
+                '一行一个桥段，多个桥段用换行分开。');
             hintLab.classList.add('eo-hint');
             body.appendChild(hintLab);
             const hintIn = el('textarea', 'eo-input eo-textarea');
@@ -2502,8 +2523,6 @@
         nameInput.addEventListener('change', persistGenForm);
         nameRow.appendChild(nameInput);
         page.appendChild(nameRow);
-        page.appendChild(el('div', 'eo-hint',
-            '事件名可以留空。留空时模型会读当前剧情，自己起一个 4-12 字的事件名。想自己起就填这里。'));
 
         // 偏好状态放在闭包里，切换大致/详细或改档位只重绘内容区，
         // 不重建折叠壳，所以不会自己折回去
@@ -2514,8 +2533,8 @@
         // --- 事件类型：主类型单选，次类型最多三个 ---
         page.appendChild(el('div', 'eo-sec', '事件类型'));
         page.appendChild(el('div', 'eo-hint',
-            `主类型只能选一个，次类型最多选 ${MAX_SUB_TYPES} 个，两个都可以不选，不选就由模型按当前剧情判断。`
-            + '末尾的「自定义」可以直接手打一个类型，打了就记住，下次还在列表里。'));
+            `主类型必选，次类型最多 ${MAX_SUB_TYPES} 个（可不选）。`
+            + '列表末尾的「自定义」可选可手打，打了会记住。'));
 
         // 自定义类型（2026-11-04）：选「＋自定义」就地弹输入框，输入的名字存进设置，
         // 写回 mainTypes / subTypes，之后和内置类型一样出现在列表里
@@ -2547,7 +2566,14 @@
         }
 
         const mainRow = el('div', 'eo-row');
-        mainRow.appendChild(el('label', null, '主类型'));
+        // 2026-11-22 危晓：必选字段标星号，别让人点了「开始生成」才发现没选
+        const mainLab = el('label', null, '主类型');
+        const mainStar = el('span', null, '*');
+        mainStar.style.color = '#d9534f';
+        mainStar.style.marginLeft = '2px';
+        mainLab.appendChild(mainStar);
+        mainLab.title = '必选';
+        mainRow.appendChild(mainLab);
         const mainSel = el('select', 'eo-sel');
         mainSel.style.flex = '1';
         // 2026-11-05 M1：主类型改成必选（定稿 1B）。
@@ -2707,10 +2733,7 @@
         // 2026-11-14 危晓：标题要和链节点那边一致，否则同一功能在两个页面叫两个名字。
         // 说明文字收进问号（与「事件参数」「参与者规模」同一交互），
         // 原来两三行常驻说明把这一屏撑得很挤。
-        const goalSec = makeSectionLabel('事件目的 · 最终要达成什么',
-            '写「事件结束时局面该变成什么样」。'
-            + '结果约束：填了会严格执行，大纲围绕它展开，但不直白写进正文让玩家一眼看穿。'
-            + '不填就由模型按当前剧情自行判断。');
+        const goalSec = makeSectionLabel('事件目的', null);
         page.appendChild(goalSec);
         const goalInput = el('textarea', 'eo-input eo-textarea');
         goalInput.rows = 3;
@@ -2720,14 +2743,14 @@
         goalInput.addEventListener('change', persistGenForm);
         page.appendChild(goalInput);
 
-        const hintSec = makeSectionLabel('框架提示 · 想怎么走',
-            '写顺序、桥段或细节。'
-            + '过程建议：能融就融，与结构完整性冲突时让位于结构。'
-            + '不填就完全由模型设计。');
+        // 2026-11-22 危晓：这一栏从「建议」改成硬约束，名字跟着改。
+        // 支持一行一个桥段，提示词那边会按行拆成编号列表给模型（08-ooc.js）
+        const hintSec = makeSectionLabel('桥段要求',
+            '一行一个桥段，多个桥段用换行分开。');
         page.appendChild(hintSec);
         const hintInput = el('textarea', 'eo-input eo-textarea');
-        hintInput.rows = 4;
-        hintInput.placeholder = '开场列车遭遇暴雪被困，死者身中十二刀；每个乘客的证词互相印证却彼此矛盾；结尾靠一枚烧焦的信纸残片把所有人的旧案串起来';
+        hintInput.rows = 5;
+        hintInput.placeholder = '开场列车遭遇暴雪被困\n死者身中十二刀\n每个乘客的证词互相印证却彼此矛盾\n结尾靠一枚烧焦的信纸残片把所有人的旧案串起来';
         hintInput.value = prefs.promptHint || '';
         hintInput.addEventListener('input', () => { prefs.promptHint = hintInput.value; persistGenForm(); });
         hintInput.addEventListener('change', persistGenForm);
@@ -2744,14 +2767,14 @@
         // 它定的是整件事的强度档，下面那些子项里写「根据难度等级自行设定」的都按它推导，
         // 所以位置要在事件参数之上，不能埋在参数里面
         page.appendChild(el('div', 'eo-sec eo-sec-inline', PREF_LEVEL_ITEM.label));
-        page.appendChild(el('div', 'eo-hint',
-            '这次事件整体的强度档位。下面是事件参数，其中凡是显示「根据难度等级自行设定」的项，'
-            + '都会按这里选的等级成套推导。档位可以在设置页「难度等级」里按你的角色卡改。'));
+
         {
             const lvOpts = [PREF_AUTO_NEW].concat(getDifficultyLevels());
-            const lvRow = makePrefSelect(prefs, PREF_LEVEL_ITEM.key, PREF_LEVEL_ITEM.label,
+            // 2026-11-22 危晓（截图）：上一行已经有「难度等级」节标题 + 说明，
+            // 这里再出一个「难度等级 ?」的标签就是同一个名字写两遍，标签和问号都去掉
+            const lvRow = makePrefSelect(prefs, PREF_LEVEL_ITEM.key, '',
                 lvOpts.map(o => ({ value: o, label: o })),
-                PREF_LEVEL_ITEM.desc);
+                null);
             page.appendChild(lvRow);
             // 等级变了，下面各组的「自行设定」文案跟着变。
             // 参数区在下面才渲染，它的重绘函数此刻还拿不到，所以先留个盒子，
@@ -3939,6 +3962,120 @@
             page.appendChild(sub);
         }
 
+        // --- 纪要取用模式（2026-11-22 二期，需求 §5.3、§7.2）---
+        // 三模式并列，「跟随模式决定」是默认项：选它就是「自动」。
+        // 选「总结模式」但当前不是经典表格模式时标不可用——大总结表只在飞航模式下有意义，
+        // 切走后那张表停在切走那一刻（§7.2），不是建议而是硬前提。
+        const jmRow = el('div', 'eo-row');
+        jmRow.appendChild(el('label', null, '纪要模式'));
+        const jmSel = el('select', 'eo-sel');
+        markKey(jmSel, 'set.jiyaoMode');
+        const shuModeNow = detectShujukuMode();
+        const jiyaoModeNow = String((s.memory && s.memory.jiyaoMode) || 'follow');
+        for (const [k, label] of Object.entries(JIYAO_MODE_LABEL)) {
+            const o = el('option', null, k === 'follow'
+                ? `跟随模式决定（记忆插件当前：${MODE_LABEL[shuModeNow] || shuModeNow || '未识别'}）`
+                : (k === 'summary' && shuModeNow !== 'classic'
+                    ? `${label}（当前不可用：不是经典表格模式）`
+                    : label));
+            o.value = k;
+            jmSel.appendChild(o);
+        }
+        jmSel.value = jiyaoModeNow;
+        jmSel.addEventListener('change', () => {
+            getSettings().memory.jiyaoMode = jmSel.value;
+            saveSettings();
+            log(`纪要模式已切换为「${JIYAO_MODE_LABEL[jmSel.value] || jmSel.value}」`);
+            repaintPage();
+        });
+        jmRow.appendChild(jmSel);
+        // 2026-11-22 危晓反馈：「跟随模式决定」那项只显示记忆插件的模式，看不出实际取哪种纪要。
+        // 后面直接写算出来的结果，省得再去点体检对一遍。
+        const jmNow = resolveJiyaoMode(shuModeNow, jiyaoModeNow);
+        jmRow.appendChild(el('span', 'eo-hint', `→ 本次实际：${JIYAO_MODE_LABEL[jmNow] || jmNow}`));
+        page.appendChild(jmRow);
+
+        // 纪要正文上限（2026-11-22 危晓要求可设置）。只作用于精选模式：
+        // 总结模式与固定窗口按用户在 shujuku 里自己设的条数走，不替他收口（需求 §7.5、§10）
+        const jyCharRow = el('div', 'eo-row');
+        jyCharRow.appendChild(el('label', null, '纪要正文上限'));
+        const jyCharIn = el('input', 'eo-input');
+        markKey(jyCharIn, 'set.jiyaoMaxDetailChars');
+        jyCharIn.type = 'number';
+        jyCharIn.min = '1000';
+        jyCharIn.max = '200000';
+        jyCharIn.step = '1000';
+        jyCharIn.value = String(Number(s.memory.jiyaoMaxDetailChars) || 12000);
+        jyCharIn.style.width = '92px';
+        jyCharIn.addEventListener('change', () => {
+            const v = Math.min(200000, Math.max(1000, Math.round(Number(jyCharIn.value) || 12000)));
+            jyCharIn.value = String(v);
+            getSettings().memory.jiyaoMaxDetailChars = v;
+            saveSettings();
+            log(`纪要正文上限已改为 ${v} 字`);
+        });
+        jyCharRow.appendChild(jyCharIn);
+        jyCharRow.appendChild(el('span', 'eo-hint', '字，只作用于精选模式；装不下时按相关度丢后面的'));
+        page.appendChild(jyCharRow);
+
+        // --- 表识别（2026-11-22 二期，需求 §4.5）---
+        // 三层匹配都认不出的极端情况（用户把列全改名）交给这里；手动指定的优先级高于自动识别。
+        // 2026-11-22 危晓要求：默认折叠，只有识别出问题时才自动展开并提示。
+        if (resolved.adapter.id === 'shujuku-jiyao') {
+            const manualMap = (s.memory && s.memory.sheetManualMap) || {};
+            let scanned = new Map();
+            try { scanned = collectSheetsFromChat(); } catch (e) { warn('表识别：读楼层里的表失败', e); }
+            const unrecognized = [];
+            for (const [k, sh] of scanned) {
+                if (!matchSheetConcept(sh, k, {})) unrecognized.push((sh && sh.name) || k);
+            }
+            const chronicleFound = !!findChronicleSheet(scanned);
+            const troubleText = [
+                unrecognized.length ? `${unrecognized.length} 张表没认出来` : '',
+                !chronicleFound ? '没找到纪要表' : '',
+            ].filter(Boolean).join('、');
+            const sheetSub = el('details', 'eo-sub');
+            sheetSub.open = !!troubleText;
+            sheetSub.appendChild(el('summary', 'eo-sub-title', troubleText
+                ? `└ 表识别：${troubleText}（已展开，可手动指定）`
+                : '└ 表识别（正常）'));
+            sheetSub.appendChild(el('div', 'eo-hint',
+                '当前对话里扫到的表。自动识别不对时在右边手动指定，手动结果优先于自动识别，刷新后仍然保留。'));
+            if (!scanned.size) {
+                sheetSub.appendChild(el('div', 'eo-hint', '这个对话里还没扫到任何表。'));
+            }
+            for (const [key, sheet] of scanned) {
+                const row = el('div', 'eo-row');
+                const rowCount = Math.max(0, (((sheet && sheet.content) || []).length) - 1);
+                row.appendChild(el('span', null, `${(sheet && sheet.name) || key}（${rowCount} 行）`));
+                const sel = el('select', 'eo-sel');
+                markKey(sel, 'set.sheetManual.' + key);
+                const auto = matchSheetConcept(sheet, key, {});
+                const autoDef = auto ? SHEET_CONCEPTS.find(c => c.id === auto) : null;
+                const optAuto = el('option', null, autoDef ? `自动：${autoDef.label}` : '自动：未识别');
+                optAuto.value = '';
+                sel.appendChild(optAuto);
+                for (const c of SHEET_CONCEPTS) {
+                    const o = el('option', null, c.label);
+                    o.value = c.id;
+                    sel.appendChild(o);
+                }
+                sel.value = manualMap[key] || '';
+                sel.addEventListener('change', () => {
+                    const st = getSettings();
+                    st.memory.sheetManualMap = st.memory.sheetManualMap || {};
+                    if (sel.value) st.memory.sheetManualMap[key] = sel.value;
+                    else delete st.memory.sheetManualMap[key];
+                    saveSettings();
+                    log(`表识别：${key} 手动指定为「${sel.value ? ((SHEET_CONCEPTS.find(c => c.id === sel.value) || {}).label || sel.value) : '自动'}」`);
+                    repaintPage();
+                });
+                row.appendChild(sel);
+                sheetSub.appendChild(row);
+            }
+            page.appendChild(sheetSub);
+        }
+
         const flRow = el('div', 'eo-row');
         flRow.appendChild(el('label', null, '最近楼层'));
         const flIn = el('input', 'eo-input');
@@ -3991,10 +4128,6 @@
         });
         narRow.appendChild(narChk);
         const narLab = el('span', null, '转述模式（最近楼层只读 AI 楼）');
-        attachHelp(narLab, '有些角色卡里，你的输入只是给 AI 的指令（比如「继续」「去酒馆」），'
-            + 'AI 那一楼会把内容转述一遍。这种卡开着本项：读最近楼层时跳过用户楼，只取 AI 楼，'
-            + '避免同一段剧情读两遍——既省 token，也免得模型把一件事当成发生了两次。'
-            + '如果你的卡是用户楼写场景、AI 楼写回应这种分工，那就保持关闭。', true);
         narRow.appendChild(narLab);
         page.appendChild(narRow);
 
@@ -4102,14 +4235,6 @@
         }
         if (wbHint.textContent) page.appendChild(wbHint);
 
-        // 上次生成的世界书结论（2026-11-22，需求 §9.2：单条超限 / 筛完为空 / 蓝灯超预算
-        // 这三类必须日志、设置页、生成面板结果区三处都看得到——设置页缺的就是这一行）
-        const lastWb = getLastWorldBookResult();
-        const lastWbRow = el('div', lastWb && lastWb.ok === false ? 'eo-bad' : 'eo-hint');
-        lastWbRow.textContent = lastWb
-            ? `上次生成：${describeWorldBookOutcome(lastWb)}`
-            : '还没有生成过事件；生成一次后，这里会显示上次带了哪些设定、有没有条目被丢掉。';
-        page.appendChild(lastWbRow);
         // --- 世界书设定取用：屏蔽条目 + 条目列表（2026-11-19 一期）---
         // 2026-11-22：「模型筛选」整块随 LLM 选条目拆出一期，这里只剩屏蔽条目与世界书条目两块。
         // 屏蔽条目（2026-11-19 一期）：有些设定条目就是不想让它进提示词（剧透、过期设定、别人的书）。
@@ -5381,9 +5506,6 @@
         // 单事件与链各算各的，默认都是 5。改完立刻生效，不用重开面板。
         const capSec = el('div', 'eo-sec eo-sec-inline');
         capSec.appendChild(el('span', null, '待选上限'));
-        attachHelp(capSec, '生成出来的事件先放进「待选」，不写世界书。这里是两类各留几个：'
-            + `单事件最多留 ${DRAFT_CAP_MAX} 个，链按条数算、一条链不管几个节点都只占 1 个名额，两类互不占位。`
-            + '超出上限时最早的那个会被挤掉。');
         page.appendChild(capSec);
         const capRow = el('div', 'eo-row');
         const mkCapInput = (key, label) => {
@@ -5423,8 +5545,9 @@
         const st = getSettings();
         if (!st.chain) st.chain = { manual: false };
 
-        page.appendChild(el('div', 'eo-hint',
-            '生成事件链时，每一步是否要你确认。'));
+        // 2026-11-22：这一段原来没画节标题，设置页里只看到一段说明和一个勾选框，
+        // 不知道属于哪一项。分段函数各画各的标题，这里补上。
+        page.appendChild(el('div', 'eo-sec', '事件链'));
 
         const row = el('div', 'eo-row');
         const chk = el('input');
@@ -5439,12 +5562,9 @@
             log('事件链逐条生成模式：' + (chk.checked ? '手动确认' : '自动'));
         });
         row.appendChild(chk);
-        row.appendChild(el('span', null, '逐条生成时，每条生成完都停下来等我确认'));
+        // 2026-11-22 危晓：整段精简成一行，说明文字全去
+        row.appendChild(el('span', null, '逐节点事件生成时，每条生成完需等待确认'));
         page.appendChild(row);
-
-        page.appendChild(el('div', 'eo-hint',
-            '不勾（默认）：生成完一条自动往下，整条链一次跑完，中途可以随时中断。'
-            + '勾上：每生成一条就停下，你看过之后再点「生成下一个」。'));
     }
 
     /** 设置页：界面（悬浮球开关） */
@@ -5472,6 +5592,9 @@
         page.appendChild(el('div', 'eo-sec', '世界书'));
         const bookRow = el('div', 'eo-row');
         const btnCheck = el('button', 'eo-btn', '自检世界书');
+        attachHelp(btnCheck, '读一遍准备写入事件的那本世界书，数出：总条目、本扩展写的事件条目、'
+            + 'shujuku 导出的纪要条目，并核对条目结构有没有缺字段。只读，不改任何东西。'
+            + '生成事件之前点一下，能提前发现「书没绑对」「导出条目丢了」这类问题。');
         const checkOut = el('div', 'eo-hint');
         btnCheck.addEventListener('click', async () => {
             btnCheck.disabled = true;

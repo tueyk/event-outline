@@ -56,8 +56,22 @@
             // 有些卡里玩家的输入只是给 AI 的指令，AI 楼会把用户楼的内容转述一遍，
             // 两份都读就是同一件事读了两遍，既浪费 token 又让模型以为发生了两次。
             narrationMode: false,
+            // 2026-11-22 二期：纪要取用三模式（需求 §5.3、§10）
+            // follow = 跟随 shujuku 生效模式（classic → 总结模式，其余 → 精选模式）
+            jiyaoMode: 'follow',
+            // 点名模式下最多给多少条概览。2026-11-22 二期：这个键已不参与取用——
+            // 精选模式的目录改由 jiyaoCatalogRows 管，且取的是「最近 N 条」而不是开头。
+            // 保留它是为了老设置文件里已有的值不报错，界面上也不再显示
             jiyaoOverviewMax: 60,
             jiyaoRecentRows: 30,
+            // 精选模式铺多少条纪要目录（§7.4.1）
+            jiyaoCatalogRows: 100,
+            // 精读时带不带「重要对话」列（§10）
+            jiyaoIncludeTalk: true,
+            // 精选模式的纪要正文总字数上限；总结模式与固定窗口不受它约束（§7.5、§10）
+            jiyaoMaxDetailChars: 12000,
+            // 表识别的人工指定：{ sheet_xxx: 'chronicle' | 'global' | … }（§4.5）
+            sheetManualMap: {},
         },
         // M16 事件链（2026-11-09）
         chain: {
