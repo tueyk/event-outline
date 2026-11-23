@@ -794,9 +794,9 @@
             list.appendChild(row);
 
 
-            // 衔接条件放节点内部（2026-11-09 危晓：应该在上面设置节点时，放在节点内去设置）。
-            // 每个节点下面挂它自己的出边：「这一环结束、满足什么条件时，走到哪个节点」。
-            // 这样看一个节点就能看完它的去向，不用去下面另一个区块里对照编号。
+            // 走向放节点内部（2026-11-09 危晓：放在节点内去设置；2026-11-23 升级成「走向」）。
+            // 每个节点挂它自己的几条走向：「什么局面下 → 这一环怎么收 → 接着进哪个节点或 end」。
+            // 数据源是 node.endings（需求 §3.2）；老的 chain.triggers 由 chainEdgesOf 派生，这里不再手改。
             const myIdx = (n && n.idx != null) ? parseInt(n.idx, 10) : (i + 1);
             const others = nodes
                 .map((nn, ii) => (nn && nn.idx != null) ? parseInt(nn.idx, 10) : (ii + 1))
@@ -805,85 +805,100 @@
             const edgeBox = el('div', 'eo-chainnode-edge');
             const paintEdges = () => {
                 edgeBox.textContent = '';
-                const cur = (Array.isArray(chain.triggers) ? chain.triggers : [])
-                    .filter(t => parseInt(t.from, 10) === myIdx);
+                if (!Array.isArray(n.endings)) n.endings = [];
+                const cur = n.endings;
 
                 for (let ei = 0; ei < cur.length; ei++) {
-                    const t = cur[ei];
-                    // 2026-11-09 手机端：这一行原来塞了五样东西（若 / 条件框 / 则走到节点 / 下拉 / ×），
-                    // 手机上两个输入框各被压到几十像素，条件框只剩「幼崽被能」几个字。
-                    // 拆成两行：第一行「若 + 条件（占满）」，第二行「则走到节点 + 下拉 + 删」。
+                    const ed = cur[ei];
                     const er = el('div', 'eo-trig-row');
 
-                    const condLine = el('div', 'eo-trig-line');
-                    condLine.appendChild(el('span', 'eo-hint', '若'));
-                    const cond = el('textarea', 'eo-auto');
-                    cond.rows = 1;
-                    cond.value = String(t.condition || '');
-                    cond.placeholder = '满足什么条件才往下走（比如「幼崽被击退」），留空就用模型给的那句';
-                    autoGrow(cond);
-                    cond.addEventListener('input', () => { t.condition = cond.value; });
-                    condLine.appendChild(cond);
-                    er.appendChild(condLine);
+                    // 第一行：当 <什么局面>
+                    const whenLine = el('div', 'eo-trig-line');
+                    whenLine.appendChild(el('span', 'eo-hint', '触发'));
+                    const when = el('textarea', 'eo-auto');
+                    when.rows = 1;
+                    when.value = String(ed.when || '');
+                    when.placeholder = '该结局的触发条件';
+                    autoGrow(when);
+                    when.addEventListener('input', () => { ed.when = when.value; });
+                    whenLine.appendChild(when);
+                    er.appendChild(whenLine);
 
+                    // 第二行：这一环收在 <怎么收>
+                    const resLine = el('div', 'eo-trig-line');
+                    const rLab2 = el('span', 'eo-hint', '结果');
+                    const rStar2 = el('span', null, '*');
+                    rStar2.style.color = '#d9534f';
+                    rStar2.style.marginLeft = '1px';
+                    rLab2.appendChild(rStar2);
+                    rLab2.title = '必填';
+                    resLine.appendChild(rLab2);
+                    const res = el('textarea', 'eo-auto');
+                    res.rows = 1;
+                    res.value = String(ed.result || '');
+                    res.placeholder = '该结局内容';
+                    autoGrow(res);
+                    res.addEventListener('input', () => { ed.result = res.value; });
+                    resLine.appendChild(res);
+                    er.appendChild(resLine);
+
+                    // 第三行：接着 <节点 / 链到此结束> 概率 ×
                     const toLine = el('div', 'eo-trig-line');
-                    toLine.appendChild(el('span', 'eo-hint', '则走到节点'));
-                    // 下拉里只写「节点 N」，完整简介放到下面一行小字，否则手机上下拉框里的文字全被截断
+                    toLine.appendChild(el('span', 'eo-hint', '接着'));
                     const selTo = el('select', 'eo-sel');
+                    const optEnd = el('option', null, '链到此结束');
+                    optEnd.value = 'end';
+                    if (String(ed.to || 'end') === 'end') optEnd.selected = true;
+                    selTo.appendChild(optEnd);
                     for (const ix of others) {
                         const o = el('option', null, `节点 ${ix}`);
                         o.value = String(ix);
-                        if (String(t.to) === String(ix)) o.selected = true;
+                        if (String(ed.to) === String(ix)) o.selected = true;
                         selTo.appendChild(o);
                     }
-                    const preview = el('span', 'eo-hint eo-trig-preview', '');
-                    const paintPreview = () => {
-                        const tx = parseInt(selTo.value, 10);
-                        const nn = nodes[tx - 1] || {};
-                        preview.textContent = String(nn.brief || '').slice(0, 40)
-                            || (String(nn.brief || '') ? '' : '（这个节点还没写简介）');
-                    };
-                    selTo.addEventListener('change', () => {
-                        t.to = parseInt(selTo.value, 10);
-                        paintPreview();
-                    });
-                    paintPreview();
+                    selTo.addEventListener('change', () => { ed.to = selTo.value; });
                     toLine.appendChild(selTo);
+
+                    // 常见程度：定性档，不是概率（需求 §3.6）
+                    const lk = el('select', 'eo-sel');
+                    // 2026-11-23 危晓：发生概率不是必填，默认不选（以前默认「常见」等于替他做了决定）
+                    [['', '（不填）'], ['常见', '常见'], ['少见', '少见'], ['罕见', '罕见']].forEach(([v, lab]) => {
+                        const o = el('option', null, lab);
+                        o.value = v;
+                        if (String(ed.likelihood || '') === v) o.selected = true;
+                        lk.appendChild(o);
+                    });
+                    lk.addEventListener('change', () => { ed.likelihood = lk.value; });
+                    // 2026-11-23 危晓：左边的「（不填）」看不出在选什么，加个词
+                    toLine.appendChild(el('span', 'eo-hint', '概率'));
+                    toLine.appendChild(lk);
+
 
                     const del = el('button', 'eo-btn eo-btn-del', '×');
                     del.type = 'button';
-                    del.title = '删掉这条衔接';
+                    del.title = '删掉这条走向';
                     del.addEventListener('click', () => {
-                        const realIdx = chain.triggers.indexOf(t);
-                        if (realIdx >= 0) chain.triggers.splice(realIdx, 1);
+                        cur.splice(ei, 1);
                         paintEdges();
                     });
                     toLine.appendChild(del);
                     er.appendChild(toLine);
-                    er.appendChild(preview);
+
 
                     edgeBox.appendChild(er);
                 }
 
-                if (!cur.length) {
-                    edgeBox.appendChild(el('div', 'eo-hint',
-                        others.length ? '这一环不再往下走，链到这儿收束。' : '只有一个节点，不设衔接。'));
-                }
-
-                if (others.length) {
-                    const addRow = el('div', 'eo-row');
-                    const add = el('button', 'eo-btn', '＋ 加一条去向');
-                    add.type = 'button';
-                    add.addEventListener('click', () => {
-                        if (!Array.isArray(chain.triggers)) chain.triggers = [];
-                        // 默认指向下一个节点，没有下一个就指回第一个别的
-                        const nxt = others.includes(myIdx + 1) ? myIdx + 1 : others[0];
-                        chain.triggers.push({ from: myIdx, to: nxt, condition: '' });
-                        paintEdges();
-                    });
-                    addRow.appendChild(add);
-                    edgeBox.appendChild(addRow);
-                }
+                const addRow = el('div', 'eo-row');
+                const add = el('button', 'eo-btn', '＋ 加一条走向');
+                add.type = 'button';
+                add.addEventListener('click', () => {
+                    const nxt = others.includes(myIdx + 1) ? String(myIdx + 1)
+                        : (others.length ? String(others[0]) : 'end');
+                    cur.push({ when: '', result: '', to: nxt, likelihood: '' });
+                    paintEdges();
+                });
+                addRow.appendChild(add);
+                edgeBox.appendChild(addRow);
             };
             paintEdges();
             list.appendChild(edgeBox);
@@ -1163,6 +1178,12 @@
                 meta.push(`${n} 个节点`);
                 if (c) meta.push(`${c} 类角色`);
                 if (d.autoNamed) meta.push('自动命名');
+                // 2026-11-23 危晓定（需求 §6.3）：卡片上直接看出这件事件有几个收尾、含不含死局
+                const endsOf = Array.isArray(d.outline && d.outline.endings) ? d.outline.endings : [];
+                if (endsOf.length) {
+                    // 2026-11-23 危晓：必然不再单独勾选——只有一条走向时，它本身就是必然的
+                    meta.push(`${endsOf.length} 条走向` + (endsOf.length === 1 ? '（必然）' : ''));
+                }
                 head.appendChild(el('span', 'eo-draft-meta', meta.join('　')));
                 // 2026-11-06 M4.1：没有骨架的类型，字段结构是模型自己发挥的，
                 // 与固定骨架对不上。标记出来，采用前提醒一次。
@@ -2204,98 +2225,331 @@
      * 所以链里的参数和单事件里的参数长得一样、行为一样。
      */
     /**
-     * 某个节点的「衔接条件」编辑区（M16，2026-11-09 危晓要）。
+     * 单事件页的「走向」编辑区（2026-11-23 危晓：只选走向数不够，每个走向也要能自己写）。
+     *
+     * 数据存 prefs.endings；事件目的（prefs.goal）仍然固定是第一条（expect），
+     * 这里填的是「其余的走向」——所以区里不重复问期望那条。
+     *
+     * 填了的走向会原样进提示词（08-ooc 的 endings 段），模型只补足条数、补细节，不能删不能改方向。
+     */
+    function renderGenEndings(prefs) {
+        if (!Array.isArray(prefs.endings)) prefs.endings = [];
+        const box = el('details', 'eo-nodetrig');
+        const filled = usableUserEndings(prefs);
+        // 2026-11-23 危晓：走向数是这个列表的属性，不是难度/规模参数——从「事件参数」挪到标题行
+        // 2026-11-23 危晓：标题行只留「走向（N 条）」，条数与「AI 补走向」都是这个列表的设置，
+        // 一起收进折叠区——折叠时不该看到一堆设置项。
+        const sum = el('summary', 'eo-nodetrig-sum');
+        sum.appendChild(el('span', null, '走向'));
+        box.appendChild(sum);
+
+        const ctrlRow = el('div', 'eo-row');
+        ctrlRow.style.gap = '10px';
+        ctrlRow.style.alignItems = 'center';
+
+        // 2026-11-23 晚：档位改成一个可以自己填的数字，不设上限。
+        // 老数据存的是「三条/四条/五条」，读的时候换成数；写完就统一是数字了。
+        // 2026-11-23 晚：类名原来写成 eo-inp，而项目里只有 eo-input，
+        // 等于给了个裸 input——数字颜色发灰、边框是系统默认样式。改回 eo-input。
+        const cnt = el('input', 'eo-input');
+        cnt.type = 'number';
+        cnt.min = '1';
+        cnt.step = '1';
+        cnt.style.width = '74px';
+        cnt.style.textAlign = 'center';
+        cnt.style.fontWeight = '600';
+        const legacyCount = { '三条': 3, '四条': 4, '五条': 5 }[String(prefs.endingsCount || '').trim()];
+        const countNum = Math.max(1, Math.floor(Number(legacyCount || prefs.endingsCount) || 3));
+        prefs.endingsCount = String(countNum);
+        cnt.value = String(countNum);
+        cnt.title = '这次一共几条走向，含期望结局那一条';
+        const readCnt = () => Math.max(1, Math.floor(Number(cnt.value) || 3));
+        cnt.addEventListener('input', () => {
+            prefs.endingsCount = String(readCnt());
+            persistGenForm();
+            refreshCnt();
+        });
+        cnt.addEventListener('blur', () => { cnt.value = String(readCnt()); });
+        ctrlRow.appendChild(el('span', 'eo-hint', '目标条数'));
+        ctrlRow.appendChild(cnt);
+
+        // 2026-11-23 危晓：从「开放」档里拆出来的独立开关，默认允许
+        const autoWrap = el('label', 'eo-hint');
+        autoWrap.style.display = 'inline-flex';
+        autoWrap.style.alignItems = 'center';
+        autoWrap.style.gap = '4px';
+        const autoChk = el('input');
+        autoChk.type = 'checkbox';
+        autoChk.checked = prefs.endingsAuto !== false;
+        autoWrap.appendChild(autoChk);
+        autoWrap.appendChild(el('span', null, 'AI 自动补充至目标条数'));
+        autoWrap.title = '关掉之后，模型只写你手填的那几条，一个字不加';
+        ctrlRow.appendChild(autoWrap);
+
+        const cntLabel = el('span', 'eo-hint', '');
+        ctrlRow.appendChild(cntLabel);
+        box.appendChild(ctrlRow);
+
+        // 2026-11-23 危晓：填了触发或结果，「已填写 N 条」要当场变。
+        // 输入框是一个个现画的，逐个挂监听容易漏（上一版就漏了结果框），
+        // 这里在容器上统一接 input 冒泡，覆盖整个走向区。
+        box.addEventListener('input', () => { if (typeof refreshCnt === 'function') refreshCnt(); });
+
+        // 2026-11-23 方案一：手填 ≥3 条时，条数已经由手填决定，下拉只当汇总——置灰，
+        // 并显示真实条数（手填 6 条时下拉显示「开放」，旁边写「按你填的 6 条」）。
+        // 手填 1–2 条时下拉仍然可用：不足三条时要靠它决定模型补几条。
+        const refreshCnt = () => {
+            const n = usableUserEndings(prefs).length;
+            const auto = autoChk.checked;
+            if (!auto) {
+                // 关掉补充：条数完全由手填决定，下拉没有意义
+                cnt.disabled = true;
+                cntLabel.textContent = n
+                    ? `（期望 1 条 + 已填写 ${n} 条，不补充）`
+                    : '（期望 1 条；没写走向，也不会补）';
+
+                return;
+            }
+            // 2026-11-23 修正：手填过走向也不能把目标条数锁死。
+            // 上一版是按手填条数直接禁用它，等于「填了三条就再也改不了条数」——
+            // 而「手填 3 条 + 目标五条 → AI 补 2 条」本来是合理用法。
+            // 现在下拉始终可用（只有关掉 AI 补时才置灰，因为那时条数完全由手填决定）。
+            cnt.disabled = false;
+            // 2026-11-23 危晓：把数量来源拆开写清楚——你写的几条、期望那一条、AI 还要补几条。
+            const spec = endingsSpecOf(prefs);
+            const target = spec && spec.n ? spec.n : 3;
+            const aiFill = Math.max(0, target - (n + 1));
+            // 2026-11-23 危晓：不分「填了」和「没填」两种说法了，一律三段相加，
+            // 一眼看出这 N 条走向是怎么凑齐的。
+            const over = target > ENDINGS_HINT_MAX
+                ? `；目标 ${target} 条偏多了，写这么散模型容易兜不住`
+                : '';
+            cntLabel.textContent = `（期望 1 条 + 已填写 ${n} 条 + AI补充 ${aiFill} 条${over}）`;
+        };
+        autoChk.addEventListener('change', () => {
+            prefs.endingsAuto = autoChk.checked;
+            persistGenForm();
+            refreshCnt();
+        });
+        box.appendChild(sum);
+
+        const listBox = el('div', 'eo-nodetrig-list');
+        let addBtn = null;
+        const paint = () => {
+            listBox.textContent = '';
+            prefs.endings.forEach((ed, ei) => {
+                const row = el('div', 'eo-nodetrig-row');
+
+                const l1 = el('div', 'eo-trig-line');
+                l1.appendChild(el('span', 'eo-hint', '触发'));
+                const when = el('textarea', 'eo-auto');
+                when.rows = 1;
+                when.value = String(ed.when || '');
+                when.placeholder = '该结局的触发条件';
+                autoGrow(when);
+                when.addEventListener('input', () => { ed.when = when.value; persistGenForm(); refreshCnt(); });
+                l1.appendChild(when);
+                row.appendChild(l1);
+
+                const l2 = el('div', 'eo-trig-line');
+                // 2026-11-23 危晓：必填项标星号——「结果」是走向里唯一必填的
+                const rLab = el('span', 'eo-hint', '结果');
+                const rStar = el('span', null, '*');
+                rStar.style.color = '#d9534f';
+                rStar.style.marginLeft = '1px';
+                rLab.appendChild(rStar);
+                rLab.title = '必填';
+                l2.appendChild(rLab);
+                const res = el('textarea', 'eo-auto');
+                res.rows = 1;
+                res.value = String(ed.result || '');
+                res.placeholder = '该结局内容';
+                autoGrow(res);
+                res.addEventListener('input', () => { ed.result = res.value; persistGenForm(); });
+                l2.appendChild(res);
+                row.appendChild(l2);
+
+                const l3 = el('div', 'eo-trig-line');
+                l3.style.gap = '12px';   // 2026-11-23：概率与删除按钮之间留开距离
+                const lk = el('select', 'eo-sel');
+                // 2026-11-23：默认不选
+                [['', '（不填）'], ['常见', '常见'], ['少见', '少见'], ['罕见', '罕见']].forEach(([v, lab]) => {
+                    const o = el('option', null, lab);
+                    o.value = v;
+                    if (String(ed.likelihood || '') === v) o.selected = true;
+                    lk.appendChild(o);
+                });
+                lk.addEventListener('change', () => { ed.likelihood = lk.value; persistGenForm(); });
+                // 2026-11-23 危晓：左边的「（不填）」看不出在选什么，加个词
+                l3.appendChild(el('span', 'eo-hint', '概率'));
+                l3.appendChild(lk);
+
+
+                const del = el('button', 'eo-btn eo-btn-del', '×');
+                del.type = 'button';
+                del.style.marginLeft = 'auto';   // 2026-11-23：推到行尾
+                del.title = '删掉这条走向';
+                del.addEventListener('click', () => {
+                    prefs.endings.splice(ei, 1);
+                    persistGenForm();
+                    paint();
+                });
+                l3.appendChild(del);
+                row.appendChild(l3);
+
+
+                // 2026-11-23 危晓：结果是必填项。填了触发却没写结果的行，
+                // 生成时按不存在处理——界面上要标出来，否则用户以为它算一条。
+                if (!String(ed.result || '').trim() && String(ed.when || '').trim()) {
+                    const warn = el('div', 'eo-hint', '这条没写结果——结果是必填项，生成时按不存在处理');
+                    warn.style.color = '#d9534f';
+                    row.appendChild(warn);
+                }
+                listBox.appendChild(row);
+            });
+            refreshCnt();
+            // 2026-11-23：一条事件最多 8 条走向，到了就不再给加
+            if (addBtn) {
+                // 2026-11-23 晚：手填走向不再卡条数，写几条由用户定。
+            }
+        };
+        paint();
+        box.appendChild(listBox);
+
+        const addRow = el('div', 'eo-row');
+        addBtn = el('button', 'eo-btn', '＋ 加一条走向');
+        addBtn.type = 'button';
+        addBtn.addEventListener('click', () => {
+            // 2026-11-23 晚：不设条数上限，这里不再拦。
+            prefs.endings.push({ when: '', result: '', likelihood: '' });
+            persistGenForm();
+            paint();
+        });
+        addRow.appendChild(addBtn);
+        box.appendChild(addRow);
+        paint();   // addBtn 建好后再画一次，把禁用状态刷上
+
+        return box;
+    }
+
+    /**
+     * 某个节点的「走向」编辑区（2026-11-23 危晓定，取代原来的「衔接条件」）。
      *
      * 放在「各节点」配置里，和该节点的主类型、要做的事摆在一起——
      * 因为填的时候节点数已经定了，知道有哪几个节点可以指向。
      *
-     * 数据存在 prefs.__chainNodePrefs[i].triggers，与骨架里模型给的 chain.triggers
+     * 数据存在 prefs.__chainNodePrefs[i].endings，与骨架里模型给的 chain.nodes[i].endings
      * 是两份，生成骨架时由 createChainSkeleton 合并：用户填了用用户的，没填用模型的。
-     * 这样「先填条件再生成骨架」和「生成完再回来改」两条路都成立。
+     * 这样「先填走向再生成骨架」和「生成完再回来改」两条路都成立。
+     *
+     * 老数据（只有 triggers）打开时一次性反填成走向——需求 §3.3：不兼容，但要给搬家，
+     * 否则用户手上那几条链的衔接条件会静默消失。
      */
-    function renderNodeTriggers(prefs, i, repaint) {
+    function renderNodeEndings(prefs, i, repaint) {
         const cur = prefs.__chainNodePrefs[i] || (prefs.__chainNodePrefs[i] = { primary: '', brief: '', prefs: null });
-        if (!Array.isArray(cur.triggers)) cur.triggers = [];
+        if (!Array.isArray(cur.endings)) cur.endings = [];
+        if (!cur.endings.length && Array.isArray(cur.triggers) && cur.triggers.length) {
+            cur.endings = cur.triggers.map(t => ({
+                when: String((t && t.condition) || ''),
+                result: '',
+                to: (t && t.to == null) ? 'end' : String(t.to),
+                likelihood: '',
+            }));
+            delete cur.triggers;
+            persistGenForm();
+        }
 
         const n = chainNodeCountOf(prefs.__chainNodes);
         const from = i + 1;
         const others = [];
         for (let k = 1; k <= n; k++) if (k !== from) others.push(k);
 
-        // 2026-11-14 危晓：整块默认收起。
-        // 原来这一块常驻展开，占掉一大片高度，而大多数节点是不填衔接条件的，
-        // 白白挤掉下面的内容。收成一行，填过几条在标题里就能看见。
+        // 2026-11-14 危晓：整块默认收起（填过几条在标题里就能看见）。
         const box = el('details', 'eo-nodetrig');
-        const hasAny = cur.triggers.some(t => t && String(t.condition || '').trim());
+        const filled = usableUserEndings(cur);
         const sum = el('summary', 'eo-nodetrig-sum',
-            '衔接条件' + (hasAny ? `（已填 ${cur.triggers.length} 条）` : ''));
+            '走向' + (filled.length ? `（${filled.length} 条${filled.length === 1 ? '，必然' : ''}）` : ''));
         box.appendChild(sum);
-
-        if (!others.length) {
-            box.appendChild(el('div', 'eo-hint', '只有一个节点，没有可以去的地方。'));
-            return box;
-        }
-        box.appendChild(el('div', 'eo-hint', '这一环结束、满足什么条件时，走去哪个节点。'));
+        box.appendChild(el('div', 'eo-hint', '这一环可能收在哪几处；其中一条可以接着进下一个节点。'));
 
         const listBox = el('div', 'eo-nodetrig-list');
         const paint = () => {
             listBox.textContent = '';
-            cur.triggers.forEach((t, ti) => {
+            cur.endings.forEach((ed, ei) => {
                 const row = el('div', 'eo-nodetrig-row');
 
-                const line1 = el('div', 'eo-trig-line');
-                line1.appendChild(el('span', 'eo-hint', '若'));
-                const cond = el('textarea', 'eo-auto');
-                cond.rows = 1;
-                cond.value = String(t.condition || '');
-                cond.placeholder = '留空就用模型想的那句';
-                autoGrow(cond);
-                cond.addEventListener('input', () => {
-                    t.condition = cond.value;
-                    persistGenForm();
-                });
-                line1.appendChild(cond);
-                row.appendChild(line1);
+                // 当 <什么局面>
+                const l1 = el('div', 'eo-trig-line');
+                l1.appendChild(el('span', 'eo-hint', '触发'));
+                const when = el('textarea', 'eo-auto');
+                when.rows = 1;
+                when.value = String(ed.when || '');
+                when.placeholder = '该结局的触发条件';
+                autoGrow(when);
+                when.addEventListener('input', () => { ed.when = when.value; persistGenForm(); });
+                l1.appendChild(when);
+                row.appendChild(l1);
 
-                const line2 = el('div', 'eo-trig-line');
-                line2.appendChild(el('span', 'eo-hint', '则走到节点'));
+                // 收在 <怎么收>
+                const l2 = el('div', 'eo-trig-line');
+                // 2026-11-23 危晓：必填项标星号——「结果」是走向里唯一必填的
+                const rLab = el('span', 'eo-hint', '结果');
+                const rStar = el('span', null, '*');
+                rStar.style.color = '#d9534f';
+                rStar.style.marginLeft = '1px';
+                rLab.appendChild(rStar);
+                rLab.title = '必填';
+                l2.appendChild(rLab);
+                const res = el('textarea', 'eo-auto');
+                res.rows = 1;
+                res.value = String(ed.result || '');
+                res.placeholder = '该结局内容';
+                autoGrow(res);
+                res.addEventListener('input', () => { ed.result = res.value; persistGenForm(); });
+                l2.appendChild(res);
+                row.appendChild(l2);
+
+                // 接着 <节点 / 链到此结束>
+                const l3 = el('div', 'eo-trig-line');
+                l3.appendChild(el('span', 'eo-hint', '接着'));
                 const sel = el('select', 'eo-sel');
+                const oEnd = el('option', null, '链到此结束');
+                oEnd.value = 'end';
+                if (String(ed.to || 'end') === 'end') oEnd.selected = true;
+                sel.appendChild(oEnd);
                 for (const ix of others) {
                     const o = el('option', null, `节点 ${ix}`);
                     o.value = String(ix);
-                    if (String(t.to) === String(ix)) o.selected = true;
+                    if (String(ed.to) === String(ix)) o.selected = true;
                     sel.appendChild(o);
                 }
-                sel.addEventListener('change', () => {
-                    t.to = parseInt(sel.value, 10);
-                    persistGenForm();
-                });
-                line2.appendChild(sel);
+                sel.addEventListener('change', () => { ed.to = sel.value; persistGenForm(); });
+                l3.appendChild(sel);
 
                 const del = el('button', 'eo-btn eo-btn-del', '×');
                 del.type = 'button';
-                del.title = '删掉这条衔接';
+                del.title = '删掉这条走向';
                 del.addEventListener('click', () => {
-                    cur.triggers.splice(ti, 1);
+                    cur.endings.splice(ei, 1);
                     persistGenForm();
                     paint();
                 });
-                line2.appendChild(del);
-                row.appendChild(line2);
+                l3.appendChild(del);
+                row.appendChild(l3);
 
                 listBox.appendChild(row);
             });
-
         };
         paint();
         box.appendChild(listBox);
 
         const addRow = el('div', 'eo-row');
-        const add = el('button', 'eo-btn', '＋ 加一条去向');
+        const add = el('button', 'eo-btn', '＋ 加一条走向');
         add.type = 'button';
         add.addEventListener('click', () => {
-            const nxt = others.includes(from + 1) ? from + 1 : others[0];
-            cur.triggers.push({ to: nxt, condition: '' });
+            const nxt = others.includes(from + 1) ? String(from + 1)
+                : (others.length ? String(others[0]) : 'end');
+            cur.endings.push({ when: '', result: '', to: nxt, likelihood: '常见' });
             persistGenForm();
             paint();
         });
@@ -2431,18 +2685,22 @@
             // 「事件目的」＝这一环最终要达成什么（结果，硬约束）；
             // 「框架提示」＝怎么走（过程，软建议）。
             // 说明收进问号，与单事件页同一交互；留空说法统一成「不填就由模型来定」。
-            const goalLab = makeSectionLabel('事件目的', null);
+            const goalLab = makeSectionLabel('期望结局', null);
             goalLab.classList.add('eo-hint');
             body.appendChild(goalLab);
             const goalIn = el('textarea', 'eo-input eo-textarea');
             goalIn.rows = 2;
             goalIn.placeholder = '到这一环结束时，玩家已确认兽崽是被人放出来的，但还不知道是谁';
+            // 2026-11-23 危晓定（需求 §6.1）：一句话说清它和走向的关系
+            
             goalIn.value = cur.prefs.goal || '';
             goalIn.addEventListener('input', () => {
                 cur.prefs.goal = goalIn.value;
                 persistGenForm();
             });
             body.appendChild(goalIn);
+            // 2026-11-23 危晓：只选走向数不够，每个走向也要能自己写
+            body.appendChild(renderGenEndings(cur.prefs));
 
             const hintLab = makeSectionLabel('桥段要求',
                 '一行一个桥段，多个桥段用换行分开。');
@@ -2467,9 +2725,9 @@
 
         // 衔接条件（2026-11-09 危晓）：在「各节点」这里填，不用跑去骨架预览里改。
         // 放到这里的原因是节点数在这一屏就能定，填条件时已经知道有几个节点可以指向。
-        // 存法：prefs.__chainNodePrefs[i].triggers = [{to, condition}]，
+        // 存法：prefs.__chainNodePrefs[i].endings = [{when, result, to, likelihood}]，
         // 骨架生成后由 createChainSkeleton 合并——用户填了用他的，没填用模型给的。
-        body.appendChild(renderNodeTriggers(prefs, i, repaint));
+        body.appendChild(renderNodeEndings(prefs, i, repaint));
 
 
         // 该类型的整套事件参数
@@ -2733,7 +2991,7 @@
         // 2026-11-14 危晓：标题要和链节点那边一致，否则同一功能在两个页面叫两个名字。
         // 说明文字收进问号（与「事件参数」「参与者规模」同一交互），
         // 原来两三行常驻说明把这一屏撑得很挤。
-        const goalSec = makeSectionLabel('事件目的', null);
+        const goalSec = makeSectionLabel('期望结局', null);
         page.appendChild(goalSec);
         const goalInput = el('textarea', 'eo-input eo-textarea');
         goalInput.rows = 3;
@@ -2742,6 +3000,10 @@
         goalInput.addEventListener('input', () => { prefs.goal = goalInput.value; persistGenForm(); });
         goalInput.addEventListener('change', persistGenForm);
         page.appendChild(goalInput);
+        // 2026-11-23 危晓：单事件也要能逐条写走向。
+        // 上一轮把 renderGenEndings 挂到了链节点编辑器的 body 上（那里用的是 cur.prefs），
+        // 单事件页压根没有这一行——他看着「没看到走向区」就是这个原因。
+        page.appendChild(renderGenEndings(prefs));
 
         // 2026-11-22 危晓：这一栏从「建议」改成硬约束，名字跟着改。
         // 支持一行一个桥段，提示词那边会按行拆成编号列表给模型（08-ooc.js）
@@ -2868,6 +3130,18 @@
             prefs.goal = String(goalInput.value || '').trim();
             prefs.promptHint = String(hintInput.value || '').trim();
             if (prefs.promptHint) log(`本次生成带框架提示（${prefs.promptHint.length} 字）`);
+            // 2026-11-23 危晓：结果才是必填项。没写结果的那几条按不存在处理，
+            // 日志要说清楚，不然用户填了半天不知道为什么没效果。
+            {
+                const usable = usableUserEndings(prefs);
+                const dropped = droppedUserEndings(prefs);
+                if (usable.length || dropped.length) {
+                    log(`用户走向：可用 ${usable.length} 条`
+                        + (dropped.length
+                            ? `，另有 ${dropped.length} 条没写结果已跳过（结果是必填项）`
+                            : ''));
+                }
+            }
             btnGo.disabled = true;
             btnGo.textContent = '正在生成…';
             opOut.className = 'eo-hint';

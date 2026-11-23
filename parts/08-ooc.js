@@ -245,8 +245,14 @@
      */
 
     /** 造一项参数定义：opts 第一项固定是「自行设定」，省得每处都写 */
-    function pd(key, label, desc, options, group) {
-        const item = { key, label, desc, options: [SUB_AUTO].concat(options) };
+    /**
+     * 参数项工厂。
+     * @param {boolean} [noAuto] 不插「根据难度等级自行设定」那一项。
+     *   2026-11-23：走向数（endingsCount）用它——它不跟难度档位推导，
+     *   默认就是「三条」，「自动」这一档对它没有意义。
+     */
+    function pd(key, label, desc, options, group, noAuto) {
+        const item = { key, label, desc, options: noAuto ? options.slice() : [SUB_AUTO].concat(options) };
         if (group) item.group = group;
         return item;
     }
@@ -297,7 +303,7 @@
             pd('linkPrevious', '与前事关联', '是否接续之前的仇怨与部署。承接能把旧账一起算', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
             pd('enemyStrength', '敌方强度', '对手的整体分量，对应骨架里的敌方编制。悬殊意味着正面对抗必败，要靠地形与计谋', ['弱（乌合之众）', '均势（旗鼓相当）', '强（压制我方）', '悬殊（正面必败）'], '战斗要素'),
             pd('terrainComplexity', '地形复杂度', '战场有多难走，对应骨架里的地形。越复杂，掩体、高差、卡口越多，越吃判断', ['开阔（少掩体）', '一般（有掩体有通途）', '复杂（处处卡口）', '极复杂（几乎无路）'], '战斗要素'),
-            pd('reinforcementChance', '增援概率', '打到中途会不会来新的对手，对应骨架里的增援波次。概率越高，越要留后手、速战速决', ['无增援', '低（可能来一波）', '中（多半会来）', '高（源源不断）'], '战斗要素'),
+            pd('reinforcementChance', '增援概率', '打到中途会不会来新的对手（敌方增援），对应骨架里的增援波次。概率越高，越要留后手、速战速决', ['无增援', '低（可能来一波）', '中（多半会来）', '高（源源不断）'], '战斗要素'),
             pd('retreatTolerance', '撤退容错', '想撤的时候撤不撤得掉，对应骨架里的撤退条件。容错低意味着一次走错就没退路', ['随时可退', '需付代价才退得掉', '难以脱身', '只能死战'], '战斗要素'),
             pd('hasPreparation', '是否有准备阶段', '开打之前有没有时间备料、布陷阱、探情报，对应骨架里的战前准备。写「有」时那五项要写全', ['有（可准备）', '无（遭遇即开打）'], '战斗要素'),
             pd('lethality', '致死性', '只表示丢命的可能性大小，具体后果看「失败后果」，两项不要叠加理解', ['无', '低', '中', '高'], '危险程度'),
@@ -893,6 +899,9 @@
         p.eventMainType = EVENT_TYPE_DEFAULT;
         p.eventSubTypes = [];
         p.extra = '无';
+        // 2026-11-23 危晓：走向目标条数默认 3 条，AI 自动补充默认勾选
+        p.endingsCount = '3';
+        p.endingsAuto = true;
         return p;
     }
 
@@ -1128,12 +1137,13 @@
         const goal = String(prefs.goal || '').trim();
         if (goal) {
             lines.push('');
-            lines.push('【事件目的（用户亲手填写，必须围绕它设计）】');
+            lines.push('【期望结局（用户亲手填写，必须围绕它设计）】');
             lines.push(goal);
             // 2026-11-07 0C：这句话原先只对案件成立（「核心真相、信息节点与推进路径」）。
             // 战斗事件没有核心真相也没有信息节点，模型读到这句只会困惑该往哪落。
             // 改成按类型说「服务于 what」，无骨架类型退回通用说法。
-            lines.push('说明：这是用户希望这个事件最终达成的目标。'
+            lines.push('说明：这是用户期望的那一条走向——写进 endings 的第一条并标 expect: true，'
+                + '其余走向写没达成时会怎样。'
                 + (function () {
                     const t = String(prefs.eventMainType || '').trim();
                     if (t === '案件推理') return '核心真相、信息节点与推进路径都要服务于它，';
@@ -1331,23 +1341,30 @@
         lines.push('    primary: 战斗冲突');
         lines.push('    brief: 与盘踞的野兽正面交战');
         lines.push(`  （按上面这个样子一直写到 idx: ${n}）`);
-        lines.push('triggers:');
-        lines.push('  - from: 1');
-        lines.push('    condition: 确认巢穴位置与入口');
-        lines.push('    to: 2');
-        lines.push('  （每个节点到下一个节点之间都要有一条，condition 写「发生什么才会进到下一环」）');
+        lines.push('    endings:');
+        lines.push('      - when: 确认巢穴位置与入口，玩家准备进去');
+        lines.push('        result: 这一环收在「已经站在洞口，可以往下走」');
+        lines.push('        to: 2');
+        lines.push('      - when: 玩家在林子外耽搁到天黑');
+        lines.push('        result: 兽崽挪了窝，这一环只能收在「线索断了」');
+        lines.push('        to: end');
+        lines.push('  （每个节点都要写 endings：至少两条走向，其中至少一条带 to 指向下一节点；'
+            + 'to: end 表示这条链在这一环结束）');
         lines.push('');
         lines.push('【硬性要求】');
         lines.push(`1. nodes 必须正好 ${n} 个，idx 从 1 连续编到 ${n}，不要跳号。`);
         lines.push('2. brief 一句话说清这个节点要做什么，不超过 30 字，不要展开。');
-        lines.push('3. triggers 的 from 和 to 必须是已有的 idx。');
+        lines.push('3. 每个节点的 endings 写 2-4 条，每条要有 when（什么局面下走这条，要当场能判断）'
+            + '与 result（这一环怎么收）；to 必须是已有的 idx 或字面量 end。');
         lines.push('4. 链是有向的，不能形成环——不能出现后面的节点指回前面。');
-        lines.push(`5. 最后一个节点（idx: ${n}）不要再有出边。`);
+        lines.push(`5. 最后一个节点（idx: ${n}）的走向全部写 to: end，不要再指向别的节点。`);
         // 2026-11-10：这一条原来把「别写事件正文」表述成了「不许输出骨架字段」，跟示例打架。
         // 后半句跟上面的示例直接打架——示例本身输出的就是骨架字段（chain_name /
         // pressure / tone / nodes / triggers），模型读到这里会不知道到底该不该写。
         // 本意是「这一步只出骨架，别顺手把事件正文也写了」，现在按这个意思说清楚。
-        lines.push('6. 这一步只输出上面那 5 类字段：chain_name、pressure、tone、nodes、triggers。'
+        // 2026-11-23：triggers 不再由模型写（由 nodes[].endings 派生），字段从 5 类变 4 类
+        lines.push('6. 这一步只输出这 4 类字段：chain_name、pressure、tone、nodes（含 endings）。'
+            + '不要写 triggers——它由程序按 endings 派生，模型再写一遍只会和走向对不上。'
             + '不要在骨架里写事件正文——不要写 structure，不要写任何结构包，'
             + '不要写 forbidden、time_pressure、danger、contract 这些事件外层键，'
             + '也不要写具体的地点、敌人、线索细节。'
@@ -1434,6 +1451,29 @@
             }
         }
         lines.push(`这一环要做的：${node.brief || ''}`);
+        // 2026-11-23 危晓定（事件多走向需求 §3.2）：节点配了走向就写进提示词，
+        // 并要求按走向写收束——只在界面配了、提示词不读，等于没配（本项目的反复踩点）。
+        {
+            const ends = Array.isArray(node.endings) ? node.endings.filter(e => e && (e.when || e.result)) : [];
+            if (ends.length) {
+                lines.push('');
+                lines.push('【这一环可能的收尾（走向）】');
+                ends.forEach((e, i) => {
+                    const parts = [`${i + 1}. 当 ${e.when || '（未写条件）'} 时 → ${e.result || '（未写结果）'}`];
+                    if (e.to && e.to !== 'end') parts.push(`（接着进入节点 ${e.to}）`);
+                    else if (e.to === 'end') parts.push('（这一环之后本条链结束）');
+                    if (e.likelihood) parts.push(`［${e.likelihood}］`);
+                    lines.push(parts.join(''));
+                });
+                lines.push('写这一环时，收尾要落在这几条走向之一：方向大致对上就算，'
+                    + '玩家要是走出了规划外的收法，不要硬掰回来。');
+                // 2026-11-23 危晓：必然不单独勾选——只有一条走向时，它就是必然结果
+                if (ends.length === 1) {
+                    lines.push('这里只有一条走向：它不受玩家选择影响，是这一环的必然结果；'
+                        + '把它当作已经定下来的收法来写，不要另起一条岔路。');
+                }
+            }
+        }
         // 2026-11-10 危晓报：节点里配的事件参数从来不生效。
         // 根因是这里从头到尾没读过 __chainNodePrefs[pos-1].prefs，只用骨架的 primary/brief，
         // 用户在节点参数区选的档位、写的额外要求全被无视了。
@@ -1540,10 +1580,27 @@
             data = { chain_name: m ? m[1].trim() : '' };
         }
 
+        // 2026-11-23 危晓定（事件多走向需求 §3.2 / §3.3）：走向取代衔接条件。
+        // 节点自带 endings，triggers 由 chainEdgesOf 派生；模型不再直接写 triggers，
+        // 但老存档里它还在，下面照样解析一遍当迁移来源。
+        const normEnding = (e) => {
+            if (!e || typeof e !== 'object') return null;
+            const to = (e.to == null || String(e.to).trim() === '') ? 'end' : String(e.to).trim();
+            return {
+                when: String(e.when || e.condition || e.trigger || e.trigger_condition || '').trim(),
+                result: String(e.result || '').trim(),
+                to,
+                likelihood: String(e.likelihood || '').trim(),
+                expect: e.expect === true || String(e.expect).toLowerCase() === 'true',
+            };
+        };
         const nodes = Array.isArray(data.nodes) ? data.nodes.map((x, i) => ({
             idx: (x && x.idx != null) ? parseInt(x.idx, 10) : (i + 1),
             primary: String((x && (x.primary || x.type || x.main_type)) || '').trim(),
             brief: String((x && (x.brief || x.summary || x.desc)) || '').trim(),
+            endings: Array.isArray(x && x.endings)
+                ? x.endings.map(normEnding).filter(Boolean)
+                : [],
         })) : [];
 
         const triggers = Array.isArray(data.triggers) ? data.triggers.map(t => ({
@@ -1679,10 +1736,55 @@
      * @param {object|null} skel 该类型的骨架，没有就传 null
      * @returns {string[]} 提示词行数组
      */
+    /**
+     * 本次要不要写走向、写几条（2026-11-23 晚重构）。
+     *
+     * 原来「开放」这一档混了两件事：条数由谁定、模型能不能自己加。
+     * 现在拆成两个独立的东西：
+     *   · 走向数（endingsCount）：只表示目标条数——三条 / 四条 / 五条；
+     *   · AI 补走向（endingsAuto）：默认 true。关掉时模型只写用户手填的那几条，一个字不加。
+     *
+     * 规则：
+     *   - 关掉 AI 补 + 手填 0 条 → 一条走向都不写（连期望结局也没有，界面上会提示）；
+     *   - 关掉 AI 补 + 手填 N 条 → 就写 N 条，不强制三条（条数是用户定的，不该被生成侧的规矩拦）；
+     *   - 允许 AI 补 → 总数 = max(手填条数, 目标条数)；手填 ≥ 目标时以手填为准，模型只补细节。
+     *
+     * @returns {null|{n:number, manual:boolean, noAdd:boolean, open:boolean}}
+     */
+    function endingsSpecOf(prefs) {
+        const list = Array.isArray(prefs && prefs.endings) ? prefs.endings : [];
+        const manual = usableUserEndings(prefs).length;
+        const allowAuto = !(prefs && prefs.endingsAuto === false);
+        const v = String((prefs && prefs.endingsCount) || '').trim();
+
+        if (!allowAuto) {
+            if (!manual) return null;                       // 既不让 AI 补、又没自己写 → 不写走向
+            // 只写手填的，但要算上期望结局那一条
+            return { n: manual + 1, manual: true, noAdd: true, open: false };
+        }
+        // 2026-11-23 晚：删掉「单结局」档。它想做的事（只写期望那一条）已经由
+        // 「关掉 AI 补充 + 手填 0 条」覆盖，单独留一档只是多一个语义重叠的选项。
+        // 老数据里残留的那个值落到下面的 target 计算里，按三条走。
+
+        // 2026-11-23 晚：走向数包含期望结局那一条，所以手填的「其余走向」要 +1 再比。
+        // 以前直接拿 manual 比，手填三条 + 期望一条 = 实际四条，却让模型写三条，
+        // 它只能砍掉一条，界面上看起来「条数对不上」。
+        // 2026-11-23 晚：目标条数从「档位名」改成用户自己填的数字，不设上限。
+        // 老数据里存的还是「三条/四条/五条」，照旧认。
+        const legacy = { '三条': 3, '四条': 4, '五条': 5 }[v];
+        const target = Math.max(1, Math.floor(Number(legacy || v) || 3));
+        const total = manual + 1;
+        const n = Math.max(total, target);
+        return { n, manual: total >= target, noAdd: false, open: false };
+    }
+
     function buildOutlineFormatSpec(mainTypeLabel, prefs, skel) {
         return [
+            // 2026-11-23：endings 加入外层可选键，这句改成「必填清单 + 可选清单」分开说，
+            // 否则模型会以为 endings 也是必写。
             '输出格式：只输出一个 YAML 代码块。所有类型都要有的外层键为 '
-                + OUTLINE_OUTER_KEYS.join(' / ') + '（其中 contract 可选，其余必填）。',
+                + OUTLINE_OUTER_REQUIRED.join(' / ') + '（这些必填）；'
+                + '另有 contract、endings 两个可选键。',
             // 这一句只说「内层键是什么」，不再给「需要哪些字段就列哪些」那种指引——
             // 任何主类型现在都有字段清单（兜底「其他」也有六个），字段由上方清单给，不靠模型自由列。
             '外层键之后是 structure（内层），本次主类型「' + mainTypeLabel + '」的内层键为 '
@@ -1714,6 +1816,48 @@
             // 2026-11-15（需求 §8）：九项硬约束——参数决定骨架里那张表写几行。
             // 不写这一段，威胁波次、谈判轮数这些参数就只是摆设。
             ...hardRowLines(prefs, mainTypeLabel),
+            // 2026-11-23 危晓定（事件多走向需求 §3.1 / §3.5 / §3.6 / §3.7）：走向清单。
+            // 不写这一段模型不会主动产出 endings，界面上「走向数」就成了摆设。
+            ...(() => {
+                const spec = endingsSpecOf(prefs);
+                if (!spec) return [];
+                const lines = ['', '【走向 endings（这次事件可能收在哪几处）】'];
+                if (spec.noAdd) {
+                    lines.push(`条数：用户在界面上亲手写了 ${spec.n} 条走向，并且关掉了「AI 补走向」。`
+                        + `就只写这 ${spec.n} 条，一条不多一条不少，不要自己新增。`);
+                } else if (spec.manual) {
+                    lines.push(`条数：用户在界面上已经亲手写了 ${spec.n} 条走向，就按这 ${spec.n} 条写，`
+                        + '不要自己再加也不要删——把那几条补全细节即可。');
+                } else {
+                    lines.push(`条数：写 ${spec.n} 条（含期望结局那一条），一条不多一条不少。`
+                        + '用户已经写的那几条必须原样保留，差额由你补足。');
+                }
+                lines.push('每条走向三项，其中只有 result 必写：result（这一环最后怎么收，写清结果与代价，一到两句就够，不要写成段落）；'
+                    + 'when（什么局面下走这条）用户没写就由你按剧情补，补的时候要能当场判断；'
+                    + 'likelihood（常见 / 少见 / 罕见）用户没选就由你按剧情定，也可以不标。');
+                lines.push('「期望结局」就是用户期望的那一条走向：把它作为第一条并写 expect: true，'
+                    + '不要另写一条同义的；其余走向写「没按期望走」会是什么样子。');
+                lines.push('「常见」的条件写得宽（一有机会就成立），「罕见」要写成需要几个条件同时凑齐，'
+                    + '叙事上显得意外。它是倾向，不是概率，不要在文字里露出按比例分配的意思。');
+                lines.push('走向是参考，不是白名单：玩家可能走出规划外的收尾，那时不要硬掰回大纲，'
+                    + '方向大致对就算这条，完全对不上就让它自然收尾。');
+                // 2026-11-23 危晓：用户在界面上逐条填过的走向是硬要求，不能删、不能改方向
+                const userEnds = Array.isArray(prefs && prefs.endings)
+                    ? usableUserEndings(prefs)
+                    : [];
+                if (userEnds.length) {
+                    lines.push('');
+                    lines.push('用户已经亲手定好这几条走向，必须原样写进 endings（可以补细节，'
+                        + '但不能删掉、不能改方向、不能并成一条）：');
+                    userEnds.forEach((e, i) => {
+                        lines.push(`${i + 1}. 当 ${String(e.when || '').trim() || '（条件由你补）'}`
+                            + ` → ${String(e.result || '').trim() || '（结果由你补）'}`
+);
+                    });
+                    lines.push('第一条仍然是期望结局（标 expect）；条数还不够时，你自己补足其他走向。');
+                }
+                return lines;
+            })(),
             // M6（2026-11-06）：「其他」是兜底类型，说明它和具体类型的两点不同，
             // 否则模型会照案件或战斗的样子硬凑，或者把自己另起的阶段塞进 structure。
             // 用条件展开而不是空字符串，免得 lines.join 出一个空行。

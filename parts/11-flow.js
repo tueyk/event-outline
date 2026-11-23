@@ -117,7 +117,9 @@
         enemy_forces: '敌方编制',
         objectives: '战斗目标',
         terrain: '地形',
-        reinforcements: '援军',
+        // 2026-11-23 危晓：这一项一直是「敌方后续波次」（骨架示例写的就是敌人来几波），
+        // 但标签叫「援军」容易被读成我方帮手——我方帮手在 preparation.allies（盟友）里。
+        reinforcements: '敌方增援',
         retreat: '撤退',
         casualty: '伤亡与俘虏',
         preparation: '事先准备',
@@ -299,11 +301,14 @@
         role: '身份',
         identity: '身份',
         motive: '动机',
-        cost: '条件与代价',
+        // 2026-11-23：这个键在战斗撤退里就是「代价」，旧的「条件与代价」读着像错位
+        cost: '代价',
         motive_type: '动机类型',
         motive_detail: '动机详述',
         conditions: '条件与代价',
         note: '备注',
+        // 2026-11-23：战斗「伤亡与俘虏」里的 expect 一直显示成英文键名
+        expect: '预期结果',
         reason: '阻碍理由',
         resolvable_by: '化解方式',
         info_known: '掌握的信息',
@@ -335,7 +340,8 @@
         failure: '失败后果',
         fail: '失败情形',
         must: '是否必经',
-        route: '路径正文',
+        // 案件 paths.route 是「走法」，战斗撤退 route 是「撤离路线」，取通用的「路线」
+        route: '路线',
         thrust: '推进作用',
         time_pressure: '时间压力',
         danger: '危险程度',
@@ -593,6 +599,22 @@
      */
     function renderOutlineText(outline, opts) {
         if (!outline || typeof outline !== 'object') return null;
+        // 2026-11-23 真机：模型把字段名写成 mo\u200br\u200ba\u200ble。
+        // 生成时 normalizeOutline 已经洗过，但**已落盘的旧数据不会再过那一层**——
+        // 面板上照样显示成「moire」。这里在读取层再洗一遍，救旧数据。
+        // 清洗内联，不调 stripZeroWidth：这个渲染函数在测试里是单独抠出来跑的，
+        // 依赖外部函数就得同步给每个沙箱补桩，补漏就报 is not defined。读取层应该自足。
+        const cleanZw = (v) => {
+            if (typeof v === 'string') return v.replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g, '');
+            if (Array.isArray(v)) return v.map(cleanZw);
+            if (v && typeof v === 'object') {
+                const o2 = {};
+                for (const k of Object.keys(v)) o2[cleanZw(k)] = cleanZw(v[k]);
+                return o2;
+            }
+            return v;
+        };
+        outline = cleanZw(outline);
         const hideType = !!(opts && opts.hideType);
         const lines = [];
         // 2026-11-05 M2 复核：核心真相、节点、角色、路径都在 structure 里。
@@ -613,6 +635,30 @@
                 lines.push(`事件类型：${mainText}${subs.length ? '（兼 ' + subs.map(x => EVENT_TYPE_LABEL[x] || keyText(x)).join('、') + '）' : ''}`);
             }
         }
+        // 2026-11-23 危晓：走向要在大纲里看得到。
+        // 数据一直在（顶层 endings），只是展示层从没渲染过——他生成了五条走向，面板上一个字都没有。
+        const endsRaw = Array.isArray(outline.endings) ? outline.endings : [];
+        if (endsRaw.length) {
+            lines.push('');
+            const hasExpect = endsRaw.some(x => x && x.expect === true);
+            lines.push(`走向（共 ${endsRaw.length} 条${hasExpect ? '，第一条是期望结局' : ''}）：`);
+            endsRaw.forEach((e, i) => {
+                if (!e || typeof e !== 'object') {
+                    lines.push(`  ${i + 1}. ${String(e)}`);
+                    return;
+                }
+                const lk = String(e.likelihood || '').trim();
+                const tags = [];
+                if (e.expect === true) tags.push('期望');
+                if (lk) tags.push(lk);
+                lines.push(`  ${i + 1}. ${tags.length ? '〔' + tags.join('·') + '〕' : ''}`);
+                const when = String(e.when || e.condition || e.trigger || '').trim();
+                const result = String(e.result || '').trim();
+                if (when) lines.push(`     触发：${when}`);
+                if (result) lines.push(`     结果：${result}`);
+            });
+        }
+
         const coreTruth = inner('core_truth');
         if (coreTruth) {
             lines.push('');
@@ -1232,38 +1278,24 @@
             }
         });
 
-        // 2026-11-09 危晓：衔接条件在「各节点」配置里填，规则是他定的——
-        // 用户填了就用用户的，没填就用模型自己想的那句。
-        // 所以这里合并：模型给的 triggers 已由 parseChainSkeleton 解析好，
-        // 用户填过的节点（prefs.__chainNodePrefs[i].triggers）整组替换掉模型给该节点的出边。
-        if (!Array.isArray(chain.triggers)) chain.triggers = [];
+        // 2026-11-23 危晓定（需求 §3.2 / §3.3）：走向取代衔接条件。
+        // 合并规则不变——用户填了就用用户的，没填就用模型想的那一组；只是数据从 triggers 换成 endings，
+        // 而且是「整组替换」而不是逐条对齐：用户为这个节点写了走向，就以他写的为准。
         const users = Array.isArray(nodePrefs) ? nodePrefs : [];
-        const replacedFrom = new Set();
-        const added = [];
-        users.forEach((w, i) => {
-            const from = i + 1;
-            const mine = Array.isArray(w && w.triggers) ? w.triggers : [];
-            const valid = mine.filter(t => t && Number.isFinite(parseInt(t.to, 10)));
-            if (!valid.length) return;   // 这个节点没填过，模型给它留的照旧
-            replacedFrom.add(from);
-            for (const t of valid) {
-                const to = parseInt(t.to, 10);
-                const cond = String(t.condition || '').trim();
-                const modelOne = chain.triggers.find(x => parseInt(x.from, 10) === from
-                    && parseInt(x.to, 10) === to);
-                added.push({
-                    from,
-                    to,
-                    // 用户填了条件就用他的；他填了去向但没写条件，就用模型为这条去向写的条件
-                    condition: cond || String((modelOne && modelOne.condition) || ''),
-                });
-            }
+        const flowNodes = Array.isArray(chain.nodes) ? chain.nodes : [];
+        flowNodes.forEach((nd, i) => {
+            const w = users[i];
+            const mine = (w && Array.isArray(w.endings))
+                ? usableUserEndings(w)
+                : [];
+            if (!mine.length) return;   // 这个节点没填过，模型给它留的照旧
+            nd.endings = mine.map(e => ({
+                when: String(e.when || '').trim(),
+                result: String(e.result || '').trim(),
+                to: (e.to == null || String(e.to).trim() === '') ? 'end' : String(e.to).trim(),
+                likelihood: String(e.likelihood || '').trim(),
+            }));
         });
-        if (replacedFrom.size) {
-            chain.triggers = chain.triggers
-                .filter(t => !replacedFrom.has(parseInt(t.from, 10)))
-                .concat(added);
-        }
 
         return { chain, raw, problems };
     }
@@ -1407,6 +1439,38 @@
         return made;
     }
 
+    /**
+     * 2026-11-23 危晓：用户在生成页逐条填了走向，模型漏写就用手填的兜底。
+     *
+     * 只在「模型完全没给 endings」时兜——模型给了就不覆盖，它带的条件与结果通常更贴当前剧情。
+     * 手填的那几条不能因为模型偷懒就消失，那是他一个字一个字写的。
+     */
+    function withUserEndings(outline, prefs) {
+        const o = outline || {};
+        const userEnds = Array.isArray(prefs && prefs.endings)
+            ? usableUserEndings(prefs)
+            : [];
+        if (!userEnds.length) return o;
+        if (Array.isArray(o.endings) && o.endings.length) return o;
+
+        const out = [];
+        const goal = String((prefs && prefs.goal) || '').trim();
+        if (goal) {
+            out.push({ when: '玩家按期望走通', result: goal, expect: true, likelihood: '常见' });
+        }
+        userEnds.forEach(e => {
+            out.push({
+                when: String(e.when || '').trim(),
+                result: String(e.result || '').trim(),
+                likelihood: String(e.likelihood || '').trim(),
+                expect: false,
+            });
+        });
+        if (out.length && !out.some(e => e.expect)) out[0].expect = true;
+        o.endings = out;
+        return o;
+    }
+
     async function createEvent(eventName, prefs) {
         const context = ctx();
         if (!context) throw new Error('未取到酒馆上下文');
@@ -1484,7 +1548,8 @@
                     delete o._groupMode;
                     return o;
                 })(),
-                outline: parsed,
+                // 2026-11-23：用户手填过走向、模型却没写时，用手填的兜底
+                outline: withUserEndings(parsed, prefs),
                 outlineRaw: rawText,
                 // 解析质量留档：事后在事件详情页能看到这次生成到底缺了什么
                 parseQuality: quality,

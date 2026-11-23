@@ -1676,6 +1676,10 @@
         'danger',          // 事件级风险基调
         'forbidden',       // 模型不得提前透露的内容
         'structure',       // 内层，按主类型换
+        // 2026-11-23 危晓定（事件多走向需求 §3.1）：走向清单，可选。
+        // 不写 = 单结局（老行为）；写了就是这次事件可能收在哪几处。
+        // 不在 OUTLINE_OUTER_REQUIRED 里，所以缺了不判不合格。
+        'endings',
     ];
     // ---- 三期 M17（2026-11-13）：追捕搜索 ----
     // 两套只差一处：main 是常规围捕（目标还在跑），alt 是目标已经被惊动、警戒拉满。
@@ -2135,6 +2139,43 @@
 
     // 外层里真正必填的键（contract 是可选，不在此列）。
     // 定稿 §9：「外层硬校验。缺了判失败并重试」。
+    /**
+     * 走向（endings）的常量，2026-11-23 危晓定：
+     *   · 常见程度是定性档，不是概率——大模型不是随机数发生器，写百分比不会兑现；
+     *   · 条数的上下限都已撤掉，校验不管条数（`ENDINGS_MIN` 随之删除，见需求 §4.1）。
+     * 需求：`02_需求/20261122-2332-危晓-事件多走向-需求.md` §3.1 / §3.6
+     */
+    /**
+     * 目标条数的提示阈值（2026-11-23 危晓定）。
+     * 目标条数现在是可以自由填写的数字，**不设上限**——用户想写十条就写十条。
+     * 这个数只用来在界面上提醒一句：条数上去了 prompt 会变长、每条走向的判定也会散。
+     * 它不是校验：超过它照样能生成，校验里不再拦任何条数。
+     */
+    const ENDINGS_HINT_MAX = 8;
+    const ENDING_LIKELIHOODS = ['常见', '少见', '罕见'];
+
+    /**
+     * 用户手填的走向里哪些算数（2026-11-23 危晓定）。
+     *
+     * 口径：**结果（result）是必填项**，没写结果的那一条一律按「不存在」处理——
+     * 只填了触发、没写结果，不算数。
+     *
+     * 这条判定原先在提示词、兜底、计数、界面上各写了一遍，而且判的都是「有没有内容」
+     * 而不是「必填项填没填」——改口径得改四处，漏一处就自相矛盾。现在只有这一个真源。
+     */
+    function usableUserEndings(prefs) {
+        const list = Array.isArray(prefs && prefs.endings) ? prefs.endings : [];
+        return list.filter(e => e && String(e.result || '').trim());
+    }
+
+    /** 填了东西、但没写结果因而被跳过的走向——只用于提示与日志，不参与生成 */
+    function droppedUserEndings(prefs) {
+        const list = Array.isArray(prefs && prefs.endings) ? prefs.endings : [];
+        return list.filter(e => e
+            && !String(e.result || '').trim()
+            && String(e.when || '').trim());
+    }
+
     const OUTLINE_OUTER_REQUIRED = [
         'event_name', 'event_brief', 'event_type',
         'time_pressure', 'danger', 'forbidden', 'structure',
@@ -2560,7 +2601,9 @@
                     item: {
                         wave: { kind: 'text' },
                         arrive: { kind: 'text' },
-                        size: { kind: 'text' },
+                        // 2026-11-23 危晓：模型把战术也塞进 size（「沟狼双子两只，从桦林窄道下来先探栏门」）。
+                        // 这一栏只讲人数与编制，打法归敌方编制的 tactic。
+                        size: { kind: 'text', note: '只写人数与编制；战术不写在这，写敌方编制的 tactic' },
                     },
                 },
                 retreat: {
@@ -3342,6 +3385,116 @@
      * 按定稿 §11 的四条：next_event 存在、无环、至少一个出口、入口可达。
      * 骨架阶段就把能查的查掉，别等三条都生成完了才发现接不上。
      */
+    /**
+     * 链的边表——2026-11-23 危晓定「走向取代衔接条件」之后的派生物。
+     *
+     * 真源是 `nodes[].endings`：一条走向带 `to` 就是一条边，`to: end` 表示本链在此结束。
+     * 老链只有 `chain.triggers` 时按 triggers 读一次（迁移与只读校验用），
+     * 新建/保存都只写 endings，见需求 §3.3。
+     *
+     * @returns {Array<{from:number,to:number|string,condition:string,id:string}>}
+     */
+    function chainEdgesOf(chain) {
+        const nodes = (chain && Array.isArray(chain.nodes)) ? chain.nodes : [];
+        const out = [];
+        nodes.forEach((n, i) => {
+            const idx = (n && n.idx != null) ? parseInt(n.idx, 10) : (i + 1);
+            const list = (n && Array.isArray(n.endings)) ? n.endings : [];
+            list.forEach((e, j) => {
+                if (!e || typeof e !== 'object') return;
+                const rawTo = (e.to == null) ? 'end' : String(e.to).trim();
+                const isEnd = rawTo === '' || rawTo.toLowerCase() === 'end';
+                out.push({
+                    from: idx,
+                    to: isEnd ? 'end' : rawTo,
+                    condition: String(e.when || e.condition || '').trim(),
+                    id: `${idx}-${j + 1}`,
+                });
+            });
+        });
+        if (out.length) return out;
+
+        // 迁移路径：老链没有 endings，按原来的 triggers 读一次。
+        const triggers = (chain && Array.isArray(chain.triggers)) ? chain.triggers : [];
+        for (const t of triggers) {
+            if (!t || typeof t !== 'object') continue;
+            out.push({
+                from: parseInt(t.from, 10),
+                to: t.to,
+                condition: String(t.condition || '').trim(),
+                id: '',
+            });
+        }
+        return out;
+    }
+
+    /**
+     * 走向校验（单事件与链节点共用），2026-11-23。
+     *
+     * 口径来自需求 §3.1 / §3.5 / §3.6 / §4.1：
+     *   · 3–5 条（「开放」模式由调用方传 min 放宽下限、不查上限）；
+     *   · when 必须当场可判、result 必须写怎么收；
+         *   · `likelihood` 三选一，可不填。
+     *
+     * @param {Array} endings 走向清单
+     * @param {string} where 报错时的前缀（如「走向」「第 2 个节点的走向」）
+     * @param {object} [opt] { open: true } 表示「开放」模式：只查下限，不查上限
+     * @returns {{errors: string[], warns: string[]}}
+     */
+    function checkEndings(endings, where, opt) {
+        const errors = [];
+        const warns = [];
+        const label = where || '走向';
+        const open = !!(opt && opt.open);
+        if (endings == null) return { errors, warns };
+        if (!Array.isArray(endings)) {
+            errors.push(`${label}不是数组`);
+            return { errors, warns };
+        }
+        if (!endings.length) return { errors, warns };
+
+        // 2026-11-23 晚：「至少三条」从校验里撤掉。
+        // 理由——条数现在可能是用户自己定的（关掉「AI 补走向」之后他只写两条也行），
+        // 拿生成侧的要求去拦用户的选择是反的；而且校验拿不到 prefs，本来也分不清是谁定的。
+        // 三条的下限留在提示词与界面提示里，那里知道上下文。
+        // 2026-11-23 晚：条数上限整段撤掉。目标条数改成自由填写的数字之后，
+        // 任何写死的上限都会跟用户填的数打架（填了十条、模型写十条，校验反过来说超限）。
+        // 只在界面上按 ENDINGS_HINT_MAX 提一句，校验不管条数。
+
+        let rareCount = 0;
+        endings.forEach((e, i) => {
+            const n = i + 1;
+            if (!e || typeof e !== 'object') {
+                errors.push(`${label}第 ${n} 条不是对象`);
+                return;
+            }
+            // 2026-11-23 真机：模型两次生成，一次写 when、一次写 trigger（值写得都对）。
+            // 只认 when|condition 会让第二种情况静默丢条件——当 when 不是必填项之后，
+            // 界面上就是一片空白，且不报错。这里把常见的别名都收进来。
+            const when = String(e.when || e.condition || e.trigger || e.trigger_condition || '').trim();
+            const result = String(e.result || '').trim();
+            // 2026-11-23 危晓：一条走向只有「结果」是必填。
+            // 触发条件留空＝让模型按剧情自己想；常见程度默认不填也不是错。
+            if (!result) errors.push(`${label}第 ${n} 条没写结果（这一环怎么收）`);
+            // 事后条件只提示：这条规则粗糙，别让它把合格的东西判死
+            if (when && /(之后|以后|将来|后续)/.test(when) && !/(当场|此刻|已经|现在|手里|身上)/.test(when)) {
+                warns.push(`${label}第 ${n} 条的触发条件像是事后才知道的，建议改成当场可判`);
+            }
+            const lk = String(e.likelihood || '').trim();
+            if (lk) {
+                if (!ENDING_LIKELIHOODS.includes(lk)) {
+                    errors.push(`${label}第 ${n} 条的常见程度「${lk}」不合法，只能写 ${ENDING_LIKELIHOODS.join(' / ')}`);
+                }
+                if (lk === '罕见') rareCount++;
+            }
+        });
+
+        if (endings.length >= 2 && rareCount === endings.length) {
+            warns.push(`${label}全都标成「罕见」了，都罕见等于都不罕见`);
+        }
+        return { errors, warns };
+    }
+
     function checkChainSkeleton(chain) {
         const out = [];
         if (!chain || typeof chain !== 'object') return ['链骨架是空的'];
@@ -3372,34 +3525,56 @@
         const entry = chain.entry == null ? sorted[0] : parseInt(chain.entry, 10);
         if (!seen.has(entry)) out.push(`入口节点 ${entry} 不存在`);
 
-        const triggers = Array.isArray(chain.triggers) ? chain.triggers : [];
-        if (!triggers.length) {
-            out.push('链里没有任何触发条件，节点之间接不起来');
+        // 2026-11-23 危晓定：走向取代衔接条件。边表不再手填，由 nodes[].endings 派生；
+        // 老链（只有 triggers）在迁移前仍按 triggers 读一次，判法与原来一致。
+        const edges = chainEdgesOf({ nodes, triggers: chain.triggers });
+        if (!edges.length) {
+            out.push('链里没有任何走向，节点之间接不起来');
             return out;
         }
 
-        // 每个触发都要落在已存在的节点上
-        const outs = new Set();
-        const ins = new Set();
-        for (const t of triggers) {
-            if (!t || typeof t !== 'object') continue;
-            const from = parseInt(t.from, 10);
-            const to = parseInt(t.to, 10);
-            if (!seen.has(from)) out.push(`触发条件指向了不存在的源节点：${t.from}`);
-            if (!seen.has(to)) out.push(`触发条件指向了不存在的目标节点：${t.to}`);
-            if (String(t.condition || '').trim() === '') out.push(`${t.from} → ${t.to} 缺触发条件`);
-            if (seen.has(from) && seen.has(to)) { outs.add(from); ins.add(to); }
+        // 逐节点校验走向本身：条数、必填项、概率合法性
+        for (const n of nodes) {
+            if (!n || typeof n !== 'object') continue;
+            if (!Array.isArray(n.endings) || !n.endings.length) continue;   // 迁移期的老节点没有 endings
+            const label = `节点 ${n.idx != null ? n.idx : '?'} 的走向`;
+            const r = checkEndings(n.endings, label);
+            for (const e of r.errors) out.push(e);
+            for (const w of r.warns) out.push('提示：' + w);
+        }
+
+        // 每条走向的落点
+        const outs = new Set();     // 有出边的节点（走向指向别的节点）
+        const ins = new Set();      // 有入边的节点
+        for (const e of edges) {
+            const from = parseInt(e.from, 10);
+            if (!seen.has(from)) {
+                out.push(`走向挂在不存在的节点上：${e.from}`);
+                continue;
+            }
+            if (!e.condition) out.push(`节点 ${from} 有一条走向没写触发条件`);
+            const isEnd = (e.to === 'end' || e.to == null || e.to === '');
+            if (isEnd) continue;
+            const to = parseInt(e.to, 10);
+            if (!Number.isFinite(to) || !seen.has(to)) {
+                out.push(`节点 ${from} 的走向指向了不存在的节点：${e.to}`);
+                continue;
+            }
+            outs.add(from);
+            ins.add(to);
         }
         if (out.length) return out;
 
-        // 至少一个出口：某个节点没有任何出边
-        const exits = idxs.filter(i => !outs.has(i));
-        if (!exits.length) out.push('整条链没有出口，所有节点都指向别处');
+        // 终点：所有走向都是 end 的节点。多走向下「有节点没有出边」不再是唯一判据，
+        // 一个节点可以既指向别处、也有一条 end 走向——那它不算终点。
+        const terminals = idxs.filter(i => !outs.has(i));
+        if (!terminals.length) out.push('整条链没有终点，所有节点的走向都指向别处');
 
-        // 入口可达：从入口沿出边走，要能走到每一个节点
+        // 入口可达：从入口沿边（只算指向节点的边）走，要能走到每一个节点
         const adj = {};
-        for (const t of triggers) {
-            const from = parseInt(t.from, 10), to = parseInt(t.to, 10);
+        for (const e of edges) {
+            const from = parseInt(e.from, 10), to = parseInt(e.to, 10);
+            if (!Number.isFinite(from) || !Number.isFinite(to)) continue;
             (adj[from] = adj[from] || []).push(to);
         }
         const reach = new Set([entry]);
@@ -3416,21 +3591,16 @@
         // 有环：拓扑排序走不尽就是有环
         const indeg = {};
         for (const i of idxs) indeg[i] = 0;
-        for (const t of triggers) {
-            const to = parseInt(t.to, 10);
-            if (Number.isFinite(to)) indeg[to] = (indeg[to] || 0) + 1;
+        for (const e of edges) {
+            const to = parseInt(e.to, 10);
+            if (Number.isFinite(to) && seen.has(to)) indeg[to] = (indeg[to] || 0) + 1;
         }
         const q2 = idxs.filter(i => !indeg[i]);
         let visited = 0;
-        const adjs = {};
-        for (const t of triggers) {
-            const from = parseInt(t.from, 10), to = parseInt(t.to, 10);
-            (adjs[from] = adjs[from] || []).push(to);
-        }
         while (q2.length) {
             const cur = q2.shift();
             visited++;
-            for (const nxt of (adjs[cur] || [])) {
+            for (const nxt of (adj[cur] || [])) {
                 indeg[nxt]--;
                 if (!indeg[nxt]) q2.push(nxt);
             }
@@ -7423,8 +7593,14 @@
      */
 
     /** 造一项参数定义：opts 第一项固定是「自行设定」，省得每处都写 */
-    function pd(key, label, desc, options, group) {
-        const item = { key, label, desc, options: [SUB_AUTO].concat(options) };
+    /**
+     * 参数项工厂。
+     * @param {boolean} [noAuto] 不插「根据难度等级自行设定」那一项。
+     *   2026-11-23：走向数（endingsCount）用它——它不跟难度档位推导，
+     *   默认就是「三条」，「自动」这一档对它没有意义。
+     */
+    function pd(key, label, desc, options, group, noAuto) {
+        const item = { key, label, desc, options: noAuto ? options.slice() : [SUB_AUTO].concat(options) };
         if (group) item.group = group;
         return item;
     }
@@ -7475,7 +7651,7 @@
             pd('linkPrevious', '与前事关联', '是否接续之前的仇怨与部署。承接能把旧账一起算', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
             pd('enemyStrength', '敌方强度', '对手的整体分量，对应骨架里的敌方编制。悬殊意味着正面对抗必败，要靠地形与计谋', ['弱（乌合之众）', '均势（旗鼓相当）', '强（压制我方）', '悬殊（正面必败）'], '战斗要素'),
             pd('terrainComplexity', '地形复杂度', '战场有多难走，对应骨架里的地形。越复杂，掩体、高差、卡口越多，越吃判断', ['开阔（少掩体）', '一般（有掩体有通途）', '复杂（处处卡口）', '极复杂（几乎无路）'], '战斗要素'),
-            pd('reinforcementChance', '增援概率', '打到中途会不会来新的对手，对应骨架里的增援波次。概率越高，越要留后手、速战速决', ['无增援', '低（可能来一波）', '中（多半会来）', '高（源源不断）'], '战斗要素'),
+            pd('reinforcementChance', '增援概率', '打到中途会不会来新的对手（敌方增援），对应骨架里的增援波次。概率越高，越要留后手、速战速决', ['无增援', '低（可能来一波）', '中（多半会来）', '高（源源不断）'], '战斗要素'),
             pd('retreatTolerance', '撤退容错', '想撤的时候撤不撤得掉，对应骨架里的撤退条件。容错低意味着一次走错就没退路', ['随时可退', '需付代价才退得掉', '难以脱身', '只能死战'], '战斗要素'),
             pd('hasPreparation', '是否有准备阶段', '开打之前有没有时间备料、布陷阱、探情报，对应骨架里的战前准备。写「有」时那五项要写全', ['有（可准备）', '无（遭遇即开打）'], '战斗要素'),
             pd('lethality', '致死性', '只表示丢命的可能性大小，具体后果看「失败后果」，两项不要叠加理解', ['无', '低', '中', '高'], '危险程度'),
@@ -8071,6 +8247,9 @@
         p.eventMainType = EVENT_TYPE_DEFAULT;
         p.eventSubTypes = [];
         p.extra = '无';
+        // 2026-11-23 危晓：走向目标条数默认 3 条，AI 自动补充默认勾选
+        p.endingsCount = '3';
+        p.endingsAuto = true;
         return p;
     }
 
@@ -8306,12 +8485,13 @@
         const goal = String(prefs.goal || '').trim();
         if (goal) {
             lines.push('');
-            lines.push('【事件目的（用户亲手填写，必须围绕它设计）】');
+            lines.push('【期望结局（用户亲手填写，必须围绕它设计）】');
             lines.push(goal);
             // 2026-11-07 0C：这句话原先只对案件成立（「核心真相、信息节点与推进路径」）。
             // 战斗事件没有核心真相也没有信息节点，模型读到这句只会困惑该往哪落。
             // 改成按类型说「服务于 what」，无骨架类型退回通用说法。
-            lines.push('说明：这是用户希望这个事件最终达成的目标。'
+            lines.push('说明：这是用户期望的那一条走向——写进 endings 的第一条并标 expect: true，'
+                + '其余走向写没达成时会怎样。'
                 + (function () {
                     const t = String(prefs.eventMainType || '').trim();
                     if (t === '案件推理') return '核心真相、信息节点与推进路径都要服务于它，';
@@ -8509,23 +8689,30 @@
         lines.push('    primary: 战斗冲突');
         lines.push('    brief: 与盘踞的野兽正面交战');
         lines.push(`  （按上面这个样子一直写到 idx: ${n}）`);
-        lines.push('triggers:');
-        lines.push('  - from: 1');
-        lines.push('    condition: 确认巢穴位置与入口');
-        lines.push('    to: 2');
-        lines.push('  （每个节点到下一个节点之间都要有一条，condition 写「发生什么才会进到下一环」）');
+        lines.push('    endings:');
+        lines.push('      - when: 确认巢穴位置与入口，玩家准备进去');
+        lines.push('        result: 这一环收在「已经站在洞口，可以往下走」');
+        lines.push('        to: 2');
+        lines.push('      - when: 玩家在林子外耽搁到天黑');
+        lines.push('        result: 兽崽挪了窝，这一环只能收在「线索断了」');
+        lines.push('        to: end');
+        lines.push('  （每个节点都要写 endings：至少两条走向，其中至少一条带 to 指向下一节点；'
+            + 'to: end 表示这条链在这一环结束）');
         lines.push('');
         lines.push('【硬性要求】');
         lines.push(`1. nodes 必须正好 ${n} 个，idx 从 1 连续编到 ${n}，不要跳号。`);
         lines.push('2. brief 一句话说清这个节点要做什么，不超过 30 字，不要展开。');
-        lines.push('3. triggers 的 from 和 to 必须是已有的 idx。');
+        lines.push('3. 每个节点的 endings 写 2-4 条，每条要有 when（什么局面下走这条，要当场能判断）'
+            + '与 result（这一环怎么收）；to 必须是已有的 idx 或字面量 end。');
         lines.push('4. 链是有向的，不能形成环——不能出现后面的节点指回前面。');
-        lines.push(`5. 最后一个节点（idx: ${n}）不要再有出边。`);
+        lines.push(`5. 最后一个节点（idx: ${n}）的走向全部写 to: end，不要再指向别的节点。`);
         // 2026-11-10：这一条原来把「别写事件正文」表述成了「不许输出骨架字段」，跟示例打架。
         // 后半句跟上面的示例直接打架——示例本身输出的就是骨架字段（chain_name /
         // pressure / tone / nodes / triggers），模型读到这里会不知道到底该不该写。
         // 本意是「这一步只出骨架，别顺手把事件正文也写了」，现在按这个意思说清楚。
-        lines.push('6. 这一步只输出上面那 5 类字段：chain_name、pressure、tone、nodes、triggers。'
+        // 2026-11-23：triggers 不再由模型写（由 nodes[].endings 派生），字段从 5 类变 4 类
+        lines.push('6. 这一步只输出这 4 类字段：chain_name、pressure、tone、nodes（含 endings）。'
+            + '不要写 triggers——它由程序按 endings 派生，模型再写一遍只会和走向对不上。'
             + '不要在骨架里写事件正文——不要写 structure，不要写任何结构包，'
             + '不要写 forbidden、time_pressure、danger、contract 这些事件外层键，'
             + '也不要写具体的地点、敌人、线索细节。'
@@ -8612,6 +8799,29 @@
             }
         }
         lines.push(`这一环要做的：${node.brief || ''}`);
+        // 2026-11-23 危晓定（事件多走向需求 §3.2）：节点配了走向就写进提示词，
+        // 并要求按走向写收束——只在界面配了、提示词不读，等于没配（本项目的反复踩点）。
+        {
+            const ends = Array.isArray(node.endings) ? node.endings.filter(e => e && (e.when || e.result)) : [];
+            if (ends.length) {
+                lines.push('');
+                lines.push('【这一环可能的收尾（走向）】');
+                ends.forEach((e, i) => {
+                    const parts = [`${i + 1}. 当 ${e.when || '（未写条件）'} 时 → ${e.result || '（未写结果）'}`];
+                    if (e.to && e.to !== 'end') parts.push(`（接着进入节点 ${e.to}）`);
+                    else if (e.to === 'end') parts.push('（这一环之后本条链结束）');
+                    if (e.likelihood) parts.push(`［${e.likelihood}］`);
+                    lines.push(parts.join(''));
+                });
+                lines.push('写这一环时，收尾要落在这几条走向之一：方向大致对上就算，'
+                    + '玩家要是走出了规划外的收法，不要硬掰回来。');
+                // 2026-11-23 危晓：必然不单独勾选——只有一条走向时，它就是必然结果
+                if (ends.length === 1) {
+                    lines.push('这里只有一条走向：它不受玩家选择影响，是这一环的必然结果；'
+                        + '把它当作已经定下来的收法来写，不要另起一条岔路。');
+                }
+            }
+        }
         // 2026-11-10 危晓报：节点里配的事件参数从来不生效。
         // 根因是这里从头到尾没读过 __chainNodePrefs[pos-1].prefs，只用骨架的 primary/brief，
         // 用户在节点参数区选的档位、写的额外要求全被无视了。
@@ -8718,10 +8928,27 @@
             data = { chain_name: m ? m[1].trim() : '' };
         }
 
+        // 2026-11-23 危晓定（事件多走向需求 §3.2 / §3.3）：走向取代衔接条件。
+        // 节点自带 endings，triggers 由 chainEdgesOf 派生；模型不再直接写 triggers，
+        // 但老存档里它还在，下面照样解析一遍当迁移来源。
+        const normEnding = (e) => {
+            if (!e || typeof e !== 'object') return null;
+            const to = (e.to == null || String(e.to).trim() === '') ? 'end' : String(e.to).trim();
+            return {
+                when: String(e.when || e.condition || e.trigger || e.trigger_condition || '').trim(),
+                result: String(e.result || '').trim(),
+                to,
+                likelihood: String(e.likelihood || '').trim(),
+                expect: e.expect === true || String(e.expect).toLowerCase() === 'true',
+            };
+        };
         const nodes = Array.isArray(data.nodes) ? data.nodes.map((x, i) => ({
             idx: (x && x.idx != null) ? parseInt(x.idx, 10) : (i + 1),
             primary: String((x && (x.primary || x.type || x.main_type)) || '').trim(),
             brief: String((x && (x.brief || x.summary || x.desc)) || '').trim(),
+            endings: Array.isArray(x && x.endings)
+                ? x.endings.map(normEnding).filter(Boolean)
+                : [],
         })) : [];
 
         const triggers = Array.isArray(data.triggers) ? data.triggers.map(t => ({
@@ -8857,10 +9084,55 @@
      * @param {object|null} skel 该类型的骨架，没有就传 null
      * @returns {string[]} 提示词行数组
      */
+    /**
+     * 本次要不要写走向、写几条（2026-11-23 晚重构）。
+     *
+     * 原来「开放」这一档混了两件事：条数由谁定、模型能不能自己加。
+     * 现在拆成两个独立的东西：
+     *   · 走向数（endingsCount）：只表示目标条数——三条 / 四条 / 五条；
+     *   · AI 补走向（endingsAuto）：默认 true。关掉时模型只写用户手填的那几条，一个字不加。
+     *
+     * 规则：
+     *   - 关掉 AI 补 + 手填 0 条 → 一条走向都不写（连期望结局也没有，界面上会提示）；
+     *   - 关掉 AI 补 + 手填 N 条 → 就写 N 条，不强制三条（条数是用户定的，不该被生成侧的规矩拦）；
+     *   - 允许 AI 补 → 总数 = max(手填条数, 目标条数)；手填 ≥ 目标时以手填为准，模型只补细节。
+     *
+     * @returns {null|{n:number, manual:boolean, noAdd:boolean, open:boolean}}
+     */
+    function endingsSpecOf(prefs) {
+        const list = Array.isArray(prefs && prefs.endings) ? prefs.endings : [];
+        const manual = usableUserEndings(prefs).length;
+        const allowAuto = !(prefs && prefs.endingsAuto === false);
+        const v = String((prefs && prefs.endingsCount) || '').trim();
+
+        if (!allowAuto) {
+            if (!manual) return null;                       // 既不让 AI 补、又没自己写 → 不写走向
+            // 只写手填的，但要算上期望结局那一条
+            return { n: manual + 1, manual: true, noAdd: true, open: false };
+        }
+        // 2026-11-23 晚：删掉「单结局」档。它想做的事（只写期望那一条）已经由
+        // 「关掉 AI 补充 + 手填 0 条」覆盖，单独留一档只是多一个语义重叠的选项。
+        // 老数据里残留的那个值落到下面的 target 计算里，按三条走。
+
+        // 2026-11-23 晚：走向数包含期望结局那一条，所以手填的「其余走向」要 +1 再比。
+        // 以前直接拿 manual 比，手填三条 + 期望一条 = 实际四条，却让模型写三条，
+        // 它只能砍掉一条，界面上看起来「条数对不上」。
+        // 2026-11-23 晚：目标条数从「档位名」改成用户自己填的数字，不设上限。
+        // 老数据里存的还是「三条/四条/五条」，照旧认。
+        const legacy = { '三条': 3, '四条': 4, '五条': 5 }[v];
+        const target = Math.max(1, Math.floor(Number(legacy || v) || 3));
+        const total = manual + 1;
+        const n = Math.max(total, target);
+        return { n, manual: total >= target, noAdd: false, open: false };
+    }
+
     function buildOutlineFormatSpec(mainTypeLabel, prefs, skel) {
         return [
+            // 2026-11-23：endings 加入外层可选键，这句改成「必填清单 + 可选清单」分开说，
+            // 否则模型会以为 endings 也是必写。
             '输出格式：只输出一个 YAML 代码块。所有类型都要有的外层键为 '
-                + OUTLINE_OUTER_KEYS.join(' / ') + '（其中 contract 可选，其余必填）。',
+                + OUTLINE_OUTER_REQUIRED.join(' / ') + '（这些必填）；'
+                + '另有 contract、endings 两个可选键。',
             // 这一句只说「内层键是什么」，不再给「需要哪些字段就列哪些」那种指引——
             // 任何主类型现在都有字段清单（兜底「其他」也有六个），字段由上方清单给，不靠模型自由列。
             '外层键之后是 structure（内层），本次主类型「' + mainTypeLabel + '」的内层键为 '
@@ -8892,6 +9164,48 @@
             // 2026-11-15（需求 §8）：九项硬约束——参数决定骨架里那张表写几行。
             // 不写这一段，威胁波次、谈判轮数这些参数就只是摆设。
             ...hardRowLines(prefs, mainTypeLabel),
+            // 2026-11-23 危晓定（事件多走向需求 §3.1 / §3.5 / §3.6 / §3.7）：走向清单。
+            // 不写这一段模型不会主动产出 endings，界面上「走向数」就成了摆设。
+            ...(() => {
+                const spec = endingsSpecOf(prefs);
+                if (!spec) return [];
+                const lines = ['', '【走向 endings（这次事件可能收在哪几处）】'];
+                if (spec.noAdd) {
+                    lines.push(`条数：用户在界面上亲手写了 ${spec.n} 条走向，并且关掉了「AI 补走向」。`
+                        + `就只写这 ${spec.n} 条，一条不多一条不少，不要自己新增。`);
+                } else if (spec.manual) {
+                    lines.push(`条数：用户在界面上已经亲手写了 ${spec.n} 条走向，就按这 ${spec.n} 条写，`
+                        + '不要自己再加也不要删——把那几条补全细节即可。');
+                } else {
+                    lines.push(`条数：写 ${spec.n} 条（含期望结局那一条），一条不多一条不少。`
+                        + '用户已经写的那几条必须原样保留，差额由你补足。');
+                }
+                lines.push('每条走向三项，其中只有 result 必写：result（这一环最后怎么收，写清结果与代价，一到两句就够，不要写成段落）；'
+                    + 'when（什么局面下走这条）用户没写就由你按剧情补，补的时候要能当场判断；'
+                    + 'likelihood（常见 / 少见 / 罕见）用户没选就由你按剧情定，也可以不标。');
+                lines.push('「期望结局」就是用户期望的那一条走向：把它作为第一条并写 expect: true，'
+                    + '不要另写一条同义的；其余走向写「没按期望走」会是什么样子。');
+                lines.push('「常见」的条件写得宽（一有机会就成立），「罕见」要写成需要几个条件同时凑齐，'
+                    + '叙事上显得意外。它是倾向，不是概率，不要在文字里露出按比例分配的意思。');
+                lines.push('走向是参考，不是白名单：玩家可能走出规划外的收尾，那时不要硬掰回大纲，'
+                    + '方向大致对就算这条，完全对不上就让它自然收尾。');
+                // 2026-11-23 危晓：用户在界面上逐条填过的走向是硬要求，不能删、不能改方向
+                const userEnds = Array.isArray(prefs && prefs.endings)
+                    ? usableUserEndings(prefs)
+                    : [];
+                if (userEnds.length) {
+                    lines.push('');
+                    lines.push('用户已经亲手定好这几条走向，必须原样写进 endings（可以补细节，'
+                        + '但不能删掉、不能改方向、不能并成一条）：');
+                    userEnds.forEach((e, i) => {
+                        lines.push(`${i + 1}. 当 ${String(e.when || '').trim() || '（条件由你补）'}`
+                            + ` → ${String(e.result || '').trim() || '（结果由你补）'}`
+);
+                    });
+                    lines.push('第一条仍然是期望结局（标 expect）；条数还不够时，你自己补足其他走向。');
+                }
+                return lines;
+            })(),
             // M6（2026-11-06）：「其他」是兜底类型，说明它和具体类型的两点不同，
             // 否则模型会照案件或战斗的样子硬凑，或者把自己另起的阶段塞进 structure。
             // 用条件展开而不是空字符串，免得 lines.join 出一个空行。
@@ -9941,18 +10255,47 @@
         };
         S.pendingRequest = pending;
 
+        // 2026-11-23 危晓定（方案 1C）：超时 120 秒，超时就自动重试一次。
+        // 真机证据：同样的 4 万字 prompt，前两次 19 秒 / 23 秒就回来了，
+        // 第三次 240 秒一个字节没有——那是上游连接挂死，不是模型慢。
+        // 挂死的请求等十分钟也一样，所以不靠调大超时，靠「早点发现、换条连接重发」。
+        // 重试只针对超时；接口返回的 4xx/5xx 照旧直接报错，不做无意义的重复请求。
+        const limit = 120000;
+        let finished = false;   // 外层已经有结果了，迟到的 attempt 一律作废
+        let retried = false;    // 只自动重试一次
+        let gen = 0;            // 第几次 attempt；旧 attempt 的 settle 靠它丢掉
+        let timer = null;
+
         const outer = new Promise((resolve, reject) => {
-            settleReject = reject;
-            doCallModel(systemPrompt, prompt, overrideProfile, prefill).then(resolve, reject);
+            const startAttempt = () => {
+                if (finished) return;
+                const myGen = ++gen;
+                settleReject = reject;
+                doCallModel(systemPrompt, prompt, overrideProfile, prefill).then(
+                    (v) => { if (!finished && myGen === gen) { finished = true; resolve(v); } },
+                    (e) => { if (!finished && myGen === gen) { finished = true; reject(e); } }
+                );
+            };
+            const onTimeout = () => {
+                if (finished || S.pendingRequest !== pending) return;
+                if (!retried) {
+                    retried = true;
+                    gen++;   // 让被掐掉的这次的结果作废，不许它 reject 外层
+                    log(`模型请求超过 ${Math.round(limit / 1000)} 秒仍未收口，自动重试一次`);
+                    const c = pending.controller;
+                    pending.controller = null;
+                    try { if (c) c.abort(); } catch (e) { /* 老浏览器没有 abort，忽略 */ }
+                    timer = setTimeout(onTimeout, limit);
+                    startAttempt();
+                    return;
+                }
+                log(`模型请求超过 ${Math.round(limit / 1000)} 秒仍未收口（已重试一次），按放弃等待处理`);
+                abortPendingRequest();
+            };
+            timer = setTimeout(onTimeout, limit);
+            startAttempt();
         });
 
-        const limit = directTimeoutMs() + 60000;
-        const timer = setTimeout(() => {
-            if (S.pendingRequest === pending) {
-                log(`模型请求超过 ${Math.round(limit / 1000)} 秒仍未收口，按放弃等待处理`);
-                abortPendingRequest();
-            }
-        }, limit);
         function settle() {
             clearTimeout(timer);
             if (S.pendingRequest === pending) S.pendingRequest = null;
@@ -10621,7 +10964,11 @@
         if (Array.isArray(v)) return v.map(stripZeroWidth);
         if (v && typeof v === 'object') {
             const o = {};
-            for (const k of Object.keys(v)) o[k] = stripZeroWidth(v[k]);
+            for (const k of Object.keys(v)) {
+                // 2026-11-23 真机：模型把字段名写成 mo\u200br\u200ba\u200ble（morale 中间插零宽空格）。
+                // 只洗值的话，展示层会原样显示成「moire」这种看着像打错字的东西。
+                o[stripZeroWidth(k)] = stripZeroWidth(v[k]);
+            }
             return o;
         }
         return v;
@@ -11065,6 +11412,44 @@
             missing.push('事件类型（event_type.primary）是空的');
         }
 
+        // ---------- 顶层自造键（2026-11-23 真机）----------
+        // 实测模型会在八个外层键之外自己加东西，例如 `【大纲外】曲径: …` 这种，
+        // 而原来的检查只查「structure 里有没有多出来的键」，顶层多出来的一律不管，
+        // 于是日志里照样写着「完整性检查通过」。这类键读不到、也不该进提示词，报一声让他知道。
+        {
+            const known = new Set(OUTLINE_OUTER_KEYS.concat(['structure']));
+            const extra = Object.keys(o).filter(k => !known.has(k));
+            if (extra.length) {
+                warnings.push(`大纲里有不认识的顶层键：${extra.map(k => k.replace(/^【|】$/g, '')).join('、')}`
+                    + '（模型自己加的，扩展读不到，等于白写）');
+            }
+        }
+
+        // ---------- 走向 endings（2026-11-23，需求 §4.1）----------
+        // endings 是可选外层键：不写等于单结局（老行为），这里一个字都不报。
+        // 写了就按走向的规矩查——条数、when/result 必填、死局理由、常见程度取值，
+        // 这些直接进 missing（判不合格），软提示进 warnings。
+        //
+        // 「填了事件目的却没有一条标 expect」这条，这里放宽成「有走向就必须有一条标 expect」：
+        // 本函数拿不到 prefs（goal 在那里），而 checkOutlineQuality 也被存档重算复用过。
+        // 没填 goal 时模型照样要给一条「顺利达成」并标 expect（需求 §3.4 规则 2），
+        // 所以这个判据对两种情况都成立，不必为此改签名。
+        if (o.endings != null) {
+            // 上限这里不查：本函数拿不到 prefs，分不清用户选的是「四条」还是「开放」，
+            // 查上限会把「开放」模式下合理的 6 条误判成错。下限（至少 3 条）照查。
+            const r = checkEndings(o.endings, '走向', { open: true });
+            for (const e of r.errors) missing.push(e);
+            for (const w of r.warns) warnings.push(w);
+            const list = Array.isArray(o.endings) ? o.endings : [];
+            if (list.length) {
+                const hasExpect = list.some(e => e && (e.expect === true
+                    || String(e.expect == null ? '' : e.expect).toLowerCase() === 'true'));
+                if (!hasExpect) {
+                    missing.push('走向里没有一条标 expect——「期望结局」应写成第一条');
+                }
+            }
+        }
+
         // ---------- 内层：按主类型的软校验 ----------
         // 2026-11-05 M2 评审：这里原来自己写了一份「structure 优先、顶层兜底」，
         // 与 buildStateCard 那份各写一遍。收成 innerField/innerNodesOf 一份，免得日后两边漂移。
@@ -11410,7 +11795,9 @@
         enemy_forces: '敌方编制',
         objectives: '战斗目标',
         terrain: '地形',
-        reinforcements: '援军',
+        // 2026-11-23 危晓：这一项一直是「敌方后续波次」（骨架示例写的就是敌人来几波），
+        // 但标签叫「援军」容易被读成我方帮手——我方帮手在 preparation.allies（盟友）里。
+        reinforcements: '敌方增援',
         retreat: '撤退',
         casualty: '伤亡与俘虏',
         preparation: '事先准备',
@@ -11592,11 +11979,14 @@
         role: '身份',
         identity: '身份',
         motive: '动机',
-        cost: '条件与代价',
+        // 2026-11-23：这个键在战斗撤退里就是「代价」，旧的「条件与代价」读着像错位
+        cost: '代价',
         motive_type: '动机类型',
         motive_detail: '动机详述',
         conditions: '条件与代价',
         note: '备注',
+        // 2026-11-23：战斗「伤亡与俘虏」里的 expect 一直显示成英文键名
+        expect: '预期结果',
         reason: '阻碍理由',
         resolvable_by: '化解方式',
         info_known: '掌握的信息',
@@ -11628,7 +12018,8 @@
         failure: '失败后果',
         fail: '失败情形',
         must: '是否必经',
-        route: '路径正文',
+        // 案件 paths.route 是「走法」，战斗撤退 route 是「撤离路线」，取通用的「路线」
+        route: '路线',
         thrust: '推进作用',
         time_pressure: '时间压力',
         danger: '危险程度',
@@ -11886,6 +12277,22 @@
      */
     function renderOutlineText(outline, opts) {
         if (!outline || typeof outline !== 'object') return null;
+        // 2026-11-23 真机：模型把字段名写成 mo\u200br\u200ba\u200ble。
+        // 生成时 normalizeOutline 已经洗过，但**已落盘的旧数据不会再过那一层**——
+        // 面板上照样显示成「moire」。这里在读取层再洗一遍，救旧数据。
+        // 清洗内联，不调 stripZeroWidth：这个渲染函数在测试里是单独抠出来跑的，
+        // 依赖外部函数就得同步给每个沙箱补桩，补漏就报 is not defined。读取层应该自足。
+        const cleanZw = (v) => {
+            if (typeof v === 'string') return v.replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g, '');
+            if (Array.isArray(v)) return v.map(cleanZw);
+            if (v && typeof v === 'object') {
+                const o2 = {};
+                for (const k of Object.keys(v)) o2[cleanZw(k)] = cleanZw(v[k]);
+                return o2;
+            }
+            return v;
+        };
+        outline = cleanZw(outline);
         const hideType = !!(opts && opts.hideType);
         const lines = [];
         // 2026-11-05 M2 复核：核心真相、节点、角色、路径都在 structure 里。
@@ -11906,6 +12313,30 @@
                 lines.push(`事件类型：${mainText}${subs.length ? '（兼 ' + subs.map(x => EVENT_TYPE_LABEL[x] || keyText(x)).join('、') + '）' : ''}`);
             }
         }
+        // 2026-11-23 危晓：走向要在大纲里看得到。
+        // 数据一直在（顶层 endings），只是展示层从没渲染过——他生成了五条走向，面板上一个字都没有。
+        const endsRaw = Array.isArray(outline.endings) ? outline.endings : [];
+        if (endsRaw.length) {
+            lines.push('');
+            const hasExpect = endsRaw.some(x => x && x.expect === true);
+            lines.push(`走向（共 ${endsRaw.length} 条${hasExpect ? '，第一条是期望结局' : ''}）：`);
+            endsRaw.forEach((e, i) => {
+                if (!e || typeof e !== 'object') {
+                    lines.push(`  ${i + 1}. ${String(e)}`);
+                    return;
+                }
+                const lk = String(e.likelihood || '').trim();
+                const tags = [];
+                if (e.expect === true) tags.push('期望');
+                if (lk) tags.push(lk);
+                lines.push(`  ${i + 1}. ${tags.length ? '〔' + tags.join('·') + '〕' : ''}`);
+                const when = String(e.when || e.condition || e.trigger || '').trim();
+                const result = String(e.result || '').trim();
+                if (when) lines.push(`     触发：${when}`);
+                if (result) lines.push(`     结果：${result}`);
+            });
+        }
+
         const coreTruth = inner('core_truth');
         if (coreTruth) {
             lines.push('');
@@ -12525,38 +12956,24 @@
             }
         });
 
-        // 2026-11-09 危晓：衔接条件在「各节点」配置里填，规则是他定的——
-        // 用户填了就用用户的，没填就用模型自己想的那句。
-        // 所以这里合并：模型给的 triggers 已由 parseChainSkeleton 解析好，
-        // 用户填过的节点（prefs.__chainNodePrefs[i].triggers）整组替换掉模型给该节点的出边。
-        if (!Array.isArray(chain.triggers)) chain.triggers = [];
+        // 2026-11-23 危晓定（需求 §3.2 / §3.3）：走向取代衔接条件。
+        // 合并规则不变——用户填了就用用户的，没填就用模型想的那一组；只是数据从 triggers 换成 endings，
+        // 而且是「整组替换」而不是逐条对齐：用户为这个节点写了走向，就以他写的为准。
         const users = Array.isArray(nodePrefs) ? nodePrefs : [];
-        const replacedFrom = new Set();
-        const added = [];
-        users.forEach((w, i) => {
-            const from = i + 1;
-            const mine = Array.isArray(w && w.triggers) ? w.triggers : [];
-            const valid = mine.filter(t => t && Number.isFinite(parseInt(t.to, 10)));
-            if (!valid.length) return;   // 这个节点没填过，模型给它留的照旧
-            replacedFrom.add(from);
-            for (const t of valid) {
-                const to = parseInt(t.to, 10);
-                const cond = String(t.condition || '').trim();
-                const modelOne = chain.triggers.find(x => parseInt(x.from, 10) === from
-                    && parseInt(x.to, 10) === to);
-                added.push({
-                    from,
-                    to,
-                    // 用户填了条件就用他的；他填了去向但没写条件，就用模型为这条去向写的条件
-                    condition: cond || String((modelOne && modelOne.condition) || ''),
-                });
-            }
+        const flowNodes = Array.isArray(chain.nodes) ? chain.nodes : [];
+        flowNodes.forEach((nd, i) => {
+            const w = users[i];
+            const mine = (w && Array.isArray(w.endings))
+                ? usableUserEndings(w)
+                : [];
+            if (!mine.length) return;   // 这个节点没填过，模型给它留的照旧
+            nd.endings = mine.map(e => ({
+                when: String(e.when || '').trim(),
+                result: String(e.result || '').trim(),
+                to: (e.to == null || String(e.to).trim() === '') ? 'end' : String(e.to).trim(),
+                likelihood: String(e.likelihood || '').trim(),
+            }));
         });
-        if (replacedFrom.size) {
-            chain.triggers = chain.triggers
-                .filter(t => !replacedFrom.has(parseInt(t.from, 10)))
-                .concat(added);
-        }
 
         return { chain, raw, problems };
     }
@@ -12700,6 +13117,38 @@
         return made;
     }
 
+    /**
+     * 2026-11-23 危晓：用户在生成页逐条填了走向，模型漏写就用手填的兜底。
+     *
+     * 只在「模型完全没给 endings」时兜——模型给了就不覆盖，它带的条件与结果通常更贴当前剧情。
+     * 手填的那几条不能因为模型偷懒就消失，那是他一个字一个字写的。
+     */
+    function withUserEndings(outline, prefs) {
+        const o = outline || {};
+        const userEnds = Array.isArray(prefs && prefs.endings)
+            ? usableUserEndings(prefs)
+            : [];
+        if (!userEnds.length) return o;
+        if (Array.isArray(o.endings) && o.endings.length) return o;
+
+        const out = [];
+        const goal = String((prefs && prefs.goal) || '').trim();
+        if (goal) {
+            out.push({ when: '玩家按期望走通', result: goal, expect: true, likelihood: '常见' });
+        }
+        userEnds.forEach(e => {
+            out.push({
+                when: String(e.when || '').trim(),
+                result: String(e.result || '').trim(),
+                likelihood: String(e.likelihood || '').trim(),
+                expect: false,
+            });
+        });
+        if (out.length && !out.some(e => e.expect)) out[0].expect = true;
+        o.endings = out;
+        return o;
+    }
+
     async function createEvent(eventName, prefs) {
         const context = ctx();
         if (!context) throw new Error('未取到酒馆上下文');
@@ -12777,7 +13226,8 @@
                     delete o._groupMode;
                     return o;
                 })(),
-                outline: parsed,
+                // 2026-11-23：用户手填过走向、模型却没写时，用手填的兜底
+                outline: withUserEndings(parsed, prefs),
                 outlineRaw: rawText,
                 // 解析质量留档：事后在事件详情页能看到这次生成到底缺了什么
                 parseQuality: quality,
@@ -15484,9 +15934,9 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
             list.appendChild(row);
 
 
-            // 衔接条件放节点内部（2026-11-09 危晓：应该在上面设置节点时，放在节点内去设置）。
-            // 每个节点下面挂它自己的出边：「这一环结束、满足什么条件时，走到哪个节点」。
-            // 这样看一个节点就能看完它的去向，不用去下面另一个区块里对照编号。
+            // 走向放节点内部（2026-11-09 危晓：放在节点内去设置；2026-11-23 升级成「走向」）。
+            // 每个节点挂它自己的几条走向：「什么局面下 → 这一环怎么收 → 接着进哪个节点或 end」。
+            // 数据源是 node.endings（需求 §3.2）；老的 chain.triggers 由 chainEdgesOf 派生，这里不再手改。
             const myIdx = (n && n.idx != null) ? parseInt(n.idx, 10) : (i + 1);
             const others = nodes
                 .map((nn, ii) => (nn && nn.idx != null) ? parseInt(nn.idx, 10) : (ii + 1))
@@ -15495,85 +15945,100 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
             const edgeBox = el('div', 'eo-chainnode-edge');
             const paintEdges = () => {
                 edgeBox.textContent = '';
-                const cur = (Array.isArray(chain.triggers) ? chain.triggers : [])
-                    .filter(t => parseInt(t.from, 10) === myIdx);
+                if (!Array.isArray(n.endings)) n.endings = [];
+                const cur = n.endings;
 
                 for (let ei = 0; ei < cur.length; ei++) {
-                    const t = cur[ei];
-                    // 2026-11-09 手机端：这一行原来塞了五样东西（若 / 条件框 / 则走到节点 / 下拉 / ×），
-                    // 手机上两个输入框各被压到几十像素，条件框只剩「幼崽被能」几个字。
-                    // 拆成两行：第一行「若 + 条件（占满）」，第二行「则走到节点 + 下拉 + 删」。
+                    const ed = cur[ei];
                     const er = el('div', 'eo-trig-row');
 
-                    const condLine = el('div', 'eo-trig-line');
-                    condLine.appendChild(el('span', 'eo-hint', '若'));
-                    const cond = el('textarea', 'eo-auto');
-                    cond.rows = 1;
-                    cond.value = String(t.condition || '');
-                    cond.placeholder = '满足什么条件才往下走（比如「幼崽被击退」），留空就用模型给的那句';
-                    autoGrow(cond);
-                    cond.addEventListener('input', () => { t.condition = cond.value; });
-                    condLine.appendChild(cond);
-                    er.appendChild(condLine);
+                    // 第一行：当 <什么局面>
+                    const whenLine = el('div', 'eo-trig-line');
+                    whenLine.appendChild(el('span', 'eo-hint', '触发'));
+                    const when = el('textarea', 'eo-auto');
+                    when.rows = 1;
+                    when.value = String(ed.when || '');
+                    when.placeholder = '该结局的触发条件';
+                    autoGrow(when);
+                    when.addEventListener('input', () => { ed.when = when.value; });
+                    whenLine.appendChild(when);
+                    er.appendChild(whenLine);
 
+                    // 第二行：这一环收在 <怎么收>
+                    const resLine = el('div', 'eo-trig-line');
+                    const rLab2 = el('span', 'eo-hint', '结果');
+                    const rStar2 = el('span', null, '*');
+                    rStar2.style.color = '#d9534f';
+                    rStar2.style.marginLeft = '1px';
+                    rLab2.appendChild(rStar2);
+                    rLab2.title = '必填';
+                    resLine.appendChild(rLab2);
+                    const res = el('textarea', 'eo-auto');
+                    res.rows = 1;
+                    res.value = String(ed.result || '');
+                    res.placeholder = '该结局内容';
+                    autoGrow(res);
+                    res.addEventListener('input', () => { ed.result = res.value; });
+                    resLine.appendChild(res);
+                    er.appendChild(resLine);
+
+                    // 第三行：接着 <节点 / 链到此结束> 概率 ×
                     const toLine = el('div', 'eo-trig-line');
-                    toLine.appendChild(el('span', 'eo-hint', '则走到节点'));
-                    // 下拉里只写「节点 N」，完整简介放到下面一行小字，否则手机上下拉框里的文字全被截断
+                    toLine.appendChild(el('span', 'eo-hint', '接着'));
                     const selTo = el('select', 'eo-sel');
+                    const optEnd = el('option', null, '链到此结束');
+                    optEnd.value = 'end';
+                    if (String(ed.to || 'end') === 'end') optEnd.selected = true;
+                    selTo.appendChild(optEnd);
                     for (const ix of others) {
                         const o = el('option', null, `节点 ${ix}`);
                         o.value = String(ix);
-                        if (String(t.to) === String(ix)) o.selected = true;
+                        if (String(ed.to) === String(ix)) o.selected = true;
                         selTo.appendChild(o);
                     }
-                    const preview = el('span', 'eo-hint eo-trig-preview', '');
-                    const paintPreview = () => {
-                        const tx = parseInt(selTo.value, 10);
-                        const nn = nodes[tx - 1] || {};
-                        preview.textContent = String(nn.brief || '').slice(0, 40)
-                            || (String(nn.brief || '') ? '' : '（这个节点还没写简介）');
-                    };
-                    selTo.addEventListener('change', () => {
-                        t.to = parseInt(selTo.value, 10);
-                        paintPreview();
-                    });
-                    paintPreview();
+                    selTo.addEventListener('change', () => { ed.to = selTo.value; });
                     toLine.appendChild(selTo);
+
+                    // 常见程度：定性档，不是概率（需求 §3.6）
+                    const lk = el('select', 'eo-sel');
+                    // 2026-11-23 危晓：发生概率不是必填，默认不选（以前默认「常见」等于替他做了决定）
+                    [['', '（不填）'], ['常见', '常见'], ['少见', '少见'], ['罕见', '罕见']].forEach(([v, lab]) => {
+                        const o = el('option', null, lab);
+                        o.value = v;
+                        if (String(ed.likelihood || '') === v) o.selected = true;
+                        lk.appendChild(o);
+                    });
+                    lk.addEventListener('change', () => { ed.likelihood = lk.value; });
+                    // 2026-11-23 危晓：左边的「（不填）」看不出在选什么，加个词
+                    toLine.appendChild(el('span', 'eo-hint', '概率'));
+                    toLine.appendChild(lk);
+
 
                     const del = el('button', 'eo-btn eo-btn-del', '×');
                     del.type = 'button';
-                    del.title = '删掉这条衔接';
+                    del.title = '删掉这条走向';
                     del.addEventListener('click', () => {
-                        const realIdx = chain.triggers.indexOf(t);
-                        if (realIdx >= 0) chain.triggers.splice(realIdx, 1);
+                        cur.splice(ei, 1);
                         paintEdges();
                     });
                     toLine.appendChild(del);
                     er.appendChild(toLine);
-                    er.appendChild(preview);
+
 
                     edgeBox.appendChild(er);
                 }
 
-                if (!cur.length) {
-                    edgeBox.appendChild(el('div', 'eo-hint',
-                        others.length ? '这一环不再往下走，链到这儿收束。' : '只有一个节点，不设衔接。'));
-                }
-
-                if (others.length) {
-                    const addRow = el('div', 'eo-row');
-                    const add = el('button', 'eo-btn', '＋ 加一条去向');
-                    add.type = 'button';
-                    add.addEventListener('click', () => {
-                        if (!Array.isArray(chain.triggers)) chain.triggers = [];
-                        // 默认指向下一个节点，没有下一个就指回第一个别的
-                        const nxt = others.includes(myIdx + 1) ? myIdx + 1 : others[0];
-                        chain.triggers.push({ from: myIdx, to: nxt, condition: '' });
-                        paintEdges();
-                    });
-                    addRow.appendChild(add);
-                    edgeBox.appendChild(addRow);
-                }
+                const addRow = el('div', 'eo-row');
+                const add = el('button', 'eo-btn', '＋ 加一条走向');
+                add.type = 'button';
+                add.addEventListener('click', () => {
+                    const nxt = others.includes(myIdx + 1) ? String(myIdx + 1)
+                        : (others.length ? String(others[0]) : 'end');
+                    cur.push({ when: '', result: '', to: nxt, likelihood: '' });
+                    paintEdges();
+                });
+                addRow.appendChild(add);
+                edgeBox.appendChild(addRow);
             };
             paintEdges();
             list.appendChild(edgeBox);
@@ -15853,6 +16318,12 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
                 meta.push(`${n} 个节点`);
                 if (c) meta.push(`${c} 类角色`);
                 if (d.autoNamed) meta.push('自动命名');
+                // 2026-11-23 危晓定（需求 §6.3）：卡片上直接看出这件事件有几个收尾、含不含死局
+                const endsOf = Array.isArray(d.outline && d.outline.endings) ? d.outline.endings : [];
+                if (endsOf.length) {
+                    // 2026-11-23 危晓：必然不再单独勾选——只有一条走向时，它本身就是必然的
+                    meta.push(`${endsOf.length} 条走向` + (endsOf.length === 1 ? '（必然）' : ''));
+                }
                 head.appendChild(el('span', 'eo-draft-meta', meta.join('　')));
                 // 2026-11-06 M4.1：没有骨架的类型，字段结构是模型自己发挥的，
                 // 与固定骨架对不上。标记出来，采用前提醒一次。
@@ -16894,98 +17365,331 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
      * 所以链里的参数和单事件里的参数长得一样、行为一样。
      */
     /**
-     * 某个节点的「衔接条件」编辑区（M16，2026-11-09 危晓要）。
+     * 单事件页的「走向」编辑区（2026-11-23 危晓：只选走向数不够，每个走向也要能自己写）。
+     *
+     * 数据存 prefs.endings；事件目的（prefs.goal）仍然固定是第一条（expect），
+     * 这里填的是「其余的走向」——所以区里不重复问期望那条。
+     *
+     * 填了的走向会原样进提示词（08-ooc 的 endings 段），模型只补足条数、补细节，不能删不能改方向。
+     */
+    function renderGenEndings(prefs) {
+        if (!Array.isArray(prefs.endings)) prefs.endings = [];
+        const box = el('details', 'eo-nodetrig');
+        const filled = usableUserEndings(prefs);
+        // 2026-11-23 危晓：走向数是这个列表的属性，不是难度/规模参数——从「事件参数」挪到标题行
+        // 2026-11-23 危晓：标题行只留「走向（N 条）」，条数与「AI 补走向」都是这个列表的设置，
+        // 一起收进折叠区——折叠时不该看到一堆设置项。
+        const sum = el('summary', 'eo-nodetrig-sum');
+        sum.appendChild(el('span', null, '走向'));
+        box.appendChild(sum);
+
+        const ctrlRow = el('div', 'eo-row');
+        ctrlRow.style.gap = '10px';
+        ctrlRow.style.alignItems = 'center';
+
+        // 2026-11-23 晚：档位改成一个可以自己填的数字，不设上限。
+        // 老数据存的是「三条/四条/五条」，读的时候换成数；写完就统一是数字了。
+        // 2026-11-23 晚：类名原来写成 eo-inp，而项目里只有 eo-input，
+        // 等于给了个裸 input——数字颜色发灰、边框是系统默认样式。改回 eo-input。
+        const cnt = el('input', 'eo-input');
+        cnt.type = 'number';
+        cnt.min = '1';
+        cnt.step = '1';
+        cnt.style.width = '74px';
+        cnt.style.textAlign = 'center';
+        cnt.style.fontWeight = '600';
+        const legacyCount = { '三条': 3, '四条': 4, '五条': 5 }[String(prefs.endingsCount || '').trim()];
+        const countNum = Math.max(1, Math.floor(Number(legacyCount || prefs.endingsCount) || 3));
+        prefs.endingsCount = String(countNum);
+        cnt.value = String(countNum);
+        cnt.title = '这次一共几条走向，含期望结局那一条';
+        const readCnt = () => Math.max(1, Math.floor(Number(cnt.value) || 3));
+        cnt.addEventListener('input', () => {
+            prefs.endingsCount = String(readCnt());
+            persistGenForm();
+            refreshCnt();
+        });
+        cnt.addEventListener('blur', () => { cnt.value = String(readCnt()); });
+        ctrlRow.appendChild(el('span', 'eo-hint', '目标条数'));
+        ctrlRow.appendChild(cnt);
+
+        // 2026-11-23 危晓：从「开放」档里拆出来的独立开关，默认允许
+        const autoWrap = el('label', 'eo-hint');
+        autoWrap.style.display = 'inline-flex';
+        autoWrap.style.alignItems = 'center';
+        autoWrap.style.gap = '4px';
+        const autoChk = el('input');
+        autoChk.type = 'checkbox';
+        autoChk.checked = prefs.endingsAuto !== false;
+        autoWrap.appendChild(autoChk);
+        autoWrap.appendChild(el('span', null, 'AI 自动补充至目标条数'));
+        autoWrap.title = '关掉之后，模型只写你手填的那几条，一个字不加';
+        ctrlRow.appendChild(autoWrap);
+
+        const cntLabel = el('span', 'eo-hint', '');
+        ctrlRow.appendChild(cntLabel);
+        box.appendChild(ctrlRow);
+
+        // 2026-11-23 危晓：填了触发或结果，「已填写 N 条」要当场变。
+        // 输入框是一个个现画的，逐个挂监听容易漏（上一版就漏了结果框），
+        // 这里在容器上统一接 input 冒泡，覆盖整个走向区。
+        box.addEventListener('input', () => { if (typeof refreshCnt === 'function') refreshCnt(); });
+
+        // 2026-11-23 方案一：手填 ≥3 条时，条数已经由手填决定，下拉只当汇总——置灰，
+        // 并显示真实条数（手填 6 条时下拉显示「开放」，旁边写「按你填的 6 条」）。
+        // 手填 1–2 条时下拉仍然可用：不足三条时要靠它决定模型补几条。
+        const refreshCnt = () => {
+            const n = usableUserEndings(prefs).length;
+            const auto = autoChk.checked;
+            if (!auto) {
+                // 关掉补充：条数完全由手填决定，下拉没有意义
+                cnt.disabled = true;
+                cntLabel.textContent = n
+                    ? `（期望 1 条 + 已填写 ${n} 条，不补充）`
+                    : '（期望 1 条；没写走向，也不会补）';
+
+                return;
+            }
+            // 2026-11-23 修正：手填过走向也不能把目标条数锁死。
+            // 上一版是按手填条数直接禁用它，等于「填了三条就再也改不了条数」——
+            // 而「手填 3 条 + 目标五条 → AI 补 2 条」本来是合理用法。
+            // 现在下拉始终可用（只有关掉 AI 补时才置灰，因为那时条数完全由手填决定）。
+            cnt.disabled = false;
+            // 2026-11-23 危晓：把数量来源拆开写清楚——你写的几条、期望那一条、AI 还要补几条。
+            const spec = endingsSpecOf(prefs);
+            const target = spec && spec.n ? spec.n : 3;
+            const aiFill = Math.max(0, target - (n + 1));
+            // 2026-11-23 危晓：不分「填了」和「没填」两种说法了，一律三段相加，
+            // 一眼看出这 N 条走向是怎么凑齐的。
+            const over = target > ENDINGS_HINT_MAX
+                ? `；目标 ${target} 条偏多了，写这么散模型容易兜不住`
+                : '';
+            cntLabel.textContent = `（期望 1 条 + 已填写 ${n} 条 + AI补充 ${aiFill} 条${over}）`;
+        };
+        autoChk.addEventListener('change', () => {
+            prefs.endingsAuto = autoChk.checked;
+            persistGenForm();
+            refreshCnt();
+        });
+        box.appendChild(sum);
+
+        const listBox = el('div', 'eo-nodetrig-list');
+        let addBtn = null;
+        const paint = () => {
+            listBox.textContent = '';
+            prefs.endings.forEach((ed, ei) => {
+                const row = el('div', 'eo-nodetrig-row');
+
+                const l1 = el('div', 'eo-trig-line');
+                l1.appendChild(el('span', 'eo-hint', '触发'));
+                const when = el('textarea', 'eo-auto');
+                when.rows = 1;
+                when.value = String(ed.when || '');
+                when.placeholder = '该结局的触发条件';
+                autoGrow(when);
+                when.addEventListener('input', () => { ed.when = when.value; persistGenForm(); refreshCnt(); });
+                l1.appendChild(when);
+                row.appendChild(l1);
+
+                const l2 = el('div', 'eo-trig-line');
+                // 2026-11-23 危晓：必填项标星号——「结果」是走向里唯一必填的
+                const rLab = el('span', 'eo-hint', '结果');
+                const rStar = el('span', null, '*');
+                rStar.style.color = '#d9534f';
+                rStar.style.marginLeft = '1px';
+                rLab.appendChild(rStar);
+                rLab.title = '必填';
+                l2.appendChild(rLab);
+                const res = el('textarea', 'eo-auto');
+                res.rows = 1;
+                res.value = String(ed.result || '');
+                res.placeholder = '该结局内容';
+                autoGrow(res);
+                res.addEventListener('input', () => { ed.result = res.value; persistGenForm(); });
+                l2.appendChild(res);
+                row.appendChild(l2);
+
+                const l3 = el('div', 'eo-trig-line');
+                l3.style.gap = '12px';   // 2026-11-23：概率与删除按钮之间留开距离
+                const lk = el('select', 'eo-sel');
+                // 2026-11-23：默认不选
+                [['', '（不填）'], ['常见', '常见'], ['少见', '少见'], ['罕见', '罕见']].forEach(([v, lab]) => {
+                    const o = el('option', null, lab);
+                    o.value = v;
+                    if (String(ed.likelihood || '') === v) o.selected = true;
+                    lk.appendChild(o);
+                });
+                lk.addEventListener('change', () => { ed.likelihood = lk.value; persistGenForm(); });
+                // 2026-11-23 危晓：左边的「（不填）」看不出在选什么，加个词
+                l3.appendChild(el('span', 'eo-hint', '概率'));
+                l3.appendChild(lk);
+
+
+                const del = el('button', 'eo-btn eo-btn-del', '×');
+                del.type = 'button';
+                del.style.marginLeft = 'auto';   // 2026-11-23：推到行尾
+                del.title = '删掉这条走向';
+                del.addEventListener('click', () => {
+                    prefs.endings.splice(ei, 1);
+                    persistGenForm();
+                    paint();
+                });
+                l3.appendChild(del);
+                row.appendChild(l3);
+
+
+                // 2026-11-23 危晓：结果是必填项。填了触发却没写结果的行，
+                // 生成时按不存在处理——界面上要标出来，否则用户以为它算一条。
+                if (!String(ed.result || '').trim() && String(ed.when || '').trim()) {
+                    const warn = el('div', 'eo-hint', '这条没写结果——结果是必填项，生成时按不存在处理');
+                    warn.style.color = '#d9534f';
+                    row.appendChild(warn);
+                }
+                listBox.appendChild(row);
+            });
+            refreshCnt();
+            // 2026-11-23：一条事件最多 8 条走向，到了就不再给加
+            if (addBtn) {
+                // 2026-11-23 晚：手填走向不再卡条数，写几条由用户定。
+            }
+        };
+        paint();
+        box.appendChild(listBox);
+
+        const addRow = el('div', 'eo-row');
+        addBtn = el('button', 'eo-btn', '＋ 加一条走向');
+        addBtn.type = 'button';
+        addBtn.addEventListener('click', () => {
+            // 2026-11-23 晚：不设条数上限，这里不再拦。
+            prefs.endings.push({ when: '', result: '', likelihood: '' });
+            persistGenForm();
+            paint();
+        });
+        addRow.appendChild(addBtn);
+        box.appendChild(addRow);
+        paint();   // addBtn 建好后再画一次，把禁用状态刷上
+
+        return box;
+    }
+
+    /**
+     * 某个节点的「走向」编辑区（2026-11-23 危晓定，取代原来的「衔接条件」）。
      *
      * 放在「各节点」配置里，和该节点的主类型、要做的事摆在一起——
      * 因为填的时候节点数已经定了，知道有哪几个节点可以指向。
      *
-     * 数据存在 prefs.__chainNodePrefs[i].triggers，与骨架里模型给的 chain.triggers
+     * 数据存在 prefs.__chainNodePrefs[i].endings，与骨架里模型给的 chain.nodes[i].endings
      * 是两份，生成骨架时由 createChainSkeleton 合并：用户填了用用户的，没填用模型的。
-     * 这样「先填条件再生成骨架」和「生成完再回来改」两条路都成立。
+     * 这样「先填走向再生成骨架」和「生成完再回来改」两条路都成立。
+     *
+     * 老数据（只有 triggers）打开时一次性反填成走向——需求 §3.3：不兼容，但要给搬家，
+     * 否则用户手上那几条链的衔接条件会静默消失。
      */
-    function renderNodeTriggers(prefs, i, repaint) {
+    function renderNodeEndings(prefs, i, repaint) {
         const cur = prefs.__chainNodePrefs[i] || (prefs.__chainNodePrefs[i] = { primary: '', brief: '', prefs: null });
-        if (!Array.isArray(cur.triggers)) cur.triggers = [];
+        if (!Array.isArray(cur.endings)) cur.endings = [];
+        if (!cur.endings.length && Array.isArray(cur.triggers) && cur.triggers.length) {
+            cur.endings = cur.triggers.map(t => ({
+                when: String((t && t.condition) || ''),
+                result: '',
+                to: (t && t.to == null) ? 'end' : String(t.to),
+                likelihood: '',
+            }));
+            delete cur.triggers;
+            persistGenForm();
+        }
 
         const n = chainNodeCountOf(prefs.__chainNodes);
         const from = i + 1;
         const others = [];
         for (let k = 1; k <= n; k++) if (k !== from) others.push(k);
 
-        // 2026-11-14 危晓：整块默认收起。
-        // 原来这一块常驻展开，占掉一大片高度，而大多数节点是不填衔接条件的，
-        // 白白挤掉下面的内容。收成一行，填过几条在标题里就能看见。
+        // 2026-11-14 危晓：整块默认收起（填过几条在标题里就能看见）。
         const box = el('details', 'eo-nodetrig');
-        const hasAny = cur.triggers.some(t => t && String(t.condition || '').trim());
+        const filled = usableUserEndings(cur);
         const sum = el('summary', 'eo-nodetrig-sum',
-            '衔接条件' + (hasAny ? `（已填 ${cur.triggers.length} 条）` : ''));
+            '走向' + (filled.length ? `（${filled.length} 条${filled.length === 1 ? '，必然' : ''}）` : ''));
         box.appendChild(sum);
-
-        if (!others.length) {
-            box.appendChild(el('div', 'eo-hint', '只有一个节点，没有可以去的地方。'));
-            return box;
-        }
-        box.appendChild(el('div', 'eo-hint', '这一环结束、满足什么条件时，走去哪个节点。'));
+        box.appendChild(el('div', 'eo-hint', '这一环可能收在哪几处；其中一条可以接着进下一个节点。'));
 
         const listBox = el('div', 'eo-nodetrig-list');
         const paint = () => {
             listBox.textContent = '';
-            cur.triggers.forEach((t, ti) => {
+            cur.endings.forEach((ed, ei) => {
                 const row = el('div', 'eo-nodetrig-row');
 
-                const line1 = el('div', 'eo-trig-line');
-                line1.appendChild(el('span', 'eo-hint', '若'));
-                const cond = el('textarea', 'eo-auto');
-                cond.rows = 1;
-                cond.value = String(t.condition || '');
-                cond.placeholder = '留空就用模型想的那句';
-                autoGrow(cond);
-                cond.addEventListener('input', () => {
-                    t.condition = cond.value;
-                    persistGenForm();
-                });
-                line1.appendChild(cond);
-                row.appendChild(line1);
+                // 当 <什么局面>
+                const l1 = el('div', 'eo-trig-line');
+                l1.appendChild(el('span', 'eo-hint', '触发'));
+                const when = el('textarea', 'eo-auto');
+                when.rows = 1;
+                when.value = String(ed.when || '');
+                when.placeholder = '该结局的触发条件';
+                autoGrow(when);
+                when.addEventListener('input', () => { ed.when = when.value; persistGenForm(); });
+                l1.appendChild(when);
+                row.appendChild(l1);
 
-                const line2 = el('div', 'eo-trig-line');
-                line2.appendChild(el('span', 'eo-hint', '则走到节点'));
+                // 收在 <怎么收>
+                const l2 = el('div', 'eo-trig-line');
+                // 2026-11-23 危晓：必填项标星号——「结果」是走向里唯一必填的
+                const rLab = el('span', 'eo-hint', '结果');
+                const rStar = el('span', null, '*');
+                rStar.style.color = '#d9534f';
+                rStar.style.marginLeft = '1px';
+                rLab.appendChild(rStar);
+                rLab.title = '必填';
+                l2.appendChild(rLab);
+                const res = el('textarea', 'eo-auto');
+                res.rows = 1;
+                res.value = String(ed.result || '');
+                res.placeholder = '该结局内容';
+                autoGrow(res);
+                res.addEventListener('input', () => { ed.result = res.value; persistGenForm(); });
+                l2.appendChild(res);
+                row.appendChild(l2);
+
+                // 接着 <节点 / 链到此结束>
+                const l3 = el('div', 'eo-trig-line');
+                l3.appendChild(el('span', 'eo-hint', '接着'));
                 const sel = el('select', 'eo-sel');
+                const oEnd = el('option', null, '链到此结束');
+                oEnd.value = 'end';
+                if (String(ed.to || 'end') === 'end') oEnd.selected = true;
+                sel.appendChild(oEnd);
                 for (const ix of others) {
                     const o = el('option', null, `节点 ${ix}`);
                     o.value = String(ix);
-                    if (String(t.to) === String(ix)) o.selected = true;
+                    if (String(ed.to) === String(ix)) o.selected = true;
                     sel.appendChild(o);
                 }
-                sel.addEventListener('change', () => {
-                    t.to = parseInt(sel.value, 10);
-                    persistGenForm();
-                });
-                line2.appendChild(sel);
+                sel.addEventListener('change', () => { ed.to = sel.value; persistGenForm(); });
+                l3.appendChild(sel);
 
                 const del = el('button', 'eo-btn eo-btn-del', '×');
                 del.type = 'button';
-                del.title = '删掉这条衔接';
+                del.title = '删掉这条走向';
                 del.addEventListener('click', () => {
-                    cur.triggers.splice(ti, 1);
+                    cur.endings.splice(ei, 1);
                     persistGenForm();
                     paint();
                 });
-                line2.appendChild(del);
-                row.appendChild(line2);
+                l3.appendChild(del);
+                row.appendChild(l3);
 
                 listBox.appendChild(row);
             });
-
         };
         paint();
         box.appendChild(listBox);
 
         const addRow = el('div', 'eo-row');
-        const add = el('button', 'eo-btn', '＋ 加一条去向');
+        const add = el('button', 'eo-btn', '＋ 加一条走向');
         add.type = 'button';
         add.addEventListener('click', () => {
-            const nxt = others.includes(from + 1) ? from + 1 : others[0];
-            cur.triggers.push({ to: nxt, condition: '' });
+            const nxt = others.includes(from + 1) ? String(from + 1)
+                : (others.length ? String(others[0]) : 'end');
+            cur.endings.push({ when: '', result: '', to: nxt, likelihood: '常见' });
             persistGenForm();
             paint();
         });
@@ -17121,18 +17825,22 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
             // 「事件目的」＝这一环最终要达成什么（结果，硬约束）；
             // 「框架提示」＝怎么走（过程，软建议）。
             // 说明收进问号，与单事件页同一交互；留空说法统一成「不填就由模型来定」。
-            const goalLab = makeSectionLabel('事件目的', null);
+            const goalLab = makeSectionLabel('期望结局', null);
             goalLab.classList.add('eo-hint');
             body.appendChild(goalLab);
             const goalIn = el('textarea', 'eo-input eo-textarea');
             goalIn.rows = 2;
             goalIn.placeholder = '到这一环结束时，玩家已确认兽崽是被人放出来的，但还不知道是谁';
+            // 2026-11-23 危晓定（需求 §6.1）：一句话说清它和走向的关系
+            
             goalIn.value = cur.prefs.goal || '';
             goalIn.addEventListener('input', () => {
                 cur.prefs.goal = goalIn.value;
                 persistGenForm();
             });
             body.appendChild(goalIn);
+            // 2026-11-23 危晓：只选走向数不够，每个走向也要能自己写
+            body.appendChild(renderGenEndings(cur.prefs));
 
             const hintLab = makeSectionLabel('桥段要求',
                 '一行一个桥段，多个桥段用换行分开。');
@@ -17157,9 +17865,9 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
 
         // 衔接条件（2026-11-09 危晓）：在「各节点」这里填，不用跑去骨架预览里改。
         // 放到这里的原因是节点数在这一屏就能定，填条件时已经知道有几个节点可以指向。
-        // 存法：prefs.__chainNodePrefs[i].triggers = [{to, condition}]，
+        // 存法：prefs.__chainNodePrefs[i].endings = [{when, result, to, likelihood}]，
         // 骨架生成后由 createChainSkeleton 合并——用户填了用他的，没填用模型给的。
-        body.appendChild(renderNodeTriggers(prefs, i, repaint));
+        body.appendChild(renderNodeEndings(prefs, i, repaint));
 
 
         // 该类型的整套事件参数
@@ -17423,7 +18131,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         // 2026-11-14 危晓：标题要和链节点那边一致，否则同一功能在两个页面叫两个名字。
         // 说明文字收进问号（与「事件参数」「参与者规模」同一交互），
         // 原来两三行常驻说明把这一屏撑得很挤。
-        const goalSec = makeSectionLabel('事件目的', null);
+        const goalSec = makeSectionLabel('期望结局', null);
         page.appendChild(goalSec);
         const goalInput = el('textarea', 'eo-input eo-textarea');
         goalInput.rows = 3;
@@ -17432,6 +18140,10 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         goalInput.addEventListener('input', () => { prefs.goal = goalInput.value; persistGenForm(); });
         goalInput.addEventListener('change', persistGenForm);
         page.appendChild(goalInput);
+        // 2026-11-23 危晓：单事件也要能逐条写走向。
+        // 上一轮把 renderGenEndings 挂到了链节点编辑器的 body 上（那里用的是 cur.prefs），
+        // 单事件页压根没有这一行——他看着「没看到走向区」就是这个原因。
+        page.appendChild(renderGenEndings(prefs));
 
         // 2026-11-22 危晓：这一栏从「建议」改成硬约束，名字跟着改。
         // 支持一行一个桥段，提示词那边会按行拆成编号列表给模型（08-ooc.js）
@@ -17558,6 +18270,18 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
             prefs.goal = String(goalInput.value || '').trim();
             prefs.promptHint = String(hintInput.value || '').trim();
             if (prefs.promptHint) log(`本次生成带框架提示（${prefs.promptHint.length} 字）`);
+            // 2026-11-23 危晓：结果才是必填项。没写结果的那几条按不存在处理，
+            // 日志要说清楚，不然用户填了半天不知道为什么没效果。
+            {
+                const usable = usableUserEndings(prefs);
+                const dropped = droppedUserEndings(prefs);
+                if (usable.length || dropped.length) {
+                    log(`用户走向：可用 ${usable.length} 条`
+                        + (dropped.length
+                            ? `，另有 ${dropped.length} 条没写结果已跳过（结果是必填项）`
+                            : ''));
+                }
+            }
             btnGo.disabled = true;
             btnGo.textContent = '正在生成…';
             opOut.className = 'eo-hint';

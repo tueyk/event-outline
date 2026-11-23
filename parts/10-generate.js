@@ -27,18 +27,47 @@
         };
         S.pendingRequest = pending;
 
+        // 2026-11-23 危晓定（方案 1C）：超时 120 秒，超时就自动重试一次。
+        // 真机证据：同样的 4 万字 prompt，前两次 19 秒 / 23 秒就回来了，
+        // 第三次 240 秒一个字节没有——那是上游连接挂死，不是模型慢。
+        // 挂死的请求等十分钟也一样，所以不靠调大超时，靠「早点发现、换条连接重发」。
+        // 重试只针对超时；接口返回的 4xx/5xx 照旧直接报错，不做无意义的重复请求。
+        const limit = 120000;
+        let finished = false;   // 外层已经有结果了，迟到的 attempt 一律作废
+        let retried = false;    // 只自动重试一次
+        let gen = 0;            // 第几次 attempt；旧 attempt 的 settle 靠它丢掉
+        let timer = null;
+
         const outer = new Promise((resolve, reject) => {
-            settleReject = reject;
-            doCallModel(systemPrompt, prompt, overrideProfile, prefill).then(resolve, reject);
+            const startAttempt = () => {
+                if (finished) return;
+                const myGen = ++gen;
+                settleReject = reject;
+                doCallModel(systemPrompt, prompt, overrideProfile, prefill).then(
+                    (v) => { if (!finished && myGen === gen) { finished = true; resolve(v); } },
+                    (e) => { if (!finished && myGen === gen) { finished = true; reject(e); } }
+                );
+            };
+            const onTimeout = () => {
+                if (finished || S.pendingRequest !== pending) return;
+                if (!retried) {
+                    retried = true;
+                    gen++;   // 让被掐掉的这次的结果作废，不许它 reject 外层
+                    log(`模型请求超过 ${Math.round(limit / 1000)} 秒仍未收口，自动重试一次`);
+                    const c = pending.controller;
+                    pending.controller = null;
+                    try { if (c) c.abort(); } catch (e) { /* 老浏览器没有 abort，忽略 */ }
+                    timer = setTimeout(onTimeout, limit);
+                    startAttempt();
+                    return;
+                }
+                log(`模型请求超过 ${Math.round(limit / 1000)} 秒仍未收口（已重试一次），按放弃等待处理`);
+                abortPendingRequest();
+            };
+            timer = setTimeout(onTimeout, limit);
+            startAttempt();
         });
 
-        const limit = directTimeoutMs() + 60000;
-        const timer = setTimeout(() => {
-            if (S.pendingRequest === pending) {
-                log(`模型请求超过 ${Math.round(limit / 1000)} 秒仍未收口，按放弃等待处理`);
-                abortPendingRequest();
-            }
-        }, limit);
         function settle() {
             clearTimeout(timer);
             if (S.pendingRequest === pending) S.pendingRequest = null;
@@ -707,7 +736,11 @@
         if (Array.isArray(v)) return v.map(stripZeroWidth);
         if (v && typeof v === 'object') {
             const o = {};
-            for (const k of Object.keys(v)) o[k] = stripZeroWidth(v[k]);
+            for (const k of Object.keys(v)) {
+                // 2026-11-23 真机：模型把字段名写成 mo\u200br\u200ba\u200ble（morale 中间插零宽空格）。
+                // 只洗值的话，展示层会原样显示成「moire」这种看着像打错字的东西。
+                o[stripZeroWidth(k)] = stripZeroWidth(v[k]);
+            }
             return o;
         }
         return v;
@@ -1149,6 +1182,44 @@
         // 事件类型还要求 primary 具体写了东西，光有一个空对象不算
         if (o.event_type && typeof o.event_type === 'object' && !String(typeNode.primary || '').trim()) {
             missing.push('事件类型（event_type.primary）是空的');
+        }
+
+        // ---------- 顶层自造键（2026-11-23 真机）----------
+        // 实测模型会在八个外层键之外自己加东西，例如 `【大纲外】曲径: …` 这种，
+        // 而原来的检查只查「structure 里有没有多出来的键」，顶层多出来的一律不管，
+        // 于是日志里照样写着「完整性检查通过」。这类键读不到、也不该进提示词，报一声让他知道。
+        {
+            const known = new Set(OUTLINE_OUTER_KEYS.concat(['structure']));
+            const extra = Object.keys(o).filter(k => !known.has(k));
+            if (extra.length) {
+                warnings.push(`大纲里有不认识的顶层键：${extra.map(k => k.replace(/^【|】$/g, '')).join('、')}`
+                    + '（模型自己加的，扩展读不到，等于白写）');
+            }
+        }
+
+        // ---------- 走向 endings（2026-11-23，需求 §4.1）----------
+        // endings 是可选外层键：不写等于单结局（老行为），这里一个字都不报。
+        // 写了就按走向的规矩查——条数、when/result 必填、死局理由、常见程度取值，
+        // 这些直接进 missing（判不合格），软提示进 warnings。
+        //
+        // 「填了事件目的却没有一条标 expect」这条，这里放宽成「有走向就必须有一条标 expect」：
+        // 本函数拿不到 prefs（goal 在那里），而 checkOutlineQuality 也被存档重算复用过。
+        // 没填 goal 时模型照样要给一条「顺利达成」并标 expect（需求 §3.4 规则 2），
+        // 所以这个判据对两种情况都成立，不必为此改签名。
+        if (o.endings != null) {
+            // 上限这里不查：本函数拿不到 prefs，分不清用户选的是「四条」还是「开放」，
+            // 查上限会把「开放」模式下合理的 6 条误判成错。下限（至少 3 条）照查。
+            const r = checkEndings(o.endings, '走向', { open: true });
+            for (const e of r.errors) missing.push(e);
+            for (const w of r.warns) warnings.push(w);
+            const list = Array.isArray(o.endings) ? o.endings : [];
+            if (list.length) {
+                const hasExpect = list.some(e => e && (e.expect === true
+                    || String(e.expect == null ? '' : e.expect).toLowerCase() === 'true'));
+                if (!hasExpect) {
+                    missing.push('走向里没有一条标 expect——「期望结局」应写成第一条');
+                }
+            }
         }
 
         // ---------- 内层：按主类型的软校验 ----------

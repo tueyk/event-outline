@@ -1648,6 +1648,10 @@
         'danger',          // 事件级风险基调
         'forbidden',       // 模型不得提前透露的内容
         'structure',       // 内层，按主类型换
+        // 2026-11-23 危晓定（事件多走向需求 §3.1）：走向清单，可选。
+        // 不写 = 单结局（老行为）；写了就是这次事件可能收在哪几处。
+        // 不在 OUTLINE_OUTER_REQUIRED 里，所以缺了不判不合格。
+        'endings',
     ];
     // ---- 三期 M17（2026-11-13）：追捕搜索 ----
     // 两套只差一处：main 是常规围捕（目标还在跑），alt 是目标已经被惊动、警戒拉满。
@@ -2107,6 +2111,43 @@
 
     // 外层里真正必填的键（contract 是可选，不在此列）。
     // 定稿 §9：「外层硬校验。缺了判失败并重试」。
+    /**
+     * 走向（endings）的常量，2026-11-23 危晓定：
+     *   · 常见程度是定性档，不是概率——大模型不是随机数发生器，写百分比不会兑现；
+     *   · 条数的上下限都已撤掉，校验不管条数（`ENDINGS_MIN` 随之删除，见需求 §4.1）。
+     * 需求：`02_需求/20261122-2332-危晓-事件多走向-需求.md` §3.1 / §3.6
+     */
+    /**
+     * 目标条数的提示阈值（2026-11-23 危晓定）。
+     * 目标条数现在是可以自由填写的数字，**不设上限**——用户想写十条就写十条。
+     * 这个数只用来在界面上提醒一句：条数上去了 prompt 会变长、每条走向的判定也会散。
+     * 它不是校验：超过它照样能生成，校验里不再拦任何条数。
+     */
+    const ENDINGS_HINT_MAX = 8;
+    const ENDING_LIKELIHOODS = ['常见', '少见', '罕见'];
+
+    /**
+     * 用户手填的走向里哪些算数（2026-11-23 危晓定）。
+     *
+     * 口径：**结果（result）是必填项**，没写结果的那一条一律按「不存在」处理——
+     * 只填了触发、没写结果，不算数。
+     *
+     * 这条判定原先在提示词、兜底、计数、界面上各写了一遍，而且判的都是「有没有内容」
+     * 而不是「必填项填没填」——改口径得改四处，漏一处就自相矛盾。现在只有这一个真源。
+     */
+    function usableUserEndings(prefs) {
+        const list = Array.isArray(prefs && prefs.endings) ? prefs.endings : [];
+        return list.filter(e => e && String(e.result || '').trim());
+    }
+
+    /** 填了东西、但没写结果因而被跳过的走向——只用于提示与日志，不参与生成 */
+    function droppedUserEndings(prefs) {
+        const list = Array.isArray(prefs && prefs.endings) ? prefs.endings : [];
+        return list.filter(e => e
+            && !String(e.result || '').trim()
+            && String(e.when || '').trim());
+    }
+
     const OUTLINE_OUTER_REQUIRED = [
         'event_name', 'event_brief', 'event_type',
         'time_pressure', 'danger', 'forbidden', 'structure',
@@ -2532,7 +2573,9 @@
                     item: {
                         wave: { kind: 'text' },
                         arrive: { kind: 'text' },
-                        size: { kind: 'text' },
+                        // 2026-11-23 危晓：模型把战术也塞进 size（「沟狼双子两只，从桦林窄道下来先探栏门」）。
+                        // 这一栏只讲人数与编制，打法归敌方编制的 tactic。
+                        size: { kind: 'text', note: '只写人数与编制；战术不写在这，写敌方编制的 tactic' },
                     },
                 },
                 retreat: {
@@ -3314,6 +3357,116 @@
      * 按定稿 §11 的四条：next_event 存在、无环、至少一个出口、入口可达。
      * 骨架阶段就把能查的查掉，别等三条都生成完了才发现接不上。
      */
+    /**
+     * 链的边表——2026-11-23 危晓定「走向取代衔接条件」之后的派生物。
+     *
+     * 真源是 `nodes[].endings`：一条走向带 `to` 就是一条边，`to: end` 表示本链在此结束。
+     * 老链只有 `chain.triggers` 时按 triggers 读一次（迁移与只读校验用），
+     * 新建/保存都只写 endings，见需求 §3.3。
+     *
+     * @returns {Array<{from:number,to:number|string,condition:string,id:string}>}
+     */
+    function chainEdgesOf(chain) {
+        const nodes = (chain && Array.isArray(chain.nodes)) ? chain.nodes : [];
+        const out = [];
+        nodes.forEach((n, i) => {
+            const idx = (n && n.idx != null) ? parseInt(n.idx, 10) : (i + 1);
+            const list = (n && Array.isArray(n.endings)) ? n.endings : [];
+            list.forEach((e, j) => {
+                if (!e || typeof e !== 'object') return;
+                const rawTo = (e.to == null) ? 'end' : String(e.to).trim();
+                const isEnd = rawTo === '' || rawTo.toLowerCase() === 'end';
+                out.push({
+                    from: idx,
+                    to: isEnd ? 'end' : rawTo,
+                    condition: String(e.when || e.condition || '').trim(),
+                    id: `${idx}-${j + 1}`,
+                });
+            });
+        });
+        if (out.length) return out;
+
+        // 迁移路径：老链没有 endings，按原来的 triggers 读一次。
+        const triggers = (chain && Array.isArray(chain.triggers)) ? chain.triggers : [];
+        for (const t of triggers) {
+            if (!t || typeof t !== 'object') continue;
+            out.push({
+                from: parseInt(t.from, 10),
+                to: t.to,
+                condition: String(t.condition || '').trim(),
+                id: '',
+            });
+        }
+        return out;
+    }
+
+    /**
+     * 走向校验（单事件与链节点共用），2026-11-23。
+     *
+     * 口径来自需求 §3.1 / §3.5 / §3.6 / §4.1：
+     *   · 3–5 条（「开放」模式由调用方传 min 放宽下限、不查上限）；
+     *   · when 必须当场可判、result 必须写怎么收；
+         *   · `likelihood` 三选一，可不填。
+     *
+     * @param {Array} endings 走向清单
+     * @param {string} where 报错时的前缀（如「走向」「第 2 个节点的走向」）
+     * @param {object} [opt] { open: true } 表示「开放」模式：只查下限，不查上限
+     * @returns {{errors: string[], warns: string[]}}
+     */
+    function checkEndings(endings, where, opt) {
+        const errors = [];
+        const warns = [];
+        const label = where || '走向';
+        const open = !!(opt && opt.open);
+        if (endings == null) return { errors, warns };
+        if (!Array.isArray(endings)) {
+            errors.push(`${label}不是数组`);
+            return { errors, warns };
+        }
+        if (!endings.length) return { errors, warns };
+
+        // 2026-11-23 晚：「至少三条」从校验里撤掉。
+        // 理由——条数现在可能是用户自己定的（关掉「AI 补走向」之后他只写两条也行），
+        // 拿生成侧的要求去拦用户的选择是反的；而且校验拿不到 prefs，本来也分不清是谁定的。
+        // 三条的下限留在提示词与界面提示里，那里知道上下文。
+        // 2026-11-23 晚：条数上限整段撤掉。目标条数改成自由填写的数字之后，
+        // 任何写死的上限都会跟用户填的数打架（填了十条、模型写十条，校验反过来说超限）。
+        // 只在界面上按 ENDINGS_HINT_MAX 提一句，校验不管条数。
+
+        let rareCount = 0;
+        endings.forEach((e, i) => {
+            const n = i + 1;
+            if (!e || typeof e !== 'object') {
+                errors.push(`${label}第 ${n} 条不是对象`);
+                return;
+            }
+            // 2026-11-23 真机：模型两次生成，一次写 when、一次写 trigger（值写得都对）。
+            // 只认 when|condition 会让第二种情况静默丢条件——当 when 不是必填项之后，
+            // 界面上就是一片空白，且不报错。这里把常见的别名都收进来。
+            const when = String(e.when || e.condition || e.trigger || e.trigger_condition || '').trim();
+            const result = String(e.result || '').trim();
+            // 2026-11-23 危晓：一条走向只有「结果」是必填。
+            // 触发条件留空＝让模型按剧情自己想；常见程度默认不填也不是错。
+            if (!result) errors.push(`${label}第 ${n} 条没写结果（这一环怎么收）`);
+            // 事后条件只提示：这条规则粗糙，别让它把合格的东西判死
+            if (when && /(之后|以后|将来|后续)/.test(when) && !/(当场|此刻|已经|现在|手里|身上)/.test(when)) {
+                warns.push(`${label}第 ${n} 条的触发条件像是事后才知道的，建议改成当场可判`);
+            }
+            const lk = String(e.likelihood || '').trim();
+            if (lk) {
+                if (!ENDING_LIKELIHOODS.includes(lk)) {
+                    errors.push(`${label}第 ${n} 条的常见程度「${lk}」不合法，只能写 ${ENDING_LIKELIHOODS.join(' / ')}`);
+                }
+                if (lk === '罕见') rareCount++;
+            }
+        });
+
+        if (endings.length >= 2 && rareCount === endings.length) {
+            warns.push(`${label}全都标成「罕见」了，都罕见等于都不罕见`);
+        }
+        return { errors, warns };
+    }
+
     function checkChainSkeleton(chain) {
         const out = [];
         if (!chain || typeof chain !== 'object') return ['链骨架是空的'];
@@ -3344,34 +3497,56 @@
         const entry = chain.entry == null ? sorted[0] : parseInt(chain.entry, 10);
         if (!seen.has(entry)) out.push(`入口节点 ${entry} 不存在`);
 
-        const triggers = Array.isArray(chain.triggers) ? chain.triggers : [];
-        if (!triggers.length) {
-            out.push('链里没有任何触发条件，节点之间接不起来');
+        // 2026-11-23 危晓定：走向取代衔接条件。边表不再手填，由 nodes[].endings 派生；
+        // 老链（只有 triggers）在迁移前仍按 triggers 读一次，判法与原来一致。
+        const edges = chainEdgesOf({ nodes, triggers: chain.triggers });
+        if (!edges.length) {
+            out.push('链里没有任何走向，节点之间接不起来');
             return out;
         }
 
-        // 每个触发都要落在已存在的节点上
-        const outs = new Set();
-        const ins = new Set();
-        for (const t of triggers) {
-            if (!t || typeof t !== 'object') continue;
-            const from = parseInt(t.from, 10);
-            const to = parseInt(t.to, 10);
-            if (!seen.has(from)) out.push(`触发条件指向了不存在的源节点：${t.from}`);
-            if (!seen.has(to)) out.push(`触发条件指向了不存在的目标节点：${t.to}`);
-            if (String(t.condition || '').trim() === '') out.push(`${t.from} → ${t.to} 缺触发条件`);
-            if (seen.has(from) && seen.has(to)) { outs.add(from); ins.add(to); }
+        // 逐节点校验走向本身：条数、必填项、概率合法性
+        for (const n of nodes) {
+            if (!n || typeof n !== 'object') continue;
+            if (!Array.isArray(n.endings) || !n.endings.length) continue;   // 迁移期的老节点没有 endings
+            const label = `节点 ${n.idx != null ? n.idx : '?'} 的走向`;
+            const r = checkEndings(n.endings, label);
+            for (const e of r.errors) out.push(e);
+            for (const w of r.warns) out.push('提示：' + w);
+        }
+
+        // 每条走向的落点
+        const outs = new Set();     // 有出边的节点（走向指向别的节点）
+        const ins = new Set();      // 有入边的节点
+        for (const e of edges) {
+            const from = parseInt(e.from, 10);
+            if (!seen.has(from)) {
+                out.push(`走向挂在不存在的节点上：${e.from}`);
+                continue;
+            }
+            if (!e.condition) out.push(`节点 ${from} 有一条走向没写触发条件`);
+            const isEnd = (e.to === 'end' || e.to == null || e.to === '');
+            if (isEnd) continue;
+            const to = parseInt(e.to, 10);
+            if (!Number.isFinite(to) || !seen.has(to)) {
+                out.push(`节点 ${from} 的走向指向了不存在的节点：${e.to}`);
+                continue;
+            }
+            outs.add(from);
+            ins.add(to);
         }
         if (out.length) return out;
 
-        // 至少一个出口：某个节点没有任何出边
-        const exits = idxs.filter(i => !outs.has(i));
-        if (!exits.length) out.push('整条链没有出口，所有节点都指向别处');
+        // 终点：所有走向都是 end 的节点。多走向下「有节点没有出边」不再是唯一判据，
+        // 一个节点可以既指向别处、也有一条 end 走向——那它不算终点。
+        const terminals = idxs.filter(i => !outs.has(i));
+        if (!terminals.length) out.push('整条链没有终点，所有节点的走向都指向别处');
 
-        // 入口可达：从入口沿出边走，要能走到每一个节点
+        // 入口可达：从入口沿边（只算指向节点的边）走，要能走到每一个节点
         const adj = {};
-        for (const t of triggers) {
-            const from = parseInt(t.from, 10), to = parseInt(t.to, 10);
+        for (const e of edges) {
+            const from = parseInt(e.from, 10), to = parseInt(e.to, 10);
+            if (!Number.isFinite(from) || !Number.isFinite(to)) continue;
             (adj[from] = adj[from] || []).push(to);
         }
         const reach = new Set([entry]);
@@ -3388,21 +3563,16 @@
         // 有环：拓扑排序走不尽就是有环
         const indeg = {};
         for (const i of idxs) indeg[i] = 0;
-        for (const t of triggers) {
-            const to = parseInt(t.to, 10);
-            if (Number.isFinite(to)) indeg[to] = (indeg[to] || 0) + 1;
+        for (const e of edges) {
+            const to = parseInt(e.to, 10);
+            if (Number.isFinite(to) && seen.has(to)) indeg[to] = (indeg[to] || 0) + 1;
         }
         const q2 = idxs.filter(i => !indeg[i]);
         let visited = 0;
-        const adjs = {};
-        for (const t of triggers) {
-            const from = parseInt(t.from, 10), to = parseInt(t.to, 10);
-            (adjs[from] = adjs[from] || []).push(to);
-        }
         while (q2.length) {
             const cur = q2.shift();
             visited++;
-            for (const nxt of (adjs[cur] || [])) {
+            for (const nxt of (adj[cur] || [])) {
                 indeg[nxt]--;
                 if (!indeg[nxt]) q2.push(nxt);
             }
