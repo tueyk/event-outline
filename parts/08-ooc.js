@@ -843,9 +843,15 @@
         for (const k of visible) {
             if (prefs && prefs[k] !== undefined) keep[k] = prefs[k];
         }
-        // 类型本身与那几项非参数的字段也跟着存，切回来时界面要复原
+        // 类型本身与那几项非参数的字段也跟着存，切回来时界面要复原。
+        // 2026-11-23 危晓报「节点收获填了三条，刷新就没了」——根因就在这张白名单：
+        // setTypePrefs 只存「参数表里可见的键」，而走向与节点收获是生成页里的控件，
+        // 不在参数表里，于是 byType 里根本没有它们；刷新时 getDraftPrefs 用 byType 覆盖草稿，
+        // 这几项就被抹掉了（走向其实一直有同样的问题，只是没人注意）。
+        // 以后再加「不在参数表里的 per-type 设置」，必须一起加进这张表。
         for (const k of ['eventMainType', 'eventSubTypes', 'extra', 'goal', 'promptHint',
-            PREF_LEVEL_ITEM.key]) {
+            PREF_LEVEL_ITEM.key,
+            'endings', 'endingsCount', 'endingsAuto', 'gains', 'goalTo']) {
             if (prefs && prefs[k] !== undefined) keep[k] = prefs[k];
         }
         byType[type] = keep;
@@ -901,6 +907,9 @@
         p.extra = '无';
         // 2026-11-23 危晓：走向目标条数默认 3 条，AI 自动补充默认勾选
         p.endingsCount = '3';
+        // 2026-11-23 需求 `20261123-2004`：节点收获。用户手动加/删条目，
+        // 只存填了内容的那些——留空的不会生成，模型也不补。
+        p.gains = [];
         p.endingsAuto = true;
         return p;
     }
@@ -1152,6 +1161,13 @@
                     return '大纲的各个字段都要服务于它，';
                 })());
             lines.push('但不要把它直白写进大纲让玩家一眼看穿，仍要经由具体情节逐步展开。');
+            // 2026-11-25 危晓：收尾去向不再是可选项——界面默认就选下一节点，这里没有「交给模型决定」这条路。
+            const goalTo = String(prefs.goalTo || '').trim();
+            if (goalTo) {
+                lines.push(goalTo === 'end'
+                    ? '这一环的期望结局就是整条链的终点：expect 那一条的 to 写 end。'
+                    : `这一环的期望结局收尾后要走向节点 ${goalTo}：expect 那一条的 to 写 ${goalTo}。`);
+            }
         }
         const hint = String(prefs.promptHint || '').trim();
         if (hint) {
@@ -1266,6 +1282,129 @@
      * 刻意不要求任何内层字段、不要求结构包——那是第二步逐条生成时的事。
      * 一次让模型既排目录又写三个不同骨架的内容，出错率会明显上升。
      */
+    /**
+     * 链骨架专用的参数块（2026-11-26）。
+     *
+     * 为什么不直接复用 buildPrefsBlock：那份输出有三处到了链骨架这一步就错位了。
+     *   ① 它是按「一个事件内部」写的——参与者规模说「characters 里的角色数量」、
+     *      节奏结构说「paths 的组织方式」、节点数量说「输出的 nodes 数组长度」，
+     *      而这三样在链骨架里对应的是「这一串事件有哪几节、怎么串」，不是事件内部的结构；
+     *   ② 「节点数量」在链骨架里与顶部那句「【节点数】就是你写 N 节」撞名，
+     *      一个是事件内部的信息节点，一个是链上的事件节点，同词不同物；
+     *   ③ 「难度等级：根据当前情况自行设定」在链这一层是空话——排链的时候还没有任何内容
+     *      可供判断「当前情况」，模型只能瞎配一套。
+     *
+     * 所以这里只取链真正用得上的四件：难度等级、参与规模、节奏结构、与前事关联。
+     * 危险程度与时间压力那八项另起一段（见 chainRiskBlock），因为它们是「逐节点」的，
+     * 有的节点用户自己填了、有的没填，不能和这四件平铺在一起。
+     *
+     * 自包含：不引用 PREF_AUTO_NEW / SUB_AUTO / DEFAULT_DIFFICULTY_LEVELS。
+     * 测试沙箱（test-event-outline.js 的 buildChainSkeletonPrompt 那一块）只注入
+     * CHAIN_NODE_CHOICES / CHAIN_NODE_DEFAULT / EVENT_MAIN_TYPES / chainNodeCountOf，
+     * 引用外部常量不会报错，只会让判断静默失效（undefined 比较），比报错更难查。
+     */
+    function buildChainPrefsBlock(prefs) {
+        const p = (prefs && typeof prefs === 'object') ? prefs : {};
+        // 「没填」的几种说法：空串、占位标记、以及界面上那句自行设定文案
+        const AUTO_TEXTS = ['__eo_sub_auto__', '根据当前情况自行设定', '根据难度等级自行设定', '由模型决定'];
+        const pick = (v) => {
+            const s = String(v === undefined || v === null ? '' : v).trim();
+            if (!s) return '';
+            if (AUTO_TEXTS.indexOf(s) >= 0) return '';
+            return s;
+        };
+        const lines = ['【整条链的基调】（这一串事件整体的规模与风格，不是某一节内部的细节）'];
+        const lv = pick(p.difficultyLevel);
+        if (lv) lines.push(`- 难度等级：${lv}`);
+        else lines.push('- 难度等级：用户没定，请按【当前剧情】自己定一个量级（日常琐事 / 小麻烦 / 正经事件 / 重大危机 / 生死关头这一类的四到五档），并让整条链的强度围绕它走');
+        const cast = pick(p.castScale);
+        if (cast) {
+            lines.push(`- 规模：${cast}——整条链牵扯到的人和势力按这个量级安排，不要一节比一节铺得更大`);
+        } else {
+            lines.push('- 规模：用户没定，按【当前剧情】配一个量级，整条链保持一致');
+        }
+        const pace = pick(p.pacingStructure);
+        if (pace) {
+            lines.push(`- 节奏：${pace}——链的推进方式按这个来：相邻节点是紧接、是跳一段、还是并行推进，要能看出这种结构`);
+        } else {
+            lines.push('- 节奏：用户没定，按【当前剧情】决定相邻节点之间怎么推进');
+        }
+        const link = pick(p.linkPrevious);
+        if (link === '完全独立') lines.push('- 与前事关联：完全独立——第一个节点不要引用之前事件的线索，链自己从头开始');
+        else if (link === '承接已有线索') lines.push('- 与前事关联：承接已有线索——第一个节点接住【当前剧情】里已经留下的伏笔，别另起一摊');
+        else if (link === '主动留下后续伏笔') lines.push('- 与前事关联：主动留下后续伏笔——最后一个节点收完本条链的事，同时留一个能往下接的口子');
+        else if (link) lines.push(`- 与前事关联：${link}（用户原话，照此执行）`);
+        else lines.push('- 与前事关联：用户没定，按【当前剧情】判断这条链是接着往下走还是另起一件');
+        return lines.join('\n');
+    }
+
+    /**
+     * 链骨架里「每个节点的强度」这一段（2026-11-26 危晓定）。
+     *
+     * 口径：
+     *   节点自己在参数区填了那八项中的任意一项 → 以节点为准；
+     *   节点那一项还是「根据当前情况自行设定」（或者这个节点压根没选主类型、根本没出现那八项）
+     *   → 按链级的难度等级推导，所以这段要把链级档位一起说出来，模型才知道往哪边靠。
+     *
+     * 键只取固定八项，不去遍历 prefsForType：节点没选主类型时那张表会是通用的，
+     * 迟早会把别的类型的键带进来。
+     *
+     * 自包含：同样不引用外部常量，理由见 buildChainPrefsBlock 上面那段。
+     */
+    function chainRiskBlock(wanted, chainPrefs, n) {
+        const AUTO_TEXTS = ['__eo_sub_auto__', '根据当前情况自行设定', '根据难度等级自行设定', '由模型决定'];
+        const fill = (v) => {
+            const s = String(v === undefined || v === null ? '' : v).trim();
+            if (!s) return '';
+            if (AUTO_TEXTS.indexOf(s) >= 0) return '';
+            return s;
+        };
+        const KEYS = [
+            ['lethality', '致死性'],
+            ['failureConsequence', '失败后果'],
+            ['tolerance', '容错率'],
+            ['threatSource', '威胁来源'],
+            ['timePressure', '倒计时'],
+            ['timeDuration', '时长'],
+            ['timeoutConsequence', '超时后果'],
+            ['procrastinationCost', '拖延代价'],
+        ];
+        // 逐节点收集用户明确填过的项；全都没填就整段不写（链骨架那份提示词已经够长了）
+        const perNode = [];
+        let anyFilled = false;
+        for (let i = 0; i < n; i++) {
+            const w = wanted[i];
+            const np = (w && w.prefs) || null;
+            const got = [];
+            if (np && typeof np === 'object') {
+                for (const pair of KEYS) {
+                    const v = fill(np[pair[0]]);
+                    if (v) got.push(pair[1] + '：' + v);
+                }
+            }
+            if (got.length) anyFilled = true;
+            perNode.push(got);
+        }
+        if (!anyFilled) return '';
+
+        const lv = fill(chainPrefs && chainPrefs.difficultyLevel);
+        const lvTxt = lv ? `链级的难度等级是「${lv}」` : '链级没定难度等级';
+        const lines = [];
+        lines.push('【各节点的强度与时间压力】（下面这些是同一条链上各环节的强度参照，也是哪一环适合 to: end 收束的依据）');
+        for (let i = 0; i < n; i++) {
+            const got = perNode[i];
+            if (!got.length) {
+                lines.push(`  节点 ${i + 1}：用户没单独定，按链级推导（${lvTxt}）`);
+                continue;
+            }
+            lines.push(`  节点 ${i + 1}：${got.join('；')}`);
+            lines.push('     上面这几项以这个节点为准，整条链的基调不能压低它，也不能因为它把别的节点一起抬高。');
+        }
+        lines.push('排链的时候要让强度和这一环的玩法对得上：轻松的一环不要把致死性写高，'
+            + '绝境的一环也别用「仅损失机会」这种失败后果。');
+        lines.push('语义边界同前：致死性、失败后果、容错率三者各自独立，不要叠加；倒计时与时长也互相独立。');
+        return lines.join('\n');
+    }
     function buildChainSkeletonPrompt(chainName, prefs, worldBook, contextText, nodeCount, nodePrefs, pressure) {
         const n = chainNodeCountOf(nodeCount);
         // 用户在生成页给每个节点填的类型/概要。有就照办，没有就让模型自己排。
@@ -1276,9 +1415,12 @@
         if (named) lines.push(`链名：${named}`);
         else lines.push('链名：留空，请你根据剧情自己起一个，写在 chain_name 里');
 
-        lines.push(`节点数：${n}`);
+        // 2026-11-25：节点数原来只有一行「节点数：2」，模型容易只当成参考。
+        // 挪到最前面单独成段，并把「多写/少写会怎样」写清——它现在知道后果是被截/被补。
+        lines.push(`【节点数】用户要的是一条 ${n} 个节点的链，不是「至少 ${n} 个」，也不是「再补 ${n} 个」。`
+            + `就是你写 ${n} 节，idx 分别是 ${Array.from({ length: n }, (_, i) => i + 1).join('、')}。`);
         lines.push('');
-        lines.push('【这一步要做什么】');
+
         lines.push('只设计一条事件链的骨架：它由哪几个事件前后串起来，每个节点用哪种主类型，节点之间靠什么条件过渡。');
         lines.push('不要写任何具体的地点、敌人、线索内容——那些留给后面逐个节点生成。');
         lines.push('');
@@ -1298,23 +1440,43 @@
         }
 
         // 2026-11-10 危晓：生成页上选的那一堆事件参数，骨架这一步原来一个都没收到。
-        // buildChainSkeletonPrompt 从不调用 buildPrefsBlock，也不读 prefs 的任何字段，
         // 结果整条链的骨架全凭模型自己发挥，用户在界面上配的难度、规模、节奏全落空。
-        // 现在按单事件同一套格式拼进来：没有主类型时 prefsForType 只返回通用项，
-        // 正是这一步该看到的——链骨架不该带某个具体类型的专属参数。
+        //
+        // 2026-11-26 危晓：链骨架不该把所有参数都塞进去，它只产出一个大致框架。
+        // 分层结论（危晓 2026-11-26 拍板）：
+        //   进——整条链的基调四件（难度等级 / 规模 / 节奏 / 与前事关联），见 buildChainPrefsBlock；
+        //   进——各节点的危险程度与时间压力八项，以节点自己填的为准，没填的按链级推导；
+        //   不进——各类型专属要素、推理难度四件、NSFW 十件。
+        // 所以这里不再直接调 buildPrefsBlock：那份按「一个事件内部」写的话术
+        // （characters 里的角色数量 / paths 的组织方式 / nodes 数组长度）在链这一层是错位的，
+        // 而且它的「难度等级：根据当前情况自行设定」在排链时无内容可依。
         {
             let block = '';
-            try { block = buildPrefsBlock(prefs); } catch (e) { block = ''; }
+            try { block = buildChainPrefsBlock(prefs); } catch (e) { block = ''; }
             if (block) {
-                lines.push('【用户已定的整体参数】（链条的规模与节奏要按这个来，不要自己另配一套）');
                 lines.push(block);
+                lines.push('难度等级是硬要求，整条链都按这个级别来；规模只定量级，具体牵扯多少人和势力你自己按剧情安排；节奏只定推进方式，相邻节点怎么排你自己处理。');
+                lines.push('');
+            }
+        }
+        // 各节点的强度：用户在那个节点的参数区里填了就按他填的，没填就按链级难度推导。
+        {
+            let risk = '';
+            try { risk = chainRiskBlock(wanted, prefs, n); } catch (e) { risk = ''; }
+            if (risk) {
+                lines.push(risk);
                 lines.push('');
             }
         }
 
         if (anyWanted) {
             lines.push('【用户已经指定了各节点】');
-            lines.push('下面这些是用户自己定的，必须照办，不要改类型也不要改成别的意思：');
+            lines.push('下面这些是用户自己定的，必须照办，不要改类型也不要改成别的意思。');
+            // 2026-11-24 危晓报「参数里写了兰开斯特堡附近的无人废弃村落，生成出来却是桦木沟」：
+            // 骨架这一步原来只传类型与一句话，桥段要求根本没进提示词，
+            // 模型只能从当前剧情里捡地名，于是把开场白出现过的地点搬了过来。
+            lines.push('用户在桥段要求里点名的地名、人名、物品必须原样用上，'
+                + '不许换成当前剧情里出现过的别的地点；用户没点名的地方你自己起名。');
             wanted.forEach((w, i) => {
                 const ty = String((w && w.primary) || '').trim();
                 const br = String((w && w.brief) || '').trim();
@@ -1323,47 +1485,157 @@
                 } else {
                     lines.push(`  节点 ${i + 1}：${ty || '类型由你定'} —— ${br || '要做什么由你定'}`);
                 }
+                // 2026-11-24 危晓：节点框里的期望结局与收尾去向，骨架这一步也要照办——
+                // 节点之间的连接就是由 nodes[].endings 的 to 派生的，模型不照这句写，链子会断。
+                const wg = String((w && w.prefs && w.prefs.goal) || '').trim();
+                const wgt = String((w && w.prefs && w.prefs.goalTo) || '').trim();
+                if (wgt) {
+                    lines.push('     这一环的期望结局：' + (wg || '由你按剧情定')
+                        + (wgt === 'end' ? '；expect 那一条的 to 写 end' : `；expect 那一条的 to 写 ${wgt}`));
+                } else if (wg) {
+                    lines.push('     这一环的期望结局：' + wg);
+                }
+                // 2026-11-25 危晓定：收尾去向是必定的（界面默认为下一节点），骨架这一步也要照办。
+                if (wgt) {
+                    lines.push('     这一环的收尾去向：' + (wgt === 'end'
+                        ? '链到此结束，expect 那一条的 to 写 end'
+                        : `走到节点 ${wgt}，expect 那一条的 to 写 ${wgt}`));
+                }
+                // 桥段要求与额外要求也要在这一步就落进骨架，否则模型先编一个和用户要求无关的场面，
+                // 等到生成节点内容时桥段要求再硬也来不及了（地点、尸体这类细节是骨架层定死的）。
+                const wh = String((w && w.prefs && w.prefs.promptHint) || '').trim();
+                const we = String((w && w.prefs && w.prefs.extra) || '').trim();
+                if (wh) {
+                    const beats = wh.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                    lines.push('     这一环的桥段要求（用户亲手写的，骨架的走向里要能看出它们被安排到了哪一环）：');
+                    beats.forEach(b => lines.push('       · ' + b));
+                }
+                if (we && we !== '无') {
+                    lines.push('     额外要求（必须照办）：' + we);
+                }
             });
             lines.push('');
         }
 
-        lines.push('【输出格式】');
-        lines.push('严格按下面这份骨架填，字段名一个都不能改，不要加别的字段：');
-        lines.push('');
-        lines.push('chain_name: 旧猎屋试炼');
-        lines.push('pressure: 入夜前必须结束，天亮后猎户会进山');
-        lines.push('tone: 压抑，处处是旧痕迹');
-        lines.push(`nodes:`);
-        lines.push('  - idx: 1');
+        // 2026-11-24 危晓：每个节点的走向条数与「AI 自动补充」开关，骨架这一步也要照办。
+        // 原来硬性要求里写死「写 2-4 条」，用户在节点里设的条数、关掉的自动补充全部落空，
+        // 等到生成节点内容时才生效——而那一环的收尾选项早被骨架定死了。
+        // 2026-11-25 危晓报「设了目标条数 3、勾了 AI 自动补充，模型还是没补」：
+        // 这段的条件原来挂的是 anyWanted（节点填了类型或一句话才算），
+        // 而这段读的是各节点 prefs 里的走向设置——用户没填类型、只在节点里设了条数时，
+        // 整段被跳过，模型只看见示例的两条走向，就写两条收工。
+        // 所以改成自己的条件：只要有节点确实要了走向（含自动补充），就把它写进提示词。
+        // 每个节点手填了几条走向（只数 result 非空的），两个循环共用这一份：
+        // 本文件只有这一处内联计数，别的处都调 01-const 的 chainUserEndings。
+        // 内联不走函数是因为测试沙箱把这段提示词单独抠出来跑，调外部函数直接 ReferenceError；
+        // 代价：改「什么算一条」的判据要同步改 01-const 那一处，否则副本静默漂移、没有断言会红（排障记录 #50）。
+        const mineOf = wanted.map((w) => {
+            const e = (w && w.prefs && Array.isArray(w.prefs.endings)) ? w.prefs.endings : [];
+            return e.filter((x) => x && String(x.result || '').trim()).length;
+        });
+        let anyWantEndings = false;
+        wanted.forEach((w, i) => {
+            const p = w && w.prefs;
+            if (!p) return;   // 这个节点还没有任何设置，不是「要了走向」
+            if (mineOf[i] > 0) anyWantEndings = true;
+            if (p.endingsAuto !== false) anyWantEndings = true;
+        });
+        if (anyWantEndings) {
+            lines.push('【各节点走向写几条】（按每个节点自己的设置来，不要一律写 2-4 条）');
+            wanted.forEach((w, i) => {
+                const p = (w && w.prefs) || {};
+                // 目标条数的解析 11-flow 与 12-ui 各留一份，改口径时三处一起看（排障记录 #50）。
+                const manual = mineOf[i];
+                const auto = p.endingsAuto !== false;
+                const v = String(p.endingsCount || '').trim();
+                const target = Math.max(1, Math.floor(Number({ '三条': 3, '四条': 4, '五条': 5 }[v] || v) || 3));
+                const isLast = (i + 1) >= n;
+                let s = `  节点 ${i + 1}：`;
+                if (!auto) {
+                    if (manual > 0) {
+                        s += `用户关了自动补充，只写他手填的 ${manual} 条`
+                            + (String(p.goal || '').trim() ? '，再加上期望结局那一条（共 ' + (manual + 1) + ' 条）' : `（共 ${manual} 条）`);
+                    } else {
+                        s += '用户关了自动补充又没填走向，只写期望结局那一条';
+                    }
+                } else {
+                    s += `写 ${Math.max(target, manual + 1)} 条（含期望结局那一条）；`
+                        + (manual ? `用户手填的 ${manual} 条原样保留，差额你补足` : '条数由你按剧情撑满');
+                }
+                s += isLast
+                    ? '。这是最后一个节点，所有 to 写 end。'
+                    // 2026-11-26 真机：链骨架里所有走向的 expect 都是 false，收尾去向那条也是。
+                    // 模型不知道要标，程序就会在事件里另外造一条 expect，两边对不上。
+                    // 也要写进提示词：标 expect 只代表「玩家按期望走通时收在这里」，不是概率。
+                    : '。其中必须有一条 to 指向收尾去向，且那一条要标 expect: true（意思是玩家按期望走通时收在这里）；'
+                        + '其余可以 to: end 表示提前收束。';
+                lines.push(s);
+                if (manual) {
+                    lines.push('      他手填的走向（原样保留，只能补细节，不能删、不能改方向）：');
+                    const mineList = ((w && w.prefs && Array.isArray(w.prefs.endings)) ? w.prefs.endings : [])
+                        .filter((e) => e && String(e.result || '').trim());
+                    mineList.forEach((e, k) => lines.push(`        ${k + 1}. 当 ${String(e.when || '').trim() || '（条件你补）'}`
+                        + ` → ${String(e.result || '').trim() || '（结果你补）'}`
+                        + ` → ${String(e.to || '').trim() || 'end'}`));
+                }
+            });
+            lines.push('');
+        }
+
+        // 2026-11-25 危晓报「要 2 个节点，生成出来节点非常多」。
+        // 这一段是诱因之一：示例本身写死了 idx: 1、idx: 2 两节，
+        // 又在中间塞了一句「按上面这个样子一直写到 idx: N」——
+        // 模型很容易把「已经给了 2 个」和「再写到 N」加起来，产出 N+2 节。
+        // 改成只示范「一节的形状」，编号用占位符，并且明确说清：
+        // 编号从 1 起、到 N 为止都是你自己写，示例里那两节是形状模板、不是已经给出的节点。
+        // 另：原来两个中文括号占位符混在 yaml 中间，模型照抄时 endings 会落空，
+        // 现在整段都在 ```yaml 代码块外说明，块里只有干净的键。
+        lines.push('```yaml');
+        lines.push('chain_name: 盐船进港前的最后一夜');
+        lines.push('pressure: 潮水退去之前必须卸完，误了潮船就出不了港');
+        lines.push('tone: 闷热，空气里混着盐味和湿麻绳的味道');
+        lines.push('nodes:');
+        lines.push('  - idx: <从 1 起，一共 ' + n + ' 节，最后一节是 ' + n + '>');
         lines.push('    primary: 探险探索');
-        lines.push('    brief: 找到猎屋位置与入口');
-        lines.push('  - idx: 2');
-        lines.push('    primary: 战斗冲突');
-        lines.push('    brief: 与盘踞的野兽正面交战');
-        lines.push(`  （按上面这个样子一直写到 idx: ${n}）`);
+        lines.push('    brief: 摸清仓棚位置与看守换班的间隙');
         lines.push('    endings:');
-        lines.push('      - when: 确认巢穴位置与入口，玩家准备进去');
-        lines.push('        result: 这一环收在「已经站在洞口，可以往下走」');
+        lines.push('      - when: 摸清换班间隙，能贴着仓棚北墙过去');
+        lines.push('        result: 这一环收在「已经站在仓棚背面，可以往下走」');
         lines.push('        to: 2');
-        lines.push('      - when: 玩家在林子外耽搁到天黑');
-        lines.push('        result: 兽崽挪了窝，这一环只能收在「线索断了」');
+        lines.push('        likelihood: 常见');
+        lines.push('      - when: 玩家在码头外耽搁到涨潮');
+        lines.push('        result: 货被抢卸，这一环只能收在「来晚一步」');
         lines.push('        to: end');
-        lines.push('  （每个节点都要写 endings：至少两条走向，其中至少一条带 to 指向下一节点；'
-            + 'to: end 表示这条链在这一环结束）');
+        lines.push('        likelihood: 少见');
+        lines.push('```');
+        lines.push('');
+        lines.push('上面这段只示范「一节的形状」：endings 缩进在 brief 下面、每个走向四行。');
+        lines.push(`你要写出 ${n} 节，idx 从我说的 1 编到 ${n}，一节不少一节不多。`);
+        lines.push('示例里的那两节不是已经给你的节点，只是形状模板，值全部换成本条链的。');
+        lines.push('那两条走向**只是形状**：每个节点要写几条，一律按【各节点走向写几条】里的要求，'
+            + '那里没提到的节点才照示例写两条。');
         lines.push('');
         lines.push('【硬性要求】');
-        lines.push(`1. nodes 必须正好 ${n} 个，idx 从 1 连续编到 ${n}，不要跳号。`);
+        lines.push(`1. nodes 必须正好 ${n} 个：idx 依次是 ${Array.from({ length: n }, (_, i) => i + 1).join('、')}。`
+            + '多写一节会被截掉，少写一节会被补成空节点，两种都算你没照办。');
         lines.push('2. brief 一句话说清这个节点要做什么，不超过 30 字，不要展开。');
-        lines.push('3. 每个节点的 endings 写 2-4 条，每条要有 when（什么局面下走这条，要当场能判断）'
+        lines.push('3. 每个节点的 endings 条数按上面【各节点走向写几条】那段来，不再一律写 2-4 条；'
+            + '那段没列到的节点才按示例的两条写；'
+            + '每条要有 when（什么局面下走这条，要当场能判断）'
             + '与 result（这一环怎么收）；to 必须是已有的 idx 或字面量 end。');
-        lines.push('4. 链是有向的，不能形成环——不能出现后面的节点指回前面。');
-        lines.push(`5. 最后一个节点（idx: ${n}）的走向全部写 to: end，不要再指向别的节点。`);
+        lines.push('4. endings 一定要缩进在 brief 下面、用 - 开头，'
+            + '不要跟 - idx 写成同一层——写平了会被当成两个新节点，整条链就乱了。');
+        lines.push('5. 链是有向的，不能形成环——不能出现后面的节点指回前面。');
+        // 2026-11-26 真机：收尾去向那条必须同时标 expect: true，不然骨架里全是 false，
+        // 下一步生成事件时程序只能自己另造一条，和骨架对不上。
+        lines.push(`6. 最后一个节点（idx: ${n}）的走向全部写 to: end，不要再指向别的节点；`
+            + '前面每个节点都要有一条 to 指向它的收尾去向，那一条同时标 expect: true（只标这一条）。');
+        lines.push('7. 每个节点只出现一次：写完一轮 nodes 就停，不要因为不确定又重写一遍，'
+            + '也不要自己补「收束节」之类的额外节点。');
         // 2026-11-10：这一条原来把「别写事件正文」表述成了「不许输出骨架字段」，跟示例打架。
-        // 后半句跟上面的示例直接打架——示例本身输出的就是骨架字段（chain_name /
-        // pressure / tone / nodes / triggers），模型读到这里会不知道到底该不该写。
-        // 本意是「这一步只出骨架，别顺手把事件正文也写了」，现在按这个意思说清楚。
         // 2026-11-23：triggers 不再由模型写（由 nodes[].endings 派生），字段从 5 类变 4 类
-        lines.push('6. 这一步只输出这 4 类字段：chain_name、pressure、tone、nodes（含 endings）。'
+        // 2026-11-25：从第 6 条顺延成第 8 条（前面加了 endings 缩进与「每节只写一次」两条）。
+        lines.push('8. 这一步只输出这 4 类字段：chain_name、pressure、tone、nodes（含 endings）。'
             + '不要写 triggers——它由程序按 endings 派生，模型再写一遍只会和走向对不上。'
             + '不要在骨架里写事件正文——不要写 structure，不要写任何结构包，'
             + '不要写 forbidden、time_pressure、danger、contract 这些事件外层键，'
@@ -1427,17 +1699,26 @@
         }
 
         // 上一环的结局
+        //
+        // 2026-11-26 真机取证（兰开斯特堡·第二卷，evt-20261126-111618 / evt-20261126-111719）：
+        // 事件1 的 exitState 明写着「门槛地砖下压着一封盖王室禁卫军暗纹的信」「全村只此一瓶药剂」，
+        // 节点2 的提示词却一个字都没接到，事件2 里那封信完全是模型自己又编了一遍。
+        // 根因在接线上，不在这个函数：11-flow 的 createChainNode 调本函数时少传了最后一个实参，
+        // prevExit 恒为 undefined，下面整块从来没进过提示词。runChain 本身是传得对的。
+        // 除了恢复传参，这里还要把「留下了什么」写成必须接住的约束：
+        // 上一环没拿走的东西，这一环不能凭空再造一件，也不能当作没发生。
         if (prevExit && typeof prevExit === 'object') {
             lines.push('');
             lines.push('【上一环留下的局面】（这是已经发生的事，不要重写一遍，要接着往下走）');
             if (prevExit.resolved) lines.push(`已解决：${prevExit.resolved}`);
             if (prevExit.leftover) lines.push(`留下的东西：${prevExit.leftover}`);
             if (prevExit.carry) lines.push(`这个节点必须考虑：${prevExit.carry}`);
+            lines.push('上面「留下的东西」里提到的物品、人、线索，这一环可以继续用、可以放着不管，但不得凭空再造出第二份；');
+            lines.push('用户在这一环写了收获时，收获只按用户写的那几条落，不要把上一环的遗留物算成本环的收获。');
         } else if (pos > 1) {
             lines.push('');
             lines.push('【上一环留下的局面】前一环没有留下交接信息，按目录里写的继续即可。');
         }
-
         lines.push('');
         lines.push('【本节点要写什么】');
         lines.push(`主类型：${node.primary || ''}`);
@@ -1499,6 +1780,21 @@
                 }
             }
         }
+        // 2026-11-23 晚（危晓）：节点收获。与单事件页（本文件 buildGenPrompt 那段）同一套口径，
+        // 区别是类型与字段名取本节点的，不是链级的。必须放在上面 block 之外——
+        // buildPrefsBlock 不输出 gains，塞在里面等于没写。
+        {
+            const np = nodeOwnPrefs;
+            const gainWant = (np && Array.isArray(np.gains) ? np.gains : []);
+            if (gainWant.some(x => String(x || '').trim())) {
+                const nodeTypeForGain = String((node && node.primary) || (np && np.eventMainType) || '').trim();
+                const spec = OUTLINE_SPEC_BY_TYPE[nodeTypeForGain] || OUTLINE_SPEC_OTHER;
+                const gainField = (spec && spec.progress && spec.progress.field) || '';
+                // 2026-11-24：文字本体搬到 gainPromptLines（01-const），与单事件页共用一份。
+                // 这里只补它不知道的事：写的是「这一环的」某一步。
+                for (const ln of gainPromptLines(gainWant, gainField, '这一环的')) lines.push(ln);
+            }
+        }
         const outs = chainNextOf(chain, nodeIdx);
         if (!outs.length) {
             lines.push('这是最后一个节点，事件在这一环收束。');
@@ -1516,17 +1812,30 @@
         if (nodeType) {
             // 2026-11-16：用节点自己的参数生成骨架与格式规格，不再借用链级的。
             // 节点参数区里选的硬约束（威胁波次这类）才会真的落到本节点骨架上。
-            const nodePrefsForSpec = nodeOwnPrefs || prefs;
+            // 2026-11-25 危晓报「同一条收获在每个节点都重复一遍，同个节点能拿到同样的收获」。
+            // 根因：链节点这边有两处都在吐收获——
+            //   ① 本函数下面那段按「本节点的 gains」拼（措辞带「这一环的」）；
+            //   ② buildOutlineFormatSpec(prefs) 里又按「传进来的 prefs.gains」拼一遍。
+            // 节点自己填了上面四项（类型/概要/走向/收获）之一时 nodeOwnPrefs 就存在，
+            // nodePrefsForSpec 会变成节点那份，于是 ② 也跟着吐本节点的 → 同一份写两遍；
+            // 节点没填时 ② 吐的是链级残留的 gains → 把上一个节点（或单事件页）的收获带进来。
+            // 收获只在 ① 出一次：这里先把 gains 抹掉再过给格式规格，别处的 prefs 字段照常生效。
+            const nodePrefsForSpec = Object.assign({}, nodeOwnPrefs || prefs);
+            delete nodePrefsForSpec.gains;
+
             const nodeSkel = skeletonForType(nodeType, skelArgsOf(nodePrefsForSpec));
             lines.push('【输出格式】本节点仍是一个完整事件，格式与单个事件完全一致：');
             lines.push('');
             lines.push(...buildOutlineFormatSpec(nodeType, nodePrefsForSpec, nodeSkel));
             lines.push('');
         } else {
-            // 骨架里没定类型（用户在预览里把类型清空了），退回通用说法，但也要把七个键说清
+            // 骨架里没定类型（用户在预览里把类型清空了），退回通用说法，但必填外层键要说清
+            // 2026-11-26：外层键从七个变九个（contract / endings 早就可选、这次把 exit_state 也登记进来），
+            // 硬计数改成从 REQUIRED 里数，不写死数字。
             lines.push('【输出格式】本节点是一个完整事件，必须包含这些外层键：'
                 + OUTLINE_OUTER_KEYS.join(' / ') + '。');
-            lines.push('主类型没定，structure 里按你认为合适的结构写，但七个外层键一个都不能少。');
+            lines.push('主类型没定，structure 里按你认为合适的结构写，但 '
+                + OUTLINE_OUTER_REQUIRED.length + ' 个必填外层键一个都不能少。');
             lines.push('');
         }
         lines.push('【额外要求】除了上面这些，还要输出 exit_state，三个字段：');
@@ -1609,6 +1918,11 @@
             to: parseInt(t && (t.to != null ? t.to : t.next_event), 10),
         })).filter(t => Number.isFinite(t.from) && Number.isFinite(t.to)) : [];
 
+        // 2026-11-25：撞名信息挂到返回的链上，好让 checkChainSkeleton 能说清
+        // 「多出来的是模型把 nodes 写了两遍」，而不是只报一个数量不符。
+        const dupOf = (typeof parseSimpleYaml.duplicatesOf === 'function')
+            ? parseSimpleYaml.duplicatesOf(data)
+            : [];
         return {
             chain_name: String(data.chain_name || data.name || '').trim(),
             pressure: String(data.pressure || '').trim(),
@@ -1616,6 +1930,7 @@
             nodes,
             triggers,
             entry: Number.isFinite(parseInt(data.entry, 10)) ? parseInt(data.entry, 10) : 1,
+            __duplicateKeys: dupOf,
         };
     }
 
@@ -1758,9 +2073,12 @@
         const v = String((prefs && prefs.endingsCount) || '').trim();
 
         if (!allowAuto) {
-            if (!manual) return null;                       // 既不让 AI 补、又没自己写 → 不写走向
-            // 只写手填的，但要算上期望结局那一条
-            return { n: manual + 1, manual: true, noAdd: true, open: false };
+            // 2026-11-24 危晓：期望结局在链里必填，它本身就是一条走向。
+            // 原来这里「没手填就返回 null」，等于连期望结局也不写——链上这一环就断了。
+            const goalTxt = String((prefs && prefs.goal) || '').trim();
+            const n = manual + (goalTxt ? 1 : 0);
+            if (!n) return null;      // 不让 AI 补、没手填、也没填期望结局 → 一条走向都不写
+            return { n, manual: true, noAdd: true, open: false };
         }
         // 2026-11-23 晚：删掉「单结局」档。它想做的事（只写期望那一条）已经由
         // 「关掉 AI 补充 + 手填 0 条」覆盖，单独留一档只是多一个语义重叠的选项。
@@ -1785,6 +2103,13 @@
             '输出格式：只输出一个 YAML 代码块。所有类型都要有的外层键为 '
                 + OUTLINE_OUTER_REQUIRED.join(' / ') + '（这些必填）；'
                 + '另有 contract、endings 两个可选键。',
+            // 2026-11-25 危晓报：「〔ㄕㄠˇ见〕」「ㄧㄡˋ崽」这类注音符号混进了产出，人读不懂。
+            // 中文语境下没有一处需要注音，问题出在模型把「注音」当成了补充说明在写。
+            // 这里在输出格式最前面把话说死，一处都不许有；顺带把生僻写法也压住。
+            'YAML 里的人读得到的文字（名字、条件、结果、说明）一律用常用写法，'
+                + '不要出现注音符号、拼音、声调标记、方框占位符或任何读音标注——'
+                + '「shǎo见」「〔ㄕㄠˇ见〕」「ㄧㄡˋ崽」这种写法一个都不许有，写「少见」「幼崽」就行。',
+            '不确定的字就换一个常用字，不要用生僻字加注音来解释；同一处宁可写得朴素，也不要让人读不懂。',
             // 这一句只说「内层键是什么」，不再给「需要哪些字段就列哪些」那种指引——
             // 任何主类型现在都有字段清单（兜底「其他」也有六个），字段由上方清单给，不靠模型自由列。
             '外层键之后是 structure（内层），本次主类型「' + mainTypeLabel + '」的内层键为 '
@@ -1796,6 +2121,16 @@
                 .map(k => k.replace('（可选）', ''))
                 .map(k => subKeyHintOf(mainTypeLabel, k))
                 .filter(Boolean),
+            // 2026-11-23 危晓：取值全部放开之后，约束从校验挪到这里——
+            // 词可以自己挑，但那个位置的含义是固定的，写偏了后面判断这一环过没过会跟着偏。
+            ...(() => {
+                const notes = enumNotesOf(mainTypeLabel);
+                if (!notes.length) return [];
+                return ['', '【用词约定】',
+                    '下面这些位置各有固定含义。词你可以自己挑，写得贴剧情更好，但意思不能偏。',
+                    '列出来的是常用写法，不是封闭清单；换个说法可以，写成别的意思不行。',
+                    ...notes.map(x => '  · ' + x)];
+            })(),
             // 结构包（M15，2026-11-09）：告诉模型这次挂哪个包、包里写什么。
             // 不写这一段的话模型不会主动产出 packs，包永远是空的。
             // 定稿 §3.3 要求只说「实际挂载」的那一个，不要把兼容但没挂上的也列出来，
@@ -1834,11 +2169,22 @@
                 }
                 lines.push('每条走向三项，其中只有 result 必写：result（这一环最后怎么收，写清结果与代价，一到两句就够，不要写成段落）；'
                     + 'when（什么局面下走这条）用户没写就由你按剧情补，补的时候要能当场判断；'
-                    + 'likelihood（常见 / 少见 / 罕见）用户没选就由你按剧情定，也可以不标。');
-                lines.push('「期望结局」就是用户期望的那一条走向：把它作为第一条并写 expect: true，'
-                    + '不要另写一条同义的；其余走向写「没按期望走」会是什么样子。');
-                lines.push('「常见」的条件写得宽（一有机会就成立），「罕见」要写成需要几个条件同时凑齐，'
-                    + '叙事上显得意外。它是倾向，不是概率，不要在文字里露出按比例分配的意思。');
+                    + 'likelihood（这条走向有多常发生）用户没选就由你按剧情定，也可以不标。');
+                // 2026-11-23 危晓：常见程度不再只认「常见/少见/罕见」三个词，
+                // 但档位的意思必须固定——这条就是把放开之后的边界写清楚。
+                // 2026-11-25 危晓：这个字段的用词约束全部放在提示词这边，代码侧不做任何校验——
+                // 原来那套白名单加关键字匹配本质是穷举词表，模型写「难得」这种正当说法反被判错。
+                // 所以三档要写成可判的描述，同时把「档位的意思不能偏」说死。
+                lines.push('常见程度（likelihood）只要读得出落在下面三档中的哪一档就行，用词不限，'
+                    + '「常见 / 少见 / 罕见」只是最常用的写法，换成「多半」「难得」「要凑巧」这类说法也可以：');
+                lines.push('  · 多数情况下都会走到 → 常见这一档；');
+                lines.push('  · 要一点运气、状态或做法才走到 → 少见这一档；');
+                lines.push('  · 得几个条件同时凑齐才撞得上 → 罕见这一档。');
+                lines.push('同一组走向里，词要让人分得清轻重的差别——三条全写成「难得」就等于没分档。'
+                    + '这三档是同一把尺子的三段，不是三种措辞：写「难得」「要凑巧」「得凑齐几个条件」'
+                    + '也还是在说少见或罕见，别把罕见的事说成「常见的一种」，也别把必然发生的事说成「偶尔」；'
+                    + '拿不准某个词算哪一档时，直接写「常见 / 少见 / 罕见」这三个词本身。'
+                    + '它是倾向不是概率，不要在文字里露出按比例分配的意思。');
                 lines.push('走向是参考，不是白名单：玩家可能走出规划外的收尾，那时不要硬掰回大纲，'
                     + '方向大致对就算这条，完全对不上就让它自然收尾。');
                 // 2026-11-23 危晓：用户在界面上逐条填过的走向是硬要求，不能删、不能改方向
@@ -1857,6 +2203,17 @@
                     lines.push('第一条仍然是期望结局（标 expect）；条数还不够时，你自己补足其他走向。');
                 }
                 return lines;
+            })(),
+            // 2026-11-23 需求 `20261123-2004`：节点收获。
+            // 必须放在走向那段之外——它原来嵌在走向的 IIFE 里，而那个 IIFE 在没有走向规格时会
+            // 直接 `return []`，于是「用户设了收获、模型却看不见」这套静默失效就出现了。
+            // 2026-11-24：文字本体搬到 gainPromptLines（01-const），与链节点页共用一份。
+            ...(() => {
+                const fieldName = (function () {
+                    const spec = OUTLINE_SPEC_BY_TYPE[mainTypeLabel] || OUTLINE_SPEC_OTHER;
+                    return (spec && spec.progress && spec.progress.field) || '';
+                })();
+                return gainPromptLines(prefs && prefs.gains, fieldName, '');
             })(),
             // M6（2026-11-06）：「其他」是兜底类型，说明它和具体类型的两点不同，
             // 否则模型会照案件或战斗的样子硬凑，或者把自己另起的阶段塞进 structure。
@@ -1881,7 +2238,12 @@
             // 对没有骨架的类型来说，prompt 下面又写着「本次没有现成骨架示例」，
             // 同一份 prompt 里自相矛盾，模型只能瞎猜。现在这句收进「有骨架」分支。
             '【字段名必须逐字照用】键名一律用英文小写加下划线，不许改写成中文、不许自造同义词、不许增减层级。',
-            '示例里的值（事件名、人名、文本）都是上一件事留下来的，没有一个字能用，全部换成本次的内容。',
+            // 2026-11-24：骨架分两种形态——填满的示例（大部分类型）与只留结构的空骨架
+            // （案件推理、战斗冲突，见 skel.blank）。两种的约束方向一样，措辞不能混用。
+            ...(skel && skel.blank
+                ? ['下面骨架里留空的地方（"" 与 []）都要按每行 # 后面的提示填成本次的内容，'
+                    + '一个都不许空着交上来。']
+                : ['示例里的值（事件名、人名、文本）都是上一件事留下来的，没有一个字能用，全部换成本次的内容。']),
             '',
             // 骨架从这里引用单一真源（2026-11-04 A1）。以前这 53 行原样抄在本函数里，
             // 与顶层键清单、checkOutlineQuality 的必查集合各自独立，三处会慢慢漂移。
@@ -1892,25 +2254,53 @@
             // 没有专属示例的类型（「其他」、以及未配映射的自定义类型）只给字段清单，
             // 不拿别的类型的示例去硬套。2026-11-14 三期补齐后，只有兜底类型会走到这里。
             ...(skel
-                ? [
-                    '【结构照抄】下面是一条填好的完整示例，结构照抄，内容全部按本次事件重写。',
-                    '示例的主类型是「' + skel.mainLabel + '」，就是本次的类型，结构照它写。',
-                    '',
-                    '```yaml',
-                    skel.main,
-                    '```',
-                    '',
-                    skel.altTitle,
-                    skel.altTitle2,
-                    '',
-                    '```yaml',
-                    skel.alt,
-                    '```',
-                    '',
-                    skel.altDiff,
-                    skel.altHow,
-                    skel.altNote,
-                ]
+                ? (skel.blank
+                    ? [
+                        // 2026-11-24 危晓定：案件推理 / 战斗冲突 改成不给现成内容。
+                        // 骨架只留结构与字段，值全部是 "" 或 []，每一行用 # 说明这个字段该写什么。
+                        // 前后各说一遍——示例前说「怎么填」，示例后说「不许怎么糊」。
+                        '【结构照抄】下面这份骨架只给结构与字段，值一律留空，没有现成内容可以搬。',
+                        '每一行末尾 # 后面的文字是这个字段该写什么，把空值（"" 与 []）换成本次事件的内容。',
+                        '示例的主类型是「' + skel.mainLabel + '」，就是本次的类型，键名与层级照它写。',
+                        '',
+                        '```yaml',
+                        skel.main,
+                        '```',
+                        '',
+                        skel.altTitle,
+                        skel.altTitle2,
+                        '',
+                        '```yaml',
+                        skel.alt,
+                        '```',
+                        '',
+                        skel.altDiff,
+                        skel.altHow,
+                        skel.altNote,
+                        '',
+                        '再确认一遍：上面两份骨架里没有一个现成的内容能用。',
+                        '不许留着 "" 或 []，不许把 # 后面的说明抄进值里，不许删掉任何一个必填键，',
+                        '也不许把这一段骨架原样输出。',
+                    ]
+                    : [
+                        '【结构照抄】下面是一条填好的完整示例，结构照抄，内容全部按本次事件重写。',
+                        '示例的主类型是「' + skel.mainLabel + '」，就是本次的类型，结构照它写。',
+                        '',
+                        '```yaml',
+                        skel.main,
+                        '```',
+                        '',
+                        skel.altTitle,
+                        skel.altTitle2,
+                        '',
+                        '```yaml',
+                        skel.alt,
+                        '```',
+                        '',
+                        skel.altDiff,
+                        skel.altHow,
+                        skel.altNote,
+                    ])
                 : [
                     '本次主类型「' + mainTypeLabel + '」没有专属示例可照搬。',
                     '字段就按上面列出的那几行写，键名逐字照用；内层字段用英文小写下划线，',
@@ -2197,6 +2587,9 @@
             if (t === '案件推理') {
                 return {
                     main: built.main, alt: built.alt, mainLabel: '案件推理',
+                    // 2026-11-24 危晓定：这一类的骨架已改成「结构 + 空值 + 行注释」，不带现成内容，
+                    // 拼提示词时要换一套措辞（见 buildOutlineFormatSpec 里的 skel.blank 分支）。
+                    blank: true,
                     // 案件第二条的差别是 refute_by（误导项），战斗是 preparation（事先准备）。
                     // 两句说明按类型换，否则选了战斗的模型会看到「误导项怎么写」这段无关的话。
                     altTitle: '【误导项怎么写】上面第一条示例里所有节点都是真实线索。如果本次设计了误导性信息，',
@@ -2209,6 +2602,8 @@
             if (t === '战斗冲突') {
                 return {
                     main: built.main, alt: built.alt, mainLabel: '战斗冲突',
+                    // 2026-11-24：同上，已改成空骨架形态。
+                    blank: true,
                     altTitle: '【事先准备怎么写】上面第一条是遭遇战，没有准备阶段。如果这场战斗之前玩家有时间布置，',
                     altTitle2: '那么在 structure 里多写一个 preparation，五个子项写法照下例：',
                     altDiff: '两条示例的差别：第一条只有三个必填内层键，第二条多了 preparation、reinforcements、retreat、casualty。',
@@ -2223,11 +2618,15 @@
                 return {
                     main: built.main, alt: built.alt,
                     mainLabel: '谈判交涉',
-                    altTitle: '【中间人怎么写】上面第一条是两方直接对谈，没有第三方。如果这场谈判里有别人在两边递话，',
-                    altTitle2: '那么在 structure 里多写一个 intermediaries，每一方写姓名、立场、能做什么，照下例：',
-                    altDiff: '两条示例的差别：第一条只有两方直接谈，第二条多了 intermediaries，轮次也更长。',
-                    altHow: '两方直接谈就照第一条写；有第三方说合就照第二条写。没有中间人时整块不写，不要写空数组。',
-                    altNote: '（这两条只适用于谈判交涉：intermediaries 是谈判的内层字段，别的类型不必硬凑。）',
+                    // 2026-11-25 危晓定：十类骨架统一改成「结构 + 空值 + 行注释」，
+                    // 与案件 / 战斗同一形态，拼提示词走 buildOutlineFormatSpec 的 blank 分支。
+                    // 第二套不再示范「另一件事」，而是示范「可选块什么时候出现」。
+                    blank: true,
+                    altTitle: '【中间人怎么写】上面第一份骨架没有 intermediaries，是两方直接对谈。如果这场谈判里有别人在两边递话，',
+                    altTitle2: '那么在 structure 里照第二份那样多写一个 intermediaries，每一方写姓名、立场、能做什么：',
+                    altDiff: '两份骨架只差一处：第一份只到 agreement，第二份在末尾多一个 intermediaries 块。',
+                    altHow: '两方直接谈就照第一份写；有第三方说合才加 intermediaries，没有中间人时整块不写，不要写空数组。',
+                    altNote: '（这两份只适用于谈判交涉：intermediaries 是谈判的内层字段，别的类型不必硬凑。）',
                 };
             }
             // 二期 M10（2026-11-09）：生存危机。
@@ -2237,11 +2636,12 @@
                 return {
                     main: built.main, alt: built.alt,
                     mainLabel: '生存危机',
-                    altTitle: '【时间窗口怎么写】上面第一条只有三波威胁，节奏是短跑。如果这件事要熬两天以上，',
-                    altTitle2: '那么在 structure 里把 time_window 写得更具体，威胁也要分更多波，照下例：',
-                    altDiff: '两条示例的差别：第一条三夜三波狼，第二条两昼夜四波且每波都带新的取舍。',
-                    altHow: '几夜就能熬过去就照第一条写；要跨天、要一边撑一边做选择就照第二条写。',
-                    altNote: '（这两条只适用于生存危机：resources 五项封闭清单与 time_window 是生存的内层结构。）',
+                    blank: true,
+                    altTitle: '【时间窗口怎么写】上面第一份骨架的 time_window 只写什么时候结束，威胁波次也少。如果这件事要熬两天以上，',
+                    altTitle2: '那么照第二份把 time_window 的每一格都写具体（开始、结束、撑多久、取舍是什么），威胁也分成更多波：',
+                    altDiff: '两份骨架的差别：第二份的 time_window 四格俱全，threats 的波次更多，每一波都要能对上时间。',
+                    altHow: '几夜就能熬过去照第一份；要跨天、要一边撑一边做选择就照第二份写，别把 waves 留成空表。',
+                    altNote: '（这两份只适用于生存危机：resources 五项是封闭清单，time_window 是生存独有的内层结构。）',
                 };
             }
             // 二期 M11（2026-11-09）：探险探索。
@@ -2251,11 +2651,12 @@
                 return {
                     main: built.main, alt: built.alt,
                     mainLabel: '探险探索',
-                    altTitle: '【路线怎么写】上面一条是直上直下的井，地点之间只有一条路。',
-                    altTitle2: '如果这次探查有分岔（有的地必经、有的可绕），照下例把 route 写开：',
-                    altDiff: '两条示例的差别：第一条三处地点全必经，第二条四处地点里有一处可绕。',
-                    altHow: '一条道走到底就照第一条；有绕路、有可选地点就照第二条。',
-                    altNote: '（sites 的 id 从 1 连续编号，route 只能引用这些编号；discoveries 至少一条。）',
+                    blank: true,
+                    altTitle: '【路线怎么写】上面第一份骨架的 routes 只够直上直下走一趟，地点之间只有一条路。',
+                    altTitle2: '如果这次探查有分岔（有的地点必经、有的可绕），照第二份把 routes 的多条行走法都写开：',
+                    altDiff: '两份骨架的差别：第二份的 routes 至少写两条，一条必经、一条可绕，每条都要写要过什么。',
+                    altHow: '一条道走到底照第一份；有绕路、有可选地点就照第二份写。',
+                    altNote: '（sites 的 id 从 1 连续编号，routes 只能引用这些编号；discoveries 至少一条。）',
                 };
             }
             // 二期 M12（2026-11-09）：社交博弈。
@@ -2265,10 +2666,11 @@
                 return {
                     main: built.main, alt: built.alt,
                     mainLabel: '社交博弈',
-                    altTitle: '【场合怎么排】上面一条把博弈压在一个祠堂、一夜之内。',
-                    altTitle2: '如果这场博弈要跨几场场合、靠传言慢慢发酵，照下例把 occasions 铺开：',
-                    altDiff: '两条示例的差别：第一条三个场合都在一夜内，第二条三场酒席跨了三天。',
-                    altHow: '一夜之内能算清的照第一条；要跨天、靠传言推进的照第二条。',
+                    blank: true,
+                    altTitle: '【场合怎么排】上面第一份骨架把博弈压在一个场合、一夜之内。',
+                    altTitle2: '如果这场博弈要跨几场场合、靠传言慢慢发酵，照第二份把 occasions 与 rumours 都铺开：',
+                    altDiff: '两份骨架的差别：第二份的 occasions 不止一场（每场写清何时何地、赌注是什么），rumours 也多了一条。',
+                    altHow: '一夜之内能算清照第一份；要跨天、靠传言推进的照第二份。',
                     altNote: '（factions 每一方都必须有 leverage——没有把柄的社交只剩客套。）',
                 };
             }
@@ -2279,10 +2681,11 @@
                 return {
                     main: built.main, alt: built.alt,
                     mainLabel: '日常杂务',
-                    altTitle: '【验收怎么写】上面一条是送东西，交到人手上就完事。',
-                    altTitle2: '如果事情有明确的验收标准、还可能验收不过，照下例写 deliverable：',
-                    altDiff: '两条示例的差别：第一条验收是一句话，第二条要当面点清三样东西。',
-                    altHow: '办完就算的照第一条；要交付、要被人挑的照第二条。',
+                    blank: true,
+                    altTitle: '【验收怎么写】上面第一份骨架的 deliverable 只写交到手上就完事。',
+                    altTitle2: '如果事情有明确的验收标准、还可能验收不过，照第二份把 deliverable 与 complications 写细：',
+                    altDiff: '两份骨架的差别：第二份的 deliverable 要写明验收标准与被挑刺的点，complications 至少两条。',
+                    altHow: '办完就算的照第一份；要交付、要被人挑的照第二份。',
                     altNote: '（步骤一到三步就够，超过三步就说明这已经不是杂务了。）',
                 };
             }
@@ -2292,13 +2695,17 @@
                 return {
                     main: built.main, alt: built.alt,
                     mainLabel: '禁忌秘辛',
-                    altTitle: '【知情者怎么排】上面一条是全镇的集体沉默，知情者散在各行各业。',
-                    altTitle2: '如果禁忌压在一户人家里面、知情者少而代价重，照下例写：',
-                    altDiff: '两条示例的差别：第一条四个知情者、代价是被人找上门，第二条三个、代价是丢差事。',
-                    altHow: '涉及一镇一村的照第一条；压在一家之内、问错就待不下去的照第二条。',
+                    blank: true,
+                    altTitle: '【知情者怎么排】上面第一份骨架的知情者是散在各行各业的集体沉默。',
+                    altTitle2: '如果禁忌压在一户人家里面、知情者少而代价重，照第二份把 knowers 与 cover_up 写实：',
+                    altDiff: '两份骨架的差别：第二份的 knowers 更少、每个人的沉默原因都要写清，cover_up 多一层。',
+                    altHow: '涉及一镇一村照第一份；压在一家之内、问错就待不下去的照第二份。',
                     altNote: '（knowers 的沉默原因从给定的几个里选，不写「他不肯说」。）',
                 };
             }
+            // 2026-11-25：这一处曾是「禁忌秘辛」分支的重复定义（改骨架时误留了一份旧分支，
+            // 前一份已加 blank: true，这一份没有，永远走不到且含旧措辞）。review 发现后删除，
+            // 分支逻辑统一由上面那一处承担。
             // M14.5（2026-11-09）：NSFW 专属骨架。
             // 唯一吃参数的一类：段数按事件参数展开，同意与边界可开关。
             if (t === 'NSFW') {
@@ -2318,10 +2725,11 @@
             if (t === '追捕搜索') {
                 return {
                     main: built.main, alt: built.alt, mainLabel: '追捕搜索',
-                    altTitle: '【惊动过怎么写】上面一条是目标还没察觉，搜查照常进行。如果它已经被惊过一次，',
-                    altTitle2: '警戒拉满、会绕开搜过的地方，照下例把 alert 调高、把 search_grid 的覆盖写明：',
-                    altDiff: '两条示例的差别：第一条 alert 是 1、三片区域都还没搜过；第二条 alert 拉到 3，先搜过的那片要标出来。',
-                    altHow: '还没惊动就照第一条写；惊过了、它开始躲，照第二条把警戒与已搜区域写实。',
+                    blank: true,
+                    altTitle: '【惊动过怎么写】上面第一份骨架是目标还没察觉，警戒低、三片区域都还没搜。如果它已经被惊过一次，',
+                    altTitle2: '那么照第二份把 alert 调高、把 search_grid 的覆盖写明，先搜过的那片要标出来：',
+                    altDiff: '两份骨架的差别：第二份的 alert 是 3（第一份 1），search_grid 里先搜过的那片 searched 标 true、coverage 也更高。',
+                    altHow: '还没惊动照第一份写；惊过了、它开始躲，照第二份把警戒与已搜区域写实。',
                     altNote: '（alert 取 0-3、exposure 取 0-10 的整数，不写「较高」「危险」这类说法。）',
                 };
             }
@@ -2329,10 +2737,11 @@
             if (t === '灾难事故') {
                 return {
                     main: built.main, alt: built.alt, mainLabel: '灾难事故',
-                    altTitle: '【还在蔓延怎么写】上面一条是已经塌到底的废墟，要做的只是往外救人。',
-                    altTitle2: '如果灾害还在扩大（火没灭、水还在涨），照下例写 trigger 与 spread：',
-                    altDiff: '两条示例的差别：第一条是塌方已停、只计算救援窗口；第二条火还在烧，spread 要写清楚下一步会烧到哪。',
-                    altHow: '已经停下的灾照第一条写；还在扩大的照第二条，把蔓延方向与阻止它的代价写出来。',
+                    blank: true,
+                    altTitle: '【还在蔓延怎么写】上面第一份骨架是已经塌到底的废墟，要做的只是往外救人。',
+                    altTitle2: '如果灾害还在扩大（火没灭、水还在涨），照第二份把 spread 写细，并让 rescue_window 跟着往后排：',
+                    altDiff: '两份骨架的差别：第二份的 spread 要写清下一步烧到哪、多快，rescue_window 多一个窗口，secondary 也跟着加。',
+                    altHow: '已经停下的灾照第一份写；还在扩大的照第二份，把蔓延方向与阻止它的代价写出来。',
                     altNote: '（toll 记的是伤亡与损失，它不是推进刻度——别把它当成「死得越多越接近结束」。）',
                 };
             }
@@ -2340,10 +2749,11 @@
             if (t === '政治程序') {
                 return {
                     main: built.main, alt: built.alt, mainLabel: '政治程序',
-                    altTitle: '【程序被打断怎么写】上面一条是按规矩走完的推举，三房各自拉票。',
-                    altTitle2: '如果中途有人质疑程序本身不合法（票数作废、要重来），照下例写 stages 里多出的那一轮：',
-                    altDiff: '两条示例的差别：第一条三日走完三轮定人；第二条半路冒出质疑，要多走一轮核实才作得数。',
-                    altHow: '顺顺当当推人的照第一条；有人掀桌子、说这场从头就不算数的照第二条。',
+                    blank: true,
+                    altTitle: '【程序被打断怎么写】上面第一份骨架是按规矩走完的推举，几个阶段排到底就定人。',
+                    altTitle2: '如果中途有人质疑程序本身不合法（票数作废、要重来），照第二份在 stages 里多写一轮核实：',
+                    altDiff: '两份骨架的差别：第二份的 stages 多一轮，legitimacy 的 defect 要写出被质疑哪里不合法。',
+                    altHow: '顺顺当当推人的照第一份；有人掀桌子、说这场从头就不算数的照第二份。',
                     altNote: '（legitimacy 要写清凭什么算数：席位、票数、旧例；光有「多数人同意」不够。）',
                 };
             }
@@ -2351,10 +2761,11 @@
             if (t === '经营周期') {
                 return {
                     main: built.main, alt: built.alt, mainLabel: '经营周期',
-                    altTitle: '【添了人怎么写】上面一条是一个人守着的铺子，开销只有本钱与房租。',
-                    altTitle2: '如果已经添了帮工、添了牲口，开销压过利钱，照下例把 upkeep 与 cashflow 写开：',
-                    altDiff: '两条示例的差别：第一条只用三个集日回本；第二条要熬过一个结算周期，upkeep 里多了工钱与草料。',
-                    altHow: '一个人干的照第一条；养着人、要按月结账的照第二条。',
+                    blank: true,
+                    altTitle: '【添了人怎么写】上面第一份骨架是一个人手守的铺子，开销只有本钱与房租。',
+                    altTitle2: '如果已经添了帮工、添了牲口，开销压过利钱，照第二份把 upkeep、staffing 与 cashflow 写开：',
+                    altDiff: '两份骨架的差别：第二份的 staffing 有人，upkeep 里多了工钱与草料，cashflow 的缺口要写清多久能填上。',
+                    altHow: '一个人干的照第一份；养着人、要按月结账的照第二份。',
                     altNote: '（金额可以写带单位的口语数字，「三银盾」「半吊钱」都行，别为了整齐换算成铜板。）',
                 };
             }

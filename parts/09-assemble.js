@@ -232,11 +232,22 @@
         // 2026-11-22 真机修：原来它写在下面世界书那一层的 try 块里，第二层取不到，
         // 报 `corpusParts is not defined`，整段记忆被跳过——日志里只留一行 warn，很容易看漏。
         // 现在提到 try 外，第二层的纪要本地命中也用同一份语料。
+        // 2026-11-23：走向与节点收获也进语料。它们是用户亲手写的内容里
+        // 最可能带专名的一段（「时钟塔」「北岭」「王室禁卫军的暗纹」），
+        // 不进语料就匹配不到对应世界书条目与纪要——生成时写着这些东西，附加书却是空的。
+        const userEndings = (Array.isArray(prefs && prefs.endings) ? prefs.endings : [])
+            .map(e => [String((e && e.when) || '').trim(), String((e && e.result) || '').trim()]
+                .filter(Boolean).join(' '))
+            .filter(Boolean).join(' ');
+        const userGains = (Array.isArray(prefs && prefs.gains) ? prefs.gains : [])
+            .map(x => String(x || '').trim()).filter(Boolean).join(' ');
         const corpusParts = {
             recent: '',
             eventName: String((event && event.name) || (prefs && prefs.eventName) || '').trim(),
             hint: String((prefs && prefs.promptHint) || '').trim(),
             goal: String((prefs && prefs.goal) || '').trim(),
+            endings: userEndings,
+            gains: userGains,
         };
 
         // 第一层半：世界书设定。generateRaw 不自动带世界书，必须自己拼。
@@ -248,7 +259,8 @@
             const matchFloors = clampFloors(wbCfg.matchFloors);
             const matchChat = await collectRecentFloors(matchFloors);
             corpusParts.recent = matchChat;
-            const corpus = [corpusParts.recent, corpusParts.eventName, corpusParts.hint, corpusParts.goal]
+            const corpus = [corpusParts.recent, corpusParts.eventName, corpusParts.hint,
+                corpusParts.goal, corpusParts.endings, corpusParts.gains]
                 .filter(x => x).join('\n\n');
             const wb = await loadWorldBookContext({
                 corpus,

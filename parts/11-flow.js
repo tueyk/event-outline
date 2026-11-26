@@ -194,7 +194,12 @@
         who: '谁欠谁',
         what: '欠什么',
         spread: '扩散程度',
-        gain: '做什么会升',
+        // 2026-11-25 危晓定：gain 在正文里一律显示「收获」，与输入框、事件卡、进度区同词。
+        // 这张表后定义覆盖先定义，所以上面谈判段的 gain（能得到什么）与社交段的
+        // gain（做什么会升）在运行期都会被这一行顶掉——骨架里 shelters / reputation /
+        // upgrade 那几处既有 gain 的显示也跟着变成「收获」，这是有意的：
+        // 「做什么会升」只说了怎么拿、没说拿到什么，跟「收获」这条需求对不上。
+        gain: '收获',
         lose: '做什么会降',
         // ---- 二期 M13（2026-11-09）：日常杂务 ----
         steps: '步骤',
@@ -635,6 +640,8 @@
                 lines.push(`事件类型：${mainText}${subs.length ? '（兼 ' + subs.map(x => EVENT_TYPE_LABEL[x] || keyText(x)).join('、') + '）' : ''}`);
             }
         }
+        // 2026-11-23 危晓：删掉收获汇总段。gain 本来就挂在每一步下面，
+        // 步骤正文渲染时会带出「能得到什么：……」，再单列一遍是同一件事说两遍。
         // 2026-11-23 危晓：走向要在大纲里看得到。
         // 数据一直在（顶层 endings），只是展示层从没渲染过——他生成了五条走向，面板上一个字都没有。
         const endsRaw = Array.isArray(outline.endings) ? outline.endings : [];
@@ -1243,6 +1250,21 @@
         if (!context) throw new Error('未取到酒馆上下文');
         if (!context.chatId) throw new Error('请先打开一个对话');
 
+        // 2026-11-24 危晓定：事件链里期望结局改成必填。
+        // 没有它，这一环收在哪没人定；关掉 AI 补充又没手填走向时，这一环会一条走向都没有，链子就断了。
+        // 只校验用户确实要了的节点（类型或一句话填了），空节点不算。
+        {
+            const lack = (Array.isArray(nodePrefs) ? nodePrefs : [])
+                .map((w, i) => ({ i: i + 1, w }))
+                .filter(x => x.w && (String(x.w.primary || '').trim() || String(x.w.brief || '').trim()))
+                .filter(x => !String((x.w.prefs && x.w.prefs.goal) || '').trim())
+                .map(x => x.i);
+            if (lack.length) {
+                throw new Error('节点 ' + lack.join('、') + ' 还没写期望结局。'
+                    + '事件链里每一环都要写清收在哪，否则这一环的走向没法定、链子容易断——补上再生成。');
+            }
+        }
+
         // 破甲段按主类型拼（2026-11-09 危晓：不管是不是 NSFW 都要挂）。
         // 链骨架这一步还没定节点类型，看节点里有没有 NSFW：有就按 NSFW 加强，
         // 因为整条链里只要出现一次成人向节点，骨架这一步就该按那个基调写。
@@ -1257,19 +1279,20 @@
         const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL);
         const chain = parseChainSkeleton(raw);
 
-        // 节点数对不上时按请求的补/截，但不偷偷改模型的类型选择
+        // 2026-11-25 修：节点数按用户要的收敛。原来只有一句 problems 说明，
+        // 多出来的节点照样落进预览（真机「要 2 个生成出很多个」就是这么来的）。
         const want = chainNodeCountOf(nodeCount);
+        const fit = fitChainNodeCount(chain, want, nodePrefs);
+        const fixed = fit.chain;
         const problems = [];
-        if (chain.nodes.length !== want) {
-            problems.push(`模型给了 ${chain.nodes.length} 个节点，要求是 ${want} 个`);
-        }
-        const bad = checkChainSkeleton(chain);
+        for (const c of (fit.changes || [])) problems.push(c);
+        const bad = checkChainSkeleton(fixed);
         problems.push(...bad);
 
         // 用户指定了类型，但模型给了别的：提醒一句，让用户在预览里当场改回来。
         // 不拦——模型有时确实会发现用户选的类型不合适，但用户得知道它没照办。
         const wanted = (Array.isArray(nodePrefs) ? nodePrefs : []).slice(0, want);
-        chain.nodes.forEach((nd, i) => {
+        fixed.nodes.forEach((nd, i) => {
             const w = wanted[i];
             const wt = String((w && w.primary) || '').trim();
             const got = String((nd && nd.primary) || '').trim();
@@ -1282,7 +1305,7 @@
         // 合并规则不变——用户填了就用用户的，没填就用模型想的那一组；只是数据从 triggers 换成 endings，
         // 而且是「整组替换」而不是逐条对齐：用户为这个节点写了走向，就以他写的为准。
         const users = Array.isArray(nodePrefs) ? nodePrefs : [];
-        const flowNodes = Array.isArray(chain.nodes) ? chain.nodes : [];
+        const flowNodes = Array.isArray(fixed.nodes) ? fixed.nodes : [];
         flowNodes.forEach((nd, i) => {
             const w = users[i];
             const mine = (w && Array.isArray(w.endings))
@@ -1297,7 +1320,74 @@
             }));
         });
 
-        return { chain, raw, problems };
+        // 2026-11-25 危晓定：这一环只剩期望结局一条走向时，收尾走向一律固定成下一节点。
+        //
+        // 2026-11-26 危晓纠正判据：不能只看「用户手填了几条」。开了 AI 自动补充时，
+        // 手填 0 条是常态，走向会被补到目标条数，结果不止一条——那时程序若还按 0 条删，
+        // 模型补出来的走向会被整组覆盖成一条期望结局，「AI 自动补充」等于白开。
+        // 所以这里算的是**这一环最终会有几条**：
+        //   开关开着 → 目标条数（模型会补到这么多，至少包含期望结局那一条）；
+        //   开关关着 → 手填条数，再加期望结局那一条（没有手填就只有它）。
+        // 只有这个总数等于 1（也就是只剩期望结局一条）时，才把收尾钉死成下一节点。
+        flowNodes.forEach((nd, i) => {
+            const w = users[i];
+            const p = (w && w.prefs) || {};
+            const g = String(p.goal || '').trim();
+            const gt = String(p.goalTo || '').trim();
+            const isLast = i >= flowNodes.length - 1;
+            const ends = Array.isArray(nd.endings) ? nd.endings : [];
+            const toNext = isLast ? 'end' : String(i + 2);
+            // 手填几条：表达式与界面同源（两边都调 chainUserEndings，口径“结果必填才算一条”只在 01-const 定）。
+            // 但两边“数完怎么用”不同，这是有意的：
+            //   界面那边数完只看有没有手填的，有就放给用户选；
+            //   这里数完要再加上期望结局与 AI 自动补充会添出来的条数，合计只剩一条才钉死到下一节点。
+            // 听起来矛盾，是因为两边回答的不是同一个问题；别把它们“统一”成一套。
+            // 2026-11-26 危晓报「加了走向仍被固定」：界面只认手动填写的走向，这里也必须同步，
+            // 不能拿带 AI 自动补充的那份（usableUserEndings 会把自动补充的条也算进去）。
+            // 节点设置只有一种存法：nodePrefs[i].prefs（12-ui.js 里 __chainNodePrefs[i].prefs）。
+            // 以前这里写过 nodePrefs[i] 本体，因为当时误以为它也带 endings；实际上本体只有 primary/brief/endings，
+            // 不回去读顶层 endings，否则模型补的那份也会被当成用户手填。
+            const npSelf = (Array.isArray(nodePrefs) && nodePrefs[i]) ? nodePrefs[i] : null;
+            const npOwn = npSelf && npSelf.prefs && typeof npSelf.prefs === 'object' ? npSelf.prefs : null;
+            const mined = npOwn ? chainUserEndings(npOwn) : [];
+            // AI 自动补充开着时，模型会把手填的补到目标条数（目标条数含期望结局那一条）
+            const autoOn = p.endingsAuto !== false;
+            const v = String(p.endingsCount || '').trim();
+            const target = Math.max(1, Math.floor(Number({ '三条': 3, '四条': 4, '五条': 5 }[v] || v) || 3));
+            // 总数 = 用户手填的 + AI 自动补充会添出来的 + 期望结局那一条，一个都不重复算。
+            const planned = mined.length + 1 + (autoOn ? Math.max(0, target - (mined.length + 1)) : 0);
+            if (planned <= 1) {
+                const only = ends[0] || {};
+                nd.endings = [{
+                    when: String(only.when || '').trim() || '玩家按期望走通',
+                    result: String(only.result || '').trim() || g || '这一环按期望收尾',
+                    to: toNext,
+                    likelihood: String(only.likelihood || '').trim() || '常见',
+                    expect: true,
+                }];
+                return;
+            }
+            // 走向不止一条：模型给的整组留下，只在缺一条指向收尾去向时补期望结局那条。
+            // 2026-11-26 真机：链骨架里那条 to 指向收尾去向的走向全是 expect: false，
+            // 下一步生成事件时程序只好另造一条 expect，两边对不上。所以不管走到哪支，
+            // 最终都要把「to 等于收尾去向」的那一条标成 expect，其余一律不标。
+            if (gt) {
+                if (!ends.some(e => String((e && e.to) || '').trim() === gt)) {
+                    ends.unshift({
+                        when: '玩家按期望走通',
+                        result: g || '这一环按期望收尾',
+                        to: gt,
+                        likelihood: '常见',
+                        expect: true,
+                    });
+                }
+                ends.forEach((e) => {
+                    if (e && typeof e === 'object') e.expect = String(e.to || '').trim() === gt;
+                });
+            }
+            nd.endings = ends;
+        });
+        return { chain: fixed, raw, problems };
     }
 
 
@@ -1372,6 +1462,16 @@
             prefs: (() => {
                 const o = Object.assign({}, prefs);
                 delete o._groupMode;
+                // 2026-11-24 危晓：链节点的草稿要存「这个节点自己的参数」。
+                // 原来只做链级 prefs 的浅拷贝，于是单事件页残留的 gains 会冒充本节点的节点收获，
+                // 界面上看着像用户自己填错了。
+                const nodeOwn = (Array.isArray(prefs.__chainNodePrefs)
+                    ? ((prefs.__chainNodePrefs[pos - 1] || {}).prefs || null) : null);
+                if (nodeOwn && typeof nodeOwn === 'object') Object.assign(o, nodeOwn);
+                // 整条链的节点参数不跟着每个节点存一份：有了 nodeOwn 之后这份副本只是徒增体积
+                // （实测 15 个历史事件 149KB，大头在这里）。
+                delete o.__chainNodePrefs;
+                delete o.__chainNodes;
                 return o;
             })(),
             outline: parsed,
@@ -1493,6 +1593,32 @@
             const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL);
             step('解析模型返回的大纲');
             const { parsed, raw: rawText, quality } = parseOutline(raw);
+            // 节点收获（2026-11-23 需求 `20261123-2004`）：内容只能是用户写的，
+            // 模型只决定埋在哪一步。四条校验见 checkGainsFor。
+            if (quality && prefs) {
+                const gq = checkGainsFor(parsed, prefs);
+                // 2026-11-23 真机踩过：提示词里那段被嵌进走向的 IIFE，走向为空时整段没进 prompt，
+                // 模型一个字都没写，校验却照样报「找不到原文」。留一行日志，下次一眼看出是「模型没写」
+                // 还是「写了但收集不到」。
+                const wantN = (Array.isArray(prefs.gains) ? prefs.gains : [])
+                    .filter(x => String(x || '').trim()).length;
+                debug(`节点收获：用户设 ${wantN} 条，大纲里收到 ${gainsOf(parsed).length} 处`);
+                // 2026-11-23 危晓：收获的判定一律只写日志，不往生成页上放红字。
+                // 理由：这些判据都只能测「数量与编号」，测不了「意思对不对」，
+                // 摆在生成页上会让人以为生成坏了，而产出本身往往能用。
+                // error 用 warn 级（日志里更显眼一点），其余用 debug 级。
+                if (gq.errors.length) {
+                    warn('节点收获：' + gq.errors.join('；'));
+                }
+                if (gq.warns.length) {
+                    debug('节点收获提示：' + gq.warns.join('；'));
+                }
+                // 走向：用户手填的那几条有没有出现在输出里（只 warn，判不准）
+                const eq = checkAskedEndings(parsed, prefs);
+                if (eq.warns.length) {
+                    debug('走向对照：' + eq.warns.join('；'));
+                }
+            }
             // 模型没按骨架写字段名时点一句，方便判断是不是 prompt 需要再加压
             if (quality && quality.drift && quality.drift.length) {
                 warn(`字段名没有按骨架输出：${quality.drift.join('；')}（渲染层有容错，仍可正常显示）`);
@@ -2308,12 +2434,96 @@
      * 没声明（无骨架的类型、或 event_type 读不出主类型）保留原来的顺序探测，
      * 因为那部分类型还没有骨架，探测是当前唯一能给出进度的办法。
      */
+    /**
+     * 进度条目的通用字符串规整。
+     * 这两个小工具原先写成 progressItemsOf 里 `if (decl)` 块内的 const，
+     * 但「没有声明时按 objectives / phases 兜底探测」的那几段在同一个函数体内、块外，
+     * 那里也调 str()，走到兜底路径（自定义类型、类型读不出来）就抛 ReferenceError。
+     * 提到函数外，两条路径共用一份；块内保留 `const str = progressStr;` 两个别名。
+     */
+    function progressStr(v) {
+        return String(v === undefined || v === null ? '' : v).trim();
+    }
+
+    function progressJoin(pairs) {
+        return pairs
+            .map((pr) => progressStr(pr[1]) ? pr[0] + '：' + progressStr(pr[1]) : '')
+            .filter(Boolean)
+            .join('｜');
+    }
+
+    /**
+     * 进度单位的字段读法：每种进度字段的条目标签怎么取、详情怎么拼。
+     * 放在 progressItemsOf 外面——它是纯查表，跟具体大纲无关，也没用到闭包里的任何变量；
+     * 单独成函数以后，测试能直接把它抓进沙箱，不用连带整个 progressItemsOf。
+     */
+    function unitsForProgress() {
+        return {
+            rounds: {
+                title: '谈判回合', item: '回合', seq: 'round',
+                titleFor: (el) => progressStr(el.topic),
+                detailFor: (el) => progressJoin([['谈崩条件', el.break_point], ['散场冷却', el.cooldown]]),
+            },
+            threats: {
+                title: '威胁波次', item: '波次', seq: 'wave',
+                titleFor: (el) => progressStr(el.kind),
+                detailFor: (el) => progressJoin([['强度', el.intensity], ['间隔', el.interval]]),
+            },
+            sites: {
+                title: '地点进度', item: '地点', seq: 'id',
+                titleFor: (el) => progressStr(el.name),
+                detailFor: (el) => progressJoin([['机关', el.mechanism], ['阻拦', el.guard]]),
+            },
+            occasions: {
+                title: '场合进度', item: '场合', seq: 'id',
+                titleFor: (el) => progressStr(el.name),
+                detailFor: (el) => progressJoin([['何时何地', el.when_where], ['赌注', el.stake]]),
+            },
+            steps: {
+                title: '步骤进度', item: '步骤', seq: 'step',
+                titleFor: (el) => progressStr(el.what),
+                detailFor: (el) => progressJoin([['地点', el.where], ['期限', el.deadline]]),
+            },
+            knowers: {
+                title: '知情者进度', item: '知情者', seq: '',
+                titleFor: (el) => progressStr(el.name),
+                detailFor: (el) => progressJoin([['为何不说', el.silence], ['内情', el.detail]]),
+            },
+            search_grid: {
+                title: '搜索进度', item: '片区', seq: 'id',
+                titleFor: (el) => progressStr(el.area),
+                detailFor: (el) => progressJoin([['能盖住', el.coverage], ['空当', el.covered]]),
+            },
+            rescue_window: {
+                title: '救援窗口', item: '窗口', seq: 'id',
+                titleFor: (el) => progressStr(el.timing),
+                detailFor: (el) => progressJoin([['进入路线', el.route], ['所需', el.tool]]),
+            },
+            stages: {
+                title: '程序进度', item: '环节', seq: 'id',
+                titleFor: (el) => progressStr(el.name) || progressStr(el.what),
+                detailFor: (el) => progressJoin([['要办成什么', el.what], ['翻车点', el.risk]]),
+            },
+            cycle: {
+                title: '经营周期', item: '周期', seq: 'id',
+                titleFor: (el) => progressStr(el.what),
+                detailFor: (el) => progressJoin([['产出', el.output], ['投入', el.inputcost]]),
+            },
+        };
+    }
     function progressItemsOf(outline) {
         const o = outline || {};
 
         // M5（2026-11-06）：先看骨架有没有声明进度来源。
         // 声明了就以声明为准——这是 spec 化的第一步，以后加类型只往表里填一行，不改这个函数。
         const decl = progressSpecOf(mainTypeOfOutline(o));
+
+        // 2026-11-24（需求 `20261123-2004` 验收 9）：进度区每条下面要能看见「收获：…」。
+        // gain 是写在这一项自己身上的（骨架里就挂在进度单位的条目里），读不到就返回空串，
+        // 调用方据此整行不出现——不能塞个「无」，那等于把「这里本来没有收获」印到页面上。
+        const gainTextOf = (el) => (el && typeof el === 'object' && el.gain != null)
+            ? String(el.gain).trim()
+            : '';
 
         // 有声明：只认声明的那一个字段，读不出来就是没有进度，不往别的字段退。
         // 往别处退会让「战斗没写目标」变成「去读它并不存在的节点」，等于掩盖大纲缺陷。
@@ -2332,6 +2542,8 @@
                             id,
                             label: `${id}. ${n.type || ''} ${nodeText(n)}`.trim(),
                             trigger: nodeTrigger(n),
+                            // 2026-11-24 需求 `20261123-2004`：这一条上埋了收获就带上，没埋就是空串
+                            gain: gainTextOf(n),
                         };
                     }),
                 };
@@ -2355,6 +2567,8 @@
                             label: `${i + 1}. ${name}`,
                             // 达成条件是判断「算不算完成」的依据，计入时要看得见
                             detail: cond ? `达成：${cond}` + (fail ? `｜失败：${fail}` : '') : (fail ? `失败：${fail}` : ''),
+                            // 2026-11-24 需求 `20261123-2004`：这一条上埋了收获就带上，没埋就是空串
+                            gain: gainTextOf(x),
                         };
                     }),
                 };
@@ -2384,6 +2598,38 @@
                             id: i,
                             label: `${i + 1}. ${goal}`,
                             detail: (entry ? `从：${entry}` : '') + (exit ? `${entry ? '｜' : ''}到：${exit}` : ''),
+                            // 2026-11-24 需求 `20261123-2004`：这一条上埋了收获就带上，没埋就是空串
+                            gain: gainTextOf(st),
+                        };
+                    }),
+                };
+            }
+            // 2026-11-24（危晓拍板「补十种」）：按 progress.field 把其余十类进度单位补齐。
+            // 表里一条类型一格：seq 是编号键（空串表示这张表没有编号字段，按顺序补），
+            // detail 是标题下面那行小字，按顺序拼，读不出的键跳过。
+            // 只认 item 自己的字符串字段，读不出就不塞，不编造。
+            // titleFor / detailFor 是函数而不是数组字面量：外面那层单位表是普通 map，
+            // 里面再套 { } 会让 safe-edit 的括号计数判据误判（代码本身没错，是语法检查按字符串扫）。
+            const u = unitsForProgress()[decl.field];
+            if (u) {
+                const arr = innerField(o, decl.field);
+                if (!Array.isArray(arr) || !arr.length) return { kind: 'stage', title: u.title, items: [] };
+                return {
+                    kind: 'stage',
+                    title: u.title,
+                    legacy: decl.legacy,
+                    items: arr.map((x, i) => {
+                        const el = (x && typeof x === 'object') ? x : {};
+                        // 编号以表里写的为准：模型把 round 写成 1 起就是 1 起，读不出才按顺序补
+                        const rawNo = u.seq ? el[u.seq] : '';
+                        const num = /^\d+$/.test(progressStr(rawNo)) ? progressStr(rawNo) : String(i + 1);
+                        return {
+                            key: 'stage:' + decl.field + ':' + i,
+                            id: i,
+                            label: num + '. ' + (u.titleFor(el) || u.item),
+                            detail: u.detailFor(el),
+                        // 2026-11-24 需求 `20261123-2004`：这一条上埋了收获就带上，没埋就是空串
+                        gain: gainTextOf(x),
                         };
                     }),
                 };
@@ -2427,6 +2673,8 @@
                         id: i,
                         label: `${i + 1}. ${name}`,
                         detail: cond ? `达成：${cond}` + (fail ? `｜失败：${fail}` : '') : (fail ? `失败：${fail}` : ''),
+                        // 2026-11-24 需求 `20261123-2004`：这一条上埋了收获就带上，没埋就是空串
+                        gain: gainTextOf(x),
                     };
                 }),
             };
@@ -2447,6 +2695,8 @@
                         id: i,
                         label: `${i + 1}. ${goal}`,
                         detail: (entry ? `从：${entry}` : '') + (exit ? `${entry ? '｜' : ''}到：${exit}` : ''),
+                        // 2026-11-24 需求 `20261123-2004`：这一条上埋了收获就带上，没埋就是空串
+                        gain: gainTextOf(st),
                     };
                 }),
             };
@@ -2973,6 +3223,9 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
   padding:6px 10px;border-radius:8px;border:1px solid rgba(184,134,11,.45);
   background:#fffdf7;color:inherit;
   -webkit-appearance:none;appearance:none;
+  /* 2026-11-24 危晓：这个框的高度由脚本按内容算，不该出现滚动条。
+     兜底一条——高度算差一两像素时也不给它一条竖滚条。 */
+  overflow-y:hidden;
 }
 .eo-auto::placeholder{color:var(--eo-text-2);opacity:.55;}
 .eo-auto:focus{outline:2px solid rgba(184,134,11,.28);outline-offset:0;}

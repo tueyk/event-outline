@@ -22,7 +22,12 @@
         const fit = () => {
             try {
                 ta.style.height = 'auto';
-                const h = ta.scrollHeight;
+                // 2026-11-24 危晓报「只有一行内容也能滑动、右沿有滚动条」：
+                // scrollHeight 不含 border，而 .eo-auto / .eo-textarea 都是 border-box，
+                // 直接拿 scrollHeight 当 height，内容区就少了上下边框那 2px，
+                // 差这一点点浏览器立刻给一条竖向滚动条。把边框高度补回去。
+                const borderH = Math.max(0, ta.offsetHeight - ta.clientHeight);
+                const h = ta.scrollHeight + borderH;
                 if (h) ta.style.height = h + 'px';
                 return h;
             } catch (e) {
@@ -764,7 +769,7 @@
         nodes.forEach((n, i) => {
             const row = el('div', 'eo-chainnode');
 
-            const num = el('span', 'eo-chainnum', String(i + 1));
+            const num = el('span', 'eo-chainnum', String((n && n.idx != null) ? parseInt(n.idx, 10) : (i + 1)));
 
             // 主类型：只读展示（2026-11-09 危晓：链骨架预览处不能改事件类型，改为只读）。
             // 类型要在「各节点」配置里定（那里生成骨架前就能选，也是对模型的有效输入）；
@@ -1181,9 +1186,34 @@
                 // 2026-11-23 危晓定（需求 §6.3）：卡片上直接看出这件事件有几个收尾、含不含死局
                 const endsOf = Array.isArray(d.outline && d.outline.endings) ? d.outline.endings : [];
                 if (endsOf.length) {
-                    // 2026-11-23 危晓：必然不再单独勾选——只有一条走向时，它本身就是必然的
-                    meta.push(`${endsOf.length} 条走向` + (endsOf.length === 1 ? '（必然）' : ''));
+                    // 2026-11-23 危晓：必然不再单独勾选——只有一条走向时，它本身就是必然的。
+                    // 2026-11-25：卡片与节点框统一只显示条数，不再缀「必然」。
+                    meta.push(`${endsOf.length} 条走向`);
                 }
+                // 2026-11-23 需求 `20261123-2004`：节点收获几处，一眼能看出来
+                // （内联数，不调 gainsOf——卡片渲染在测试沙箱里跑，少一个桩就炸）
+                // 2026-11-23 晚：连带收出每处的编号，卡片上要做「你写的 / 模型落的」对照。
+                const gainGot = [];
+                {
+                    const st0 = (d.outline && d.outline.structure) || {};
+                    for (const f of ['nodes', 'objectives', 'rounds', 'threats', 'sites', 'occasions',
+                                     'steps', 'knowers', 'phases', 'search_grid', 'rescue_window',
+                                     'stages', 'cycle']) {
+                        const arr = st0[f];
+                        if (!Array.isArray(arr)) continue;
+                        arr.forEach((it, idx) => {
+                            const g = it && typeof it === 'object' ? String(it.gain || '').trim() : '';
+                            if (!g) return;
+                            gainGot.push({ at: (it.step || it.idx || (idx + 1)), text: g });
+                        });
+                    }
+                }
+                // 2026-11-24 危晓拍板：卡片上的 N 数「用户填了几条」，不是大纲里实际落了几处。
+                // 理由：这行字是提醒「你交代过 N 条、模型有没有写全」，写成实际处数就看不出漏写了。
+                // 对照块（你写的 / 模型落的）仍然用实际收上来的 gainGot，两件事分开算。
+                const gainAsked = Array.isArray(d.prefs && d.prefs.gains)
+                    ? d.prefs.gains.filter((x) => String(x || '').trim()).length : 0;
+                if (gainAsked || gainGot.length) meta.push(`收获 ${gainAsked || gainGot.length} 处`);
                 head.appendChild(el('span', 'eo-draft-meta', meta.join('　')));
                 // 2026-11-06 M4.1：没有骨架的类型，字段结构是模型自己发挥的，
                 // 与固定骨架对不上。标记出来，采用前提醒一次。
@@ -1197,6 +1227,9 @@
                     head.appendChild(tag);
                 }
                 item.appendChild(head);
+
+                // 2026-11-23 危晓：卡片上不放收获对照块（他要的是大纲里直接看），
+                // 对照信息由大纲正文承担——每步下面本来就有「能得到什么」。
 
                 if (d.brief) item.appendChild(el('div', 'eo-draft-brief', d.brief));
 
@@ -1530,7 +1563,9 @@
                 });
                 // 块头做成 summary：点空白处折叠/展开
                 const headRow = el('summary', 'eo-chaindraft-head-row');
-                headRow.appendChild(el('div', 'eo-chaindraft-head',
+                // 2026-11-24 危晓：这里原来用 div，块级元素会另起一行，
+                // 于是折叠三角（::before）单独一行、链名被挤到下一行。改成 span 就同行了。
+                headRow.appendChild(el('span', 'eo-chaindraft-head',
                     `事件链：${head.name || '（未命名）'}`
                     + `（${list.length}/${head.total || list.length} 个节点）`));
 
@@ -2140,7 +2175,7 @@
 
         const pressureRow = el('div', 'eo-row');
         pressureRow.appendChild(el('span', null, '时间压力'));
-        const pi = elAuto(null, prefs.__chainPressure, '可留空，例如：入夜前必须结束，天亮后猎户会进山');
+        const pi = elAuto(null, prefs.__chainPressure, '可留空；留空就按这条链的剧情自己定');
         pi.style.flex = '1';
         pi.addEventListener('input', () => {
             prefs.__chainPressure = pi.value;
@@ -2232,6 +2267,72 @@
      *
      * 填了的走向会原样进提示词（08-ooc 的 endings 段），模型只补足条数、补细节，不能删不能改方向。
      */
+    /**
+     * 节点收获（2026-11-23 需求 `20261123-2004`）。
+     *
+     * 2026-11-23 晚 危晓：去掉条数输入框，改成「加一条 / 删一条」——
+     * 条数只决定出现几个空框，而留空本来就不生成，那个数字没有意义。
+     * 也没有「AI 自动补充」：留空就是不要，模型只决定埋在哪一步。
+     */
+    function renderGenGains(prefs) {
+        if (!Array.isArray(prefs.gains)) prefs.gains = [];
+        const box = el('details', 'eo-nodetrig');
+        const sum = el('summary', 'eo-nodetrig-sum');
+        sum.appendChild(el('span', null, '节点收获'));
+        box.appendChild(sum);
+
+        const hint = el('div', 'eo-hint',
+            '埋在哪一步由模型按剧情定；给什么由你定——留空的不会生成，模型不会替你补。');
+        box.appendChild(hint);
+
+        const listBox = el('div');
+        const paint = () => {
+            listBox.innerHTML = '';
+            prefs.gains.forEach((g, i) => {
+                const row = el('div', 'eo-trig-line');
+                row.appendChild(el('span', 'eo-hint', String(i + 1)));
+                const inp = el('textarea', 'eo-auto');
+                inp.rows = 1;
+                inp.value = String(g || '');
+                inp.placeholder = '这一步能得到什么，例如：火系熟练度有提升';
+                autoGrow(inp);
+                inp.addEventListener('input', () => {
+                    prefs.gains[i] = inp.value;
+                    persistGenForm();
+                });
+                row.appendChild(inp);
+                const del = el('button', 'eo-btn eo-btn-del', '×');
+                del.type = 'button';
+                del.title = '删掉这条收获';
+                del.addEventListener('click', () => {
+                    prefs.gains.splice(i, 1);
+                    persistGenForm();
+                    paint();
+                });
+                row.appendChild(del);
+                listBox.appendChild(row);
+            });
+        };
+        paint();
+        box.appendChild(listBox);
+
+        const addRow = el('div', 'eo-row');
+        const add = el('button', 'eo-btn', '＋ 加一条收获');
+        add.type = 'button';
+        add.addEventListener('click', () => {
+            if (prefs.gains.length >= 5) {
+                log('节点收获最多 5 条');
+                return;
+            }
+            prefs.gains.push('');
+            persistGenForm();
+            paint();
+        });
+        addRow.appendChild(add);
+        box.appendChild(addRow);
+        return box;
+    }
+
     function renderGenEndings(prefs) {
         if (!Array.isArray(prefs.endings)) prefs.endings = [];
         const box = el('details', 'eo-nodetrig');
@@ -2445,9 +2546,36 @@
      * 老数据（只有 triggers）打开时一次性反填成走向——需求 §3.3：不兼容，但要给搬家，
      * 否则用户手上那几条链的衔接条件会静默消失。
      */
-    function renderNodeEndings(prefs, i, repaint) {
+    function renderNodeEndings(prefs, i, repaint, onCountChange) {
         const cur = prefs.__chainNodePrefs[i] || (prefs.__chainNodePrefs[i] = { primary: '', brief: '', prefs: null });
         if (!Array.isArray(cur.endings)) cur.endings = [];
+        // 2026-11-24 危晓：链节点也要能设走向数与 AI 自动补充。
+        // 数据写进节点自己的 prefs（endingsSpecOf 读的就是它）；同时把走向镜像回 prefs.endings，
+        // 「手填几条 / 期望一条 / AI 补几条」这笔账才算得出来。
+        if (!cur.prefs) cur.prefs = (typeof defaultPrefs === 'function') ? defaultPrefs() : {};
+        const sync = () => {
+            cur.prefs.endings = cur.endings.map(e => ({ ...e }));
+            persistGenForm();
+        };
+        // 2026-11-25 危晓：走向变了要立刻生效，不能等到切页才刷新。
+        // 原来只在 paint()（加/删走向）后调一次，改文字走的是 sync()，结果框里填了结果、
+        // 收尾去向那一行还是「固定接下一节点」，得切出去再回来才对。
+        // 输入框每敲一个字都走 sync，重画下拉会打断正在做的选择，
+        // 所以只等浏览器把这一轮输入处理完之后（setTimeout 0）再判，并且只在状态真的翻转时重画。
+        let fixedToShown = null;
+        const onCountChangeLater = () => {
+            if (typeof onCountChange !== 'function') return;
+            const nowFixed = chainUserEndings(cur).length === 0;
+            if (fixedToShown === null) { fixedToShown = nowFixed; return; }
+            if (nowFixed === fixedToShown) return;
+            fixedToShown = nowFixed;
+            setTimeout(() => {
+                try { onCountChange(); } catch (e) { log('收尾去向刷新失败：' + (e && e.message)); }
+            }, 0);
+        };
+        const syncAll = () => { sync(); onCountChangeLater(); };
+        sync();
+
         if (!cur.endings.length && Array.isArray(cur.triggers) && cur.triggers.length) {
             cur.endings = cur.triggers.map(t => ({
                 when: String((t && t.condition) || ''),
@@ -2456,7 +2584,23 @@
                 likelihood: '',
             }));
             delete cur.triggers;
-            persistGenForm();
+            sync();
+        }
+
+        // 2026-11-23 晚（危晓）：上一版节点框里挂着单事件的走向栏，它写的是 cur.prefs.endings ——
+        // 那套数据不被 buildPrefsBlock 输出、也不被 createChainSkeleton 合并，填了等于没填。
+        // 那栏已删，这里先把填过内容的搬进 cur.endings，否则用户之前写的走向会静默消失。
+        if (!usableUserEndings(cur).length) {
+            const legacy = (cur.prefs && Array.isArray(cur.prefs.endings)) ? usableUserEndings(cur.prefs) : [];
+            if (legacy.length) {
+                cur.endings = legacy.map(e => ({
+                    when: String(e.when || '').trim(),
+                    result: String(e.result || '').trim(),
+                    to: (e.to == null || String(e.to).trim() === '') ? 'end' : String(e.to).trim(),
+                    likelihood: String(e.likelihood || '').trim(),
+                }));
+                sync();
+            }
         }
 
         const n = chainNodeCountOf(prefs.__chainNodes);
@@ -2468,9 +2612,75 @@
         const box = el('details', 'eo-nodetrig');
         const filled = usableUserEndings(cur);
         const sum = el('summary', 'eo-nodetrig-sum',
-            '走向' + (filled.length ? `（${filled.length} 条${filled.length === 1 ? '，必然' : ''}）` : ''));
+            '走向' + (filled.length ? `（${filled.length} 条）` : ''));
         box.appendChild(sum);
-        box.appendChild(el('div', 'eo-hint', '这一环可能收在哪几处；其中一条可以接着进下一个节点。'));
+
+        // 2026-11-24 危晓：走向数与 AI 自动补充（原来只有单事件页有）。
+        const ctrlRow = el('div', 'eo-row');
+        ctrlRow.style.gap = '10px';
+        ctrlRow.style.alignItems = 'center';
+
+        const cnt = el('input', 'eo-input');
+        cnt.type = 'number';
+        cnt.min = '1';
+        cnt.step = '1';
+        cnt.style.width = '74px';
+        cnt.style.textAlign = 'center';
+        cnt.style.fontWeight = '600';
+        const legacyCount = { '三条': 3, '四条': 4, '五条': 5 }[String(cur.prefs.endingsCount || '').trim()];
+        const countNum = Math.max(1, Math.floor(Number(legacyCount || cur.prefs.endingsCount) || 3));
+        cur.prefs.endingsCount = String(countNum);
+        cnt.value = String(countNum);
+        cnt.title = '这一环一共几条走向，含期望结局那一条';
+        const readCnt = () => Math.max(1, Math.floor(Number(cnt.value) || 3));
+        cnt.addEventListener('input', () => {
+            cur.prefs.endingsCount = String(readCnt());
+            sync();
+            refreshCnt();
+        });
+        cnt.addEventListener('blur', () => { cnt.value = String(readCnt()); });
+        ctrlRow.appendChild(el('span', 'eo-hint', '目标条数'));
+        ctrlRow.appendChild(cnt);
+
+        const autoWrap = el('label', 'eo-hint');
+        autoWrap.style.display = 'inline-flex';
+        autoWrap.style.alignItems = 'center';
+        autoWrap.style.gap = '4px';
+        const autoChk = el('input');
+        autoChk.type = 'checkbox';
+        autoChk.checked = cur.prefs.endingsAuto !== false;
+        autoWrap.appendChild(autoChk);
+        autoWrap.appendChild(el('span', null, 'AI 自动补充至目标条数'));
+        autoWrap.title = '关掉之后，模型只写你手填的那几条，一个字不加；链里要留意别让这一环接不上下一个节点';
+        autoChk.addEventListener('change', () => {
+            cur.prefs.endingsAuto = autoChk.checked;
+            sync();
+            refreshCnt();
+        });
+        ctrlRow.appendChild(autoWrap);
+
+        const cntLabel = el('span', 'eo-hint', '');
+        ctrlRow.appendChild(cntLabel);
+        box.appendChild(ctrlRow);
+
+        // 手填 ≥1 条时按手填算，否则按目标条数；与单事件页同一口径
+        const refreshCnt = () => {
+            const filled = usableUserEndings(cur).length;
+            const auto = autoChk.checked;
+            if (!auto) {
+                cnt.disabled = true;
+                cntLabel.textContent = filled
+                    ? `（期望 1 条 + 已填 ${filled} 条，不补充）`
+                    : '（期望 1 条；没写走向，也不会补）';
+                return;
+            }
+            cnt.disabled = false;
+            const spec = endingsSpecOf(cur.prefs);
+            const target = spec && spec.n ? spec.n : 3;
+            const aiFill = Math.max(0, target - (filled + 1));
+            cntLabel.textContent = `（期望 1 条 + 已填 ${filled} 条 + AI 补 ${aiFill} 条 = ${target}）`;
+        };
+        refreshCnt();
 
         const listBox = el('div', 'eo-nodetrig-list');
         const paint = () => {
@@ -2486,7 +2696,7 @@
                 when.value = String(ed.when || '');
                 when.placeholder = '该结局的触发条件';
                 autoGrow(when);
-                when.addEventListener('input', () => { ed.when = when.value; persistGenForm(); });
+                when.addEventListener('input', () => { ed.when = when.value; syncAll(); });
                 l1.appendChild(when);
                 row.appendChild(l1);
 
@@ -2505,7 +2715,7 @@
                 res.value = String(ed.result || '');
                 res.placeholder = '该结局内容';
                 autoGrow(res);
-                res.addEventListener('input', () => { ed.result = res.value; persistGenForm(); });
+                res.addEventListener('input', () => { ed.result = res.value; syncAll(); });
                 l2.appendChild(res);
                 row.appendChild(l2);
 
@@ -2523,7 +2733,7 @@
                     if (String(ed.to) === String(ix)) o.selected = true;
                     sel.appendChild(o);
                 }
-                sel.addEventListener('change', () => { ed.to = sel.value; persistGenForm(); });
+                sel.addEventListener('change', () => { ed.to = sel.value; syncAll(); });
                 l3.appendChild(sel);
 
                 const del = el('button', 'eo-btn eo-btn-del', '×');
@@ -2531,7 +2741,7 @@
                 del.title = '删掉这条走向';
                 del.addEventListener('click', () => {
                     cur.endings.splice(ei, 1);
-                    persistGenForm();
+                    sync();
                     paint();
                 });
                 l3.appendChild(del);
@@ -2539,6 +2749,11 @@
 
                 listBox.appendChild(row);
             });
+            refreshCnt();
+            // 走向条数一变，上面那行「收尾去向」也要跟着重新判定能否自选
+            if (typeof onCountChange === 'function') {
+                try { onCountChange(); } catch (e) { log('收尾去向刷新失败：' + (e && e.message)); }
+            }
         };
         paint();
         box.appendChild(listBox);
@@ -2550,7 +2765,7 @@
             const nxt = others.includes(from + 1) ? String(from + 1)
                 : (others.length ? String(others[0]) : 'end');
             cur.endings.push({ when: '', result: '', to: nxt, likelihood: '常见' });
-            persistGenForm();
+            sync();
             paint();
         });
         addRow.appendChild(add);
@@ -2687,11 +2902,18 @@
             // 说明收进问号，与单事件页同一交互；留空说法统一成「不填就由模型来定」。
             const goalLab = makeSectionLabel('期望结局', null);
             goalLab.classList.add('eo-hint');
+            // 2026-11-24 危晓定：事件链里期望结局改成必填（生成时会拦，没填就报错指出第几个节点）。
+            {
+                const gStar = el('span', null, '*');
+                gStar.style.color = '#d9534f';
+                gStar.style.marginLeft = '2px';
+                goalLab.appendChild(gStar);
+                goalLab.title = '必填：这一环收在哪。只写这一条走向时，收尾去向会自动接到下一个节点';
+            }
             body.appendChild(goalLab);
             const goalIn = el('textarea', 'eo-input eo-textarea');
             goalIn.rows = 2;
             goalIn.placeholder = '到这一环结束时，玩家已确认兽崽是被人放出来的，但还不知道是谁';
-            // 2026-11-23 危晓定（需求 §6.1）：一句话说清它和走向的关系
             
             goalIn.value = cur.prefs.goal || '';
             goalIn.addEventListener('input', () => {
@@ -2699,9 +2921,79 @@
                 persistGenForm();
             });
             body.appendChild(goalIn);
-            // 2026-11-23 危晓：只选走向数不够，每个走向也要能自己写
-            body.appendChild(renderGenEndings(cur.prefs));
-
+            // 2026-11-25 危晓定：收尾去向改成三选一、默认接下一节点：
+            //   节点 N+1（默认，最后一节点没有这一项）/ 链到此结束 / 另指定某个节点。
+            //
+            // 2026-11-25 晚（危晓报「我手动加了一个走向并填了结果，收尾去向还是固定不能改」）：
+            // 原来的判据是「usableUserEndings(本节点).length <= 1」，即手填 0 条时也算「只剩期望结局」，
+            // 于是刚打开节点框、还没动手就先被锁住，加了一条走向也不解锁。期望结局不是一条可数的走向，
+            // 它永远存在；这里该看的是**用户手填了几条**：≥1 条就说明这一环不再是「单走向」，放给用户选。
+            const gtN = chainNodeCountOf(prefs.__chainNodes);
+            const isLastNode = i + 1 >= gtN;
+            const pickNext = isLastNode ? 'end' : String(i + 2);
+            // 期望结局收尾之后通向哪（goalTo）在这里不预先算：能不能改、默认去哪，全部在 fill() 里现数现写。
+            // 收尾去向能不能改，由 fill() 每次重画时现数，不在打开节点框时算一次（否则要切页回来才生效）。
+            // 2026-11-26：界面与生成侧的口径有意分开，别把两边“统一”：
+            //   界面=用户手填了几条（手填 ≥1 就放给用户选）；
+            //   生成侧=手填 + 期望结局 + AI 自动补充会添出来的合计数（11-flow.js）。
+            // 界面若也按合计算，开了自动补充的节点永远只剩“固定”一种形态，用户看不到也选不了去向。
+            const row = el('div', 'eo-row');
+            const fill = () => {
+                row.textContent = '';
+                // 每次重画都现数，不能用打开节点框时算好的值。
+                // 2026-11-26 危晓报「填了走向还是固定」：这里以前数节点对象的另一份 endings，
+                // 而走向栏写的是 cur.endings，两者只在 sync 时才镜像同步，于是刚填完的那条数不到，
+                // 行就被钉死了。现在直接数 cur.endings（与走向栏同一份），口径仍由 chainUserEndings 定：结果必填。
+                const pinned = chainUserEndings(cur).length === 0 && !isLastNode;
+                if (pinned) {
+                    // 还没写别的走向：去向由程序固定接下一节点，整行换成一句说明
+                    cur.prefs.goalTo = pickNext;
+                    row.appendChild(el('span', 'eo-hint',
+                        `收尾去向：节点 ${i + 2}`));
+                    return;
+                }
+                row.appendChild(el('span', 'eo-hint', '收尾去向'));
+                const gtSel = el('select', 'eo-sel');
+                const putTo = (v, lab) => {
+                    const o = el('option', null, lab);
+                    o.value = v;
+                    if (String(cur.prefs.goalTo || '').trim() === v) o.selected = true;
+                    gtSel.appendChild(o);
+                };
+                if (!isLastNode) putTo(pickNext, `节点 ${i + 2}（下一节点）`);
+                putTo('end', isLastNode ? '链到此结束（最后一节点）' : '链到此结束');
+                for (let k = 1; k <= gtN; k++) {
+                    if (k === i + 1) continue;
+                    if (k === i + 2) continue;
+                    putTo(String(k), `节点 ${k}`);
+                }
+                // 老数据没填过：默认值直接落进 prefs，界面显示什么就保存什么
+                if (!String(cur.prefs.goalTo || '').trim()) cur.prefs.goalTo = pickNext;
+                gtSel.title = '按期望结局收尾之后，这一环通向哪';
+                gtSel.addEventListener('change', () => {
+                    cur.prefs.goalTo = gtSel.value;
+                    persistGenForm();
+                });
+                row.appendChild(gtSel);
+            };
+            fill();
+            body.appendChild(row);
+            // 往下填走向时回来重画这一行：走向条数一变，能不能选就跟着变
+            const fillGoalTo = fill;
+            // 上一版把单事件的 renderGenEndings 也挂进来，节点框里于是出现两个「走向」栏；
+            // 而它写的是 cur.prefs.endings —— buildPrefsBlock 不输出这个键、createChainSkeleton 也不合并它，
+            // 填了等于没填。这里删掉，只留 renderNodeEndings。
+            // 2026-11-26 危晓报「填了走向收尾去向仍固定」：真因是两边数的不是同一份数据——
+            // 界面的走向栏写 cur.endings，而收尾去向那行数的是 cur.prefs.endings（只有 sync 时镜像过去）。
+            // 以 cur.endings 为准，两边就看同一份。
+            // 排版与单事件页对齐：期望结局 → 走向 → 桥段要求 → 额外要求。
+            body.appendChild(renderNodeEndings(prefs, i, repaint, fillGoalTo));
+            // 2026-11-25 危晓：节点框里要能填收获。
+            // 分工没变——「有什么收获」由用户写，「落在哪一步」仍旧由模型按剧情定；
+            // 链模式下区别只在于：填在哪个节点，收获就归哪个节点（这一环里得到什么）。
+            // 2026-11-24 那次把这栏摘掉，是因为当时按需求 §3 理解为「链节点不该有填写位」，
+            // 而且当时 cur.prefs 还是 null 会抛 TypeError；现在两条都不成立（cur.prefs 在上面已建好）。
+            body.appendChild(renderGenGains(cur.prefs));
             const hintLab = makeSectionLabel('桥段要求',
                 '一行一个桥段，多个桥段用换行分开。');
             hintLab.classList.add('eo-hint');
@@ -2727,17 +3019,12 @@
         // 放到这里的原因是节点数在这一屏就能定，填条件时已经知道有几个节点可以指向。
         // 存法：prefs.__chainNodePrefs[i].endings = [{when, result, to, likelihood}]，
         // 骨架生成后由 createChainSkeleton 合并——用户填了用他的，没填用模型给的。
-        body.appendChild(renderNodeEndings(prefs, i, repaint));
+        // 2026-11-23 晚：这一栏已挪到「期望结局」之后（与单事件页排版一致），此处不再重复渲染。
 
 
         // 该类型的整套事件参数
         if (cur.primary) {
-            // 每个节点一份独立的 prefs（第一次用该节点的类型默认值）
-            if (!cur.prefs) {
-                cur.prefs = Object.assign(defaultPrefs(), { eventMainType: cur.primary });
-                // 链级难度等级作为这个节点的初值
-                if (prefs[PREF_LEVEL_ITEM.key]) cur.prefs[PREF_LEVEL_ITEM.key] = prefs[PREF_LEVEL_ITEM.key];
-            }
+            // cur.prefs 已在上面建好，这里直接用；不再重复一段永远不执行的初始化。
             cur.prefs.eventMainType = cur.primary;
             const pbox = el('div', 'eo-chainnode-prefs');
             renderPrefsBlock(pbox, cur.prefs, {
@@ -2992,6 +3279,14 @@
         // 说明文字收进问号（与「事件参数」「参与者规模」同一交互），
         // 原来两三行常驻说明把这一屏撑得很挤。
         const goalSec = makeSectionLabel('期望结局', null);
+        // 2026-11-24 危晓定：单事件也必填，与链节点保持一致（生成时会拦，没填就报错）。
+        {
+            const gStar = el('span', null, '*');
+            gStar.style.color = '#d9534f';
+            gStar.style.marginLeft = '2px';
+            goalSec.appendChild(gStar);
+            goalSec.title = '必填：这个事件要收在哪；它本身就是走向里的第一条';
+        }
         page.appendChild(goalSec);
         const goalInput = el('textarea', 'eo-input eo-textarea');
         goalInput.rows = 3;
@@ -3004,6 +3299,9 @@
         // 上一轮把 renderGenEndings 挂到了链节点编辑器的 body 上（那里用的是 cur.prefs），
         // 单事件页压根没有这一行——他看着「没看到走向区」就是这个原因。
         page.appendChild(renderGenEndings(prefs));
+        // 2026-11-23 需求 `20261123-2004`：节点收获。只在单事件页出现——
+        // 链节点的埋点由模型按剧情分配，用户不控制，那里不该有输入框。
+        page.appendChild(renderGenGains(prefs));
 
         // 2026-11-22 危晓：这一栏从「建议」改成硬约束，名字跟着改。
         // 支持一行一个桥段，提示词那边会按行拆成编号列表给模型（08-ooc.js）
@@ -3348,6 +3646,13 @@
                     const d = el('div', 'eo-hint', it.detail);
                     d.style.marginLeft = '1.4em';
                     nb.appendChild(d);
+                }
+                // 2026-11-24 危晓（需求 `20261123-2004` 验收 9）：这一步埋了收获就单独一行写在下面，
+                // 没埋就整行不出现——空行会把「这里没有收获」也变成一条信息，读起来更乱。
+                if (it.gain) {
+                    const g = el('div', 'eo-hint', '收获：' + it.gain);
+                    g.style.marginLeft = '1.4em';
+                    nb.appendChild(g);
                 }
             }
             page.appendChild(nb);

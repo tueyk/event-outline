@@ -380,10 +380,15 @@
      *   ② 语料本身切 3–4 字 n-gram，按在纪要里的出现频率过滤掉没区分度的，再去纪要里查。
      */
     function corpusGrams(corpusParts) {
+        // 2026-11-23：走向与节点收获一并进来。它们是用户亲手写的、最可能带专名的两段
+        // （「时钟塔」「北岭」「王室禁卫军的暗纹」），不加就等于这些词匹配不到纪要。
+        // 最近楼层有意不进：楼层原文太长，3–4 字 n-gram 会被日常用语稀释。
         const raw = [
             corpusParts && corpusParts.eventName,
             corpusParts && corpusParts.hint,
             corpusParts && corpusParts.goal,
+            corpusParts && corpusParts.endings,
+            corpusParts && corpusParts.gains,
         ].filter(Boolean).join('\n');
         const clean = raw.replace(/\s+/g, '');
         const out = new Set();

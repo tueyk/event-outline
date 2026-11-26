@@ -1273,7 +1273,8 @@
         // 2026-11-22 修：这里原来用中文标签当键去取（corpus['最近楼层']），而 corpusParts 的键是
         // recent / eventName / hint / goal，取不到就一律显示 0 字——日志「扫描语料全 0」但实际有命中，
         // 就是这个 bug。改成标签与键配对，并按需求 §8 把没填的标出来。
-        const corpusLine = [['最近楼层', 'recent'], ['事件名', 'eventName'], ['框架提示', 'hint'], ['目的', 'goal']]
+        const corpusLine = [['最近楼层', 'recent'], ['事件名', 'eventName'], ['框架提示', 'hint'],
+            ['目的', 'goal'], ['走向', 'endings'], ['节点收获', 'gains']]
             .map(([label, k]) => {
                 const v = String(corpus[k] || '');
                 return `${label} ${v.length} 字${v ? '' : '（未填，已跳过）'}`;
