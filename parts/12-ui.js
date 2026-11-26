@@ -697,6 +697,107 @@
     }
 
     /** 链骨架预览这一块 */
+    /**
+     * 链级委托（2026-11-26 需求 4.32：1C / 1C-2 / 1C-3 / 1C-4）。
+     *
+     * 事件链上委托只在链级填一次，节点没有自己的委托——所以这里没有「节点级」输入框，
+     * 只有一张节点清单用来勾「这条委托覆盖哪几环」（不勾＝全部节点）。
+     * 2026-11-26 晚 危晓：位置在「链级设置」里（生成骨架之前就要能填），
+     * 所以落点是生成页参数 `prefs.__chainContract*`，不是骨架生成后的链草稿。
+     */
+    function renderChainContract(prefs) {
+        if (!prefs.__chainContract || typeof prefs.__chainContract !== 'object') prefs.__chainContract = {};
+        if (!Array.isArray(prefs.__chainContractCoverage)) prefs.__chainContractCoverage = [];
+        const save = () => persistGenForm();
+
+        const box = el('details', 'eo-nodetrig');
+        const sum = el('summary', 'eo-nodetrig-sum');
+        sum.appendChild(el('span', null, '委托'));
+        box.appendChild(sum);
+
+        // 2026-11-26 晚 危晓：勾选框要跟文字在同一行、在文字右边
+        const onRow = el('div', 'eo-row');
+        onRow.style.display = 'flex';
+        onRow.style.alignItems = 'center';
+        onRow.style.gap = '6px';
+        onRow.appendChild(el('span', null, '委托开关'));
+        const on = document.createElement('input');
+        on.type = 'checkbox';
+        on.checked = prefs.__chainContractOn === true;
+        on.style.width = '15px';
+        on.style.height = '15px';
+        on.style.margin = '0';
+        onRow.appendChild(on);
+
+        const listBox = el('div');
+        const paint = () => {
+            listBox.textContent = '';
+            if (prefs.__chainContractOn !== true) return;
+            for (const f of CONTRACT_FORM_FIELDS) {
+                const row = el('div', 'eo-row');
+                const lab = el('span', null, f.label);
+                // 2026-11-26 晚 危晓：必填项标红色星号
+                if (f.required === true) {
+                    const star = el('span', null, '*');
+                    star.style.color = '#d9534f';
+                    star.style.marginLeft = '1px';
+                    lab.appendChild(star);
+                    lab.title = '必填';
+                }
+                row.appendChild(lab);
+                const inp = el('input', 'eo-input');
+                inp.type = 'text';
+                inp.placeholder = f.hint || '';
+                inp.value = String(prefs.__chainContract[f.key] || '');
+                inp.addEventListener('input', () => {
+                    prefs.__chainContract[f.key] = inp.value;
+                    save();
+                });
+                row.appendChild(inp);
+                listBox.appendChild(row);
+            }
+            // 覆盖清单按「链级设置里填的节点数」列出来——这一步还没有骨架，拿不到节点类型
+            const nodeCount = chainNodeCountOf(prefs.__chainNodes);
+            if (nodeCount > 0) {
+                listBox.appendChild(el('div', 'eo-hint', '委托覆盖事件范围'));
+                for (let i = 0; i < nodeCount; i++) {
+                    const pos = i + 1;
+                    const n = (Array.isArray(prefs.__chainNodePrefs) ? prefs.__chainNodePrefs[i] : null) || {};
+                    const row = el('div', 'eo-row');
+                    row.style.display = 'flex';
+                    row.style.alignItems = 'center';
+                    row.style.gap = '6px';
+                    const chk = document.createElement('input');
+                    chk.type = 'checkbox';
+                    chk.style.width = '15px';
+                    chk.style.height = '15px';
+                    chk.style.margin = '0';
+                    chk.style.marginLeft = 'auto';
+                    chk.checked = prefs.__chainContractCoverage.map(x => parseInt(x, 10)).indexOf(pos) >= 0;
+                    chk.addEventListener('change', () => {
+                        const set = new Set(prefs.__chainContractCoverage.map(x => parseInt(x, 10)).filter(n2 => n2 > 0));
+                        if (chk.checked) set.add(pos); else set.delete(pos);
+                        prefs.__chainContractCoverage = Array.from(set).sort((a, b) => a - b);
+                        save();
+                    });
+                    row.appendChild(el('span', null,
+                        '第 ' + pos + ' 环：' + String((n && n.primary) || '（未定类型）')));
+                    row.appendChild(chk);
+                    listBox.appendChild(row);
+                }
+            }
+        };
+        on.addEventListener('change', () => {
+            prefs.__chainContractOn = on.checked === true;
+            save();
+            paint();
+        });
+        paint();
+        box.appendChild(onRow);
+        box.appendChild(listBox);
+        return box;
+    }
+
     function renderChainPreview(page) {
         const d = S.chainDraft;
         if (!d) return;
@@ -1618,9 +1719,8 @@
             page.appendChild(draftBox);
         }
 
-        // 不再 return：待选机制允许在事件进行中继续生成新的来比较，
-        // 只是「采用」时要先把当前这件事收掉
-        if (ev) page.appendChild(el('div', 'eo-sec', '再生成一个待选'));
+        // 2026-11-26 晚 危晓：这个区块标题删掉，待选卡片直接列出来即可
+        void ev;
     }
 
     /** 生成页：新建事件的表单与事件参数 */
@@ -2184,6 +2284,10 @@
         pressureRow.appendChild(pi);
         page.appendChild(pressureRow);
 
+        // 2026-11-26 需求 4.32：链级委托 + 覆盖清单。危晓 2026-11-26 晚报「链级设置里没有委托项」——
+        // 上一版挂在骨架生成后的预览里，而这一步（生成骨架之前）才是他要填的地方。
+        page.appendChild(renderChainContract(prefs));
+
         // ③ 各节点
         page.appendChild(el('div', 'eo-sec eo-sec-inline', '各节点'));
         page.appendChild(el('div', 'eo-hint',
@@ -2206,6 +2310,15 @@
         }
         btnGo.addEventListener('click', async () => {
             if (S.busy) return;
+            // 2026-11-26 晚 危晓：链级委托开着时，诉求与发布渠道必须填
+            if (prefs.__chainContractOn === true) {
+                const missReq = contractMissingRequired(prefs.__chainContract);
+                if (missReq.length) {
+                    opOut.className = 'eo-bad';
+                    opOut.textContent = '委托已开启，必填项没填：' + missReq.join('、') + '。填完再生成。';
+                    return;
+                }
+            }
             btnGo.disabled = true;
             btnGo.textContent = '正在生成链骨架…';
             opOut.className = 'eo-hint';
@@ -2274,6 +2387,73 @@
      * 条数只决定出现几个空框，而留空本来就不生成，那个数字没有意义。
      * 也没有「AI 自动补充」：留空就是不要，模型只决定埋在哪一步。
      */
+    /**
+     * 委托参数块（2026-11-26 需求 4.32，单事件页）。
+     *
+     * 单独一块、默认关（1B / 1B-2）：关着时提示词与产物都跟改动前一样。
+     * 七项的键与顺序读 CONTRACT_FORM_FIELDS，别在这里另写一份。
+     * 七项全空＝等于没开（P5①），生成时不会产出 contract。
+     */
+    function renderGenContract(prefs) {
+        if (!prefs.contract || typeof prefs.contract !== 'object') prefs.contract = {};
+        const box = el('details', 'eo-nodetrig');
+        const sum = el('summary', 'eo-nodetrig-sum');
+        sum.appendChild(el('span', null, '委托'));
+        box.appendChild(sum);
+
+        // 2026-11-26 晚 危晓：勾选框要跟文字在同一行、在文字右边
+        const onRow = el('div', 'eo-row');
+        onRow.style.display = 'flex';
+        onRow.style.alignItems = 'center';
+        onRow.style.gap = '6px';
+        onRow.appendChild(el('span', null, '委托开关'));
+        const on = document.createElement('input');
+        on.type = 'checkbox';
+        on.checked = prefs.contractOn === true;
+        on.style.width = '15px';
+        on.style.height = '15px';
+        on.style.margin = '0';
+        onRow.appendChild(on);
+
+        const listBox = el('div');
+        const paint = () => {
+            listBox.textContent = '';
+            if (prefs.contractOn !== true) return;
+            for (const f of CONTRACT_FORM_FIELDS) {
+                const row = el('div', 'eo-row');
+                const lab = el('span', null, f.label);
+                // 2026-11-26 晚 危晓：必填项标红色星号
+                if (f.required === true) {
+                    const star = el('span', null, '*');
+                    star.style.color = '#d9534f';
+                    star.style.marginLeft = '1px';
+                    lab.appendChild(star);
+                    lab.title = '必填';
+                }
+                row.appendChild(lab);
+                const inp = el('input', 'eo-input');
+                inp.type = 'text';
+                inp.placeholder = f.hint || '';
+                inp.value = String(prefs.contract[f.key] || '');
+                inp.addEventListener('input', () => {
+                    prefs.contract[f.key] = inp.value;
+                    persistGenForm();
+                });
+                row.appendChild(inp);
+                listBox.appendChild(row);
+            }
+        };
+        on.addEventListener('change', () => {
+            prefs.contractOn = on.checked === true;
+            persistGenForm();
+            paint();
+        });
+        paint();
+        box.appendChild(onRow);
+        box.appendChild(listBox);
+        return box;
+    }
+
     function renderGenGains(prefs) {
         if (!Array.isArray(prefs.gains)) prefs.gains = [];
         const box = el('details', 'eo-nodetrig');
@@ -3299,6 +3479,8 @@
         // 上一轮把 renderGenEndings 挂到了链节点编辑器的 body 上（那里用的是 cur.prefs），
         // 单事件页压根没有这一行——他看着「没看到走向区」就是这个原因。
         page.appendChild(renderGenEndings(prefs));
+        // 2026-11-26 需求 4.32：委托参数块，默认关，挂在走向之后
+        page.appendChild(renderGenContract(prefs));
         // 2026-11-23 需求 `20261123-2004`：节点收获。只在单事件页出现——
         // 链节点的埋点由模型按剧情分配，用户不控制，那里不该有输入框。
         page.appendChild(renderGenGains(prefs));
@@ -3413,6 +3595,15 @@
                 opOut.className = 'eo-bad';
                 opOut.textContent = '请先选择主类型：不同类型的事件有不同结构，不选无法生成。';
                 return;
+            }
+            // 2026-11-26 晚 危晓：委托开关开着时，诉求与发布渠道必须填，没填就不让生成
+            if (prefs.contractOn === true) {
+                const missReq = contractMissingRequired(prefs.contract);
+                if (missReq.length) {
+                    opOut.className = 'eo-bad';
+                    opOut.textContent = '委托已开启，必填项没填：' + missReq.join('、') + '。填完再生成。';
+                    return;
+                }
             }
             prefs.eventMainType = chosenMain;
             const name = String(nameInput.value || '').trim();

@@ -377,7 +377,7 @@
         '    route: ""                        # 往哪撤',
         '  casualty:',
         '    note: ""                         # 整体伤亡口径',
-        '    expect: ""                       # 预计会伤到什么程度',
+        '    forecast: ""                     # 预计会伤到什么程度',
     ].join('\n');
 
     // ---- 二期 M9（2026-11-09）：谈判交涉 ----
@@ -528,7 +528,7 @@
         '    route: ""                        # 往哪撤',
         '  casualty:',
         '    note: ""                         # 整体伤亡口径',
-        '    expect: ""                       # 预计会伤到什么程度',
+        '    forecast: ""                     # 预计会伤到什么程度',
     ].join('\n');
 
     // ---- 二期 M10（2026-11-09）：生存危机 ----
@@ -2160,7 +2160,9 @@
                     kind: 'map',
                     keys: ['condition', 'cost', 'route'],
                 },
-                casualty: { kind: 'map', keys: ['note', 'expect'] },
+                // 2026-11-26：伤亡这一格原先叫 expect，与走向的 expect（期望结局）同名不同义，
+                // 看代码容易串。改叫 forecast（预计伤亡）；老数据由 migrateCasualtyExpect 搬过来。
+                casualty: { kind: 'map', keys: ['note', 'forecast'] },
                 preparation: {
                     // M3：只有事先准备过的战斗才有。写成必填会逼模型给每场遭遇战硬凑物资清单。
                     kind: 'map',
@@ -4399,6 +4401,179 @@
     const FAB_EXPANDED = 44;      // 展开时边长
     const CHRONICLE_NAME = '纪要表';
 
+    // ---------------- 委托参数块（需求 4.32，2026-11-26 危晓定） ----------------
+    //
+    // 七项：委托人 / 诉求 / 报酬 / 验收 / 违约 + 凭据形式 + 发布渠道。
+    // 前五项沿用已有 CONTRACT_FIELDS 的键（09-assemble），后两项是这次新增的。
+    // 界面（单事件页、链级）、提示词、世界书条目三处都读这一张表，别各写一份。
+    const CONTRACT_FORM_FIELDS = [
+        { key: 'client', label: '委托人', hint: '谁发的活：个人、行会还是村庄' },
+        // 2026-11-26 晚 危晓：诉求与发布渠道是必填项，界面上标 *；开了委托块却没填就不让生成。
+        { key: 'request', label: '诉求', required: true, hint: '要办成什么，一句话' },
+        { key: 'reward', label: '报酬', hint: '多少、怎么付（先付/后付/分次）' },
+        { key: 'acceptance', label: '验收', hint: '凭什么东西交差（凭据、证词、回执）' },
+        { key: 'breach', label: '违约', hint: '做不成或做一半怎么算' },
+        { key: 'proof_form', label: '凭据形式', hint: '画押纸、木牌、信物' },
+        { key: 'channel', label: '发布渠道', required: true, hint: '公会板、私活、口头' },
+        // 2026-11-26 晚 危晓：委托参数再加一个自由填写项
+        { key: 'other', label: '其他', hint: '还想让模型知道的委托细节，可留空' },
+    ];
+
+    /** 把委托某一项压成一行可读文本（对象/数组也认，别把 [object Object] 写进条目） */
+    function contractFieldText(v) {
+        if (v == null) return '';
+        if (typeof v === 'string') return v.replace(/\s+/g, ' ').trim();
+        if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+        if (Array.isArray(v)) return v.map(contractFieldText).filter(Boolean).join('、');
+        if (typeof v === 'object') {
+            return Object.keys(v).map(function (k) {
+                const t = contractFieldText(v[k]);
+                return t ? (k + '：' + t) : '';
+            }).filter(Boolean).join('；');
+        }
+        return '';
+    }
+
+    /**
+     * 委托开关开着时，哪些必填项还没填。
+     * 2026-11-26 晚 危晓：诉求、发布渠道是必填，缺任意一项就不让生成。
+     * @returns {string[]} 缺的项的中文名
+     */
+    function contractMissingRequired(c) {
+        const miss = [];
+        for (const f of CONTRACT_FORM_FIELDS) {
+            if (f.required !== true) continue;
+            if (!contractFieldText(c && c[f.key])) miss.push(f.label);
+        }
+        return miss;
+    }
+
+    /** 七项全空＝等于没开（P5①：开但全空不产出 contract） */
+    function contractIsBlank(c) {
+        if (!c || typeof c !== 'object') return true;
+        for (const f of CONTRACT_FORM_FIELDS) {
+            if (contractFieldText(c[f.key])) return false;
+        }
+        return true;
+    }
+
+
+
+    /** 这份委托是否覆盖某一环（链级用；清单为空＝全部节点） */
+    function contractCoversNode(cd, pos) {
+        if (!cd || cd.contractOn !== true) return false;
+        const list = Array.isArray(cd.contractCoverage) ? cd.contractCoverage : [];
+        const p = parseInt(pos, 10);
+        if (!list.length) return true;
+        return list.map(function (x) { return parseInt(x, 10); }).indexOf(p) >= 0;
+    }
+
+    /** 当前这次生成委托块开着没有（单事件看草稿参数，链节点看链草稿） */
+    function contractOnNow() {
+        const p = (typeof S !== 'undefined' && S && S.draftPrefs) ? S.draftPrefs : null;
+        return !!((p && p.contractOn === true) || (p && p.__chainContractOn === true));
+    }
+
+    /**
+     * 关着时把 contract 从大纲里剥掉（验收第 3 条：关着时产物与改动前逐字一致）。
+     * 模型会自己写，不管它写在外层还是 structure 里，两处都要清。
+     */
+    function stripContractOf(outline) {
+        if (!outline || typeof outline !== 'object') return outline;
+        if (Object.prototype.hasOwnProperty.call(outline, 'contract')) delete outline.contract;
+        const st = outline.structure;
+        if (st && typeof st === 'object' && !Array.isArray(st)
+            && Object.prototype.hasOwnProperty.call(st, 'contract')) {
+            delete st.contract;
+        }
+        return outline;
+    }
+
+    /**
+     * 提示词里的委托段（单事件与链节点共用一份）。
+     * 只在用户开了委托块、且填了至少一项时才产出；七项全空返回空数组。
+     */
+    function contractPromptLines(c) {
+        if (contractIsBlank(c)) return [];
+        const lines = ['', '【委托（用户定好的委托纸，必须原样落进外层 contract）】'];
+        lines.push('这一环带一笔委托。把下面的事实写进外层 contract 的对应子键：'
+            + '金额、期限、报酬这些数字与条件原样沿用，不得换算、不得加码、不得替它编解释。'
+            + '正文里 NPC 提到这笔委托时，说法要与这里一致。');
+        lines.push('contract 是外层键，与 event_name 同级，不要写进 structure。');
+        for (const f of CONTRACT_FORM_FIELDS) {
+            const v = contractFieldText(c && c[f.key]);
+            if (v) lines.push('  · ' + f.label + '（' + f.key + '）：' + v);
+        }
+        lines.push('用户没填的项就省略，不要自己编一个补齐。');
+        return lines;
+    }
+
+    /**
+     * 世界书条目里的委托段（需求 4.32 1E）。
+     * 位置由调用方保证在状态卡之后、禁止事项之前；这里只管拼与截。
+     * 超预算时**只截这一段自己**，不去挤后面的阶段与内层摘要。
+     */
+    function contractEntryLine(c, budget) {
+        const parts = [];
+        for (const f of CONTRACT_FORM_FIELDS) {
+            const v = contractFieldText(c && c[f.key]);
+            if (v) parts.push(f.label + '：' + v);
+        }
+        if (!parts.length) return '';
+        const head = '约定条件：';
+        const limit = Math.max(40, parseInt(budget, 10) || 200);
+        let body = parts.join('；');
+        if (head.length + body.length > limit) {
+            body = body.slice(0, Math.max(20, limit - head.length - 1)) + '…';
+        }
+        return head + body;
+    }
+
+    /**
+     * 走向第一条必须是「期望结局」（expect: true）。
+     *
+     * 2026-11-26 真机：模型写了 3 条走向，一条都没标 expect，校验当场判
+     * 「这份大纲结构不完整：走向里没有一条标 expect」，事件卡在那里用不了。
+     * 提示词里那句话（「第一条写进 endings 并标 expect: true」）管不住模型——
+     * 按「约束要落在代码层」的口径，这里做兜底：第一条就是期望结局，没标就补上。
+     *
+     * @returns {boolean} 是否补标了
+     */
+    function ensureExpectEnding(outline) {
+        const o = outline || {};
+        const list = Array.isArray(o.endings) ? o.endings : null;
+        if (!list || !list.length) return false;
+        const has = list.some(e => e && (e.expect === true
+            || String(e.expect == null ? '' : e.expect).toLowerCase() === 'true'));
+        if (has) return false;
+        const first = list[0];
+        if (!first || typeof first !== 'object') return false;
+        first.expect = true;
+        return true;
+    }
+
+    /**
+     * 旧事件的 casualty.expect（预计伤亡）搬到 casualty.forecast（2026-11-26）。
+     *
+     * 为什么要改：走向里也有一个 expect，语义是「期望结局那条」；两处同名不同义，
+     * 读代码、写校验、改提示词时都容易串。改成 forecast 之后各叫各的。
+     * 老事件卡不过解析层，只有在读取时搬（healOutline 里调）。
+     *
+     * @returns {boolean} 是否搬了
+     */
+    function migrateCasualtyExpect(outline) {
+        const o = outline || {};
+        const st = o.structure || o;
+        const c = st && st.casualty;
+        if (!c || typeof c !== 'object' || Array.isArray(c)) return false;
+        if (c.forecast == null && c.expect != null) {
+            c.forecast = c.expect;
+            delete c.expect;
+            return true;
+        }
+        if (c.expect != null) delete c.expect;   // 两个都有：以新的为准
+        return false;
+    }
     // ==================== 1. 状态 ====================
     // 界面的可变状态只有这一个对象（评审 B2，2026-11-02 收口）。
     // 新增状态一律加在这里，别在文件各处分头 let——分头写过一次就散成十几处，
@@ -4668,6 +4843,8 @@
         if (!event) return event;
         // 旧事件卡的偏好字段（commissionLevel 等）迁移到新结构
         if (event.prefs) normalizePrefs(event.prefs);
+        // 2026-11-26：casualty 里的 expect（预计伤亡）改名 forecast，老数据在这里搬
+        if (event.outline) migrateCasualtyExpect(event.outline);
         // 质量判定规则变了（例如模型的节点正文键名是 points_to 而旧规则只认 info），
         // 旧结论可能已经不成立，按当前规则重判一次，避免红色警示一直挂着
         if (event.outline) event.parseQuality = checkOutlineQuality(event.outline);
@@ -8210,7 +8387,11 @@
         // 以后再加「不在参数表里的 per-type 设置」，必须一起加进这张表。
         for (const k of ['eventMainType', 'eventSubTypes', 'extra', 'goal', 'promptHint',
             PREF_LEVEL_ITEM.key,
-            'endings', 'endingsCount', 'endingsAuto', 'gains', 'goalTo']) {
+            'endings', 'endingsCount', 'endingsAuto', 'gains', 'goalTo',
+            // 2026-11-26 需求 4.32：委托块不在参数表里，同样必须进这张白名单，否则刷新就丢。
+            // 链级那三项也是生成页参数（链级设置里填），一起进。
+            'contractOn', 'contract',
+            '__chainContractOn', '__chainContract', '__chainContractCoverage']) {
             if (prefs && prefs[k] !== undefined) keep[k] = prefs[k];
         }
         byType[type] = keep;
@@ -8270,6 +8451,13 @@
         // 只存填了内容的那些——留空的不会生成，模型也不补。
         p.gains = [];
         p.endingsAuto = true;
+        // 2026-11-26 需求 4.32（1B-2 危晓定）：委托块默认关，用时手动开。
+        // 关着时提示词里一个字都不出现，产物与改动前一致。
+        p.contractOn = false;
+        p.contract = {};
+        p.__chainContractOn = false;
+        p.__chainContract = {};
+        p.__chainContractCoverage = [];
         return p;
     }
 
@@ -9057,6 +9245,21 @@
             }
         }
 
+        // 2026-11-26 需求 4.32（1C / 1C-2 / 1C-3）：链上的委托只在链级填一次，
+        // 节点没有自己的委托；这里按链级草稿里的覆盖清单判断「这一环吃不吃这份委托」。
+        // 清单为空＝全部节点（附录 A 的默认口径）。
+        {
+            const view = {
+                contractOn: prefs && prefs.__chainContractOn === true,
+                contractCoverage: Array.isArray(prefs && prefs.__chainContractCoverage)
+                    ? prefs.__chainContractCoverage : [],
+            };
+            if (contractCoversNode(view, pos)) {
+                const cl = contractPromptLines(prefs && prefs.__chainContract);
+                if (cl.length) { lines.push(''); lines.push(...cl); }
+            }
+        }
+
         // 上一环的结局
         //
         // 2026-11-26 真机取证（兰开斯特堡·第二卷，evt-20261126-111618 / evt-20261126-111719）：
@@ -9526,9 +9729,15 @@
                     lines.push(`条数：写 ${spec.n} 条（含期望结局那一条），一条不多一条不少。`
                         + '用户已经写的那几条必须原样保留，差额由你补足。');
                 }
-                lines.push('每条走向三项，其中只有 result 必写：result（这一环最后怎么收，写清结果与代价，一到两句就够，不要写成段落）；'
+                // 2026-11-26 真机（桦木沟林缘猎崽）：三条走向全都没标 expect，被校验判「结构不完整」。
+                // 根因是这一段距生成点最近、最具体，却只列了 result / when / likelihood 三项，
+                // 还写着「只有 result 必写」——前面【期望结局】段那句「标 expect: true」离这里一千多行，
+                // 模型按眼前这份清单写。字段清单必须把 expect 列进来并写明必写。
+                lines.push('每条走向四项：result（必写，这一环最后怎么收，写清结果与代价，一到两句就够，不要写成段落）；'
+                    + 'expect（期望结局那一条必须写 true，其余几条不写或写 false）；'
                     + 'when（什么局面下走这条）用户没写就由你按剧情补，补的时候要能当场判断；'
                     + 'likelihood（这条走向有多常发生）用户没选就由你按剧情定，也可以不标。');
+                lines.push('除 result 外，期望结局那条的 expect: true 同样必写——缺了它这份大纲会被判结构不完整，用不了。');
                 // 2026-11-23 危晓：常见程度不再只认「常见/少见/罕见」三个词，
                 // 但档位的意思必须固定——这条就是把放开之后的边界写清楚。
                 // 2026-11-25 危晓：这个字段的用词约束全部放在提示词这边，代码侧不做任何校验——
@@ -9563,6 +9772,9 @@
                 }
                 return lines;
             })(),
+            // 2026-11-26 需求 4.32：委托参数块。默认关，关着时这一段一个字都不进提示词；
+            // 七项全空同样不进（开了没填＝没开）。
+            ...contractPromptLines(prefs && prefs.contractOn === true ? prefs.contract : null),
             // 2026-11-23 需求 `20261123-2004`：节点收获。
             // 必须放在走向那段之外——它原来嵌在走向的 IIFE 里，而那个 IIFE 在没有走向规格时会
             // 直接 `return []`，于是「用户设了收获、模型却看不见」这套静默失效就出现了。
@@ -10162,6 +10374,18 @@
             parts.push('【最近剧情】');
             parts.push(ctxParts.recentChat);
         }
+        // 2026-11-26 晚 危晓：模型会把【最近剧情】里出现过的地名当成现成地名直接沿用。
+        // 真机：楼 1 的 E 级单写着「东边桦木沟」，结果链骨架、节点走向、节点事件全叫了「桦木沟」。
+        // 专名一旦出现在上下文里，最省事的做法就是抓它，所以这条必须写进上下文段本身——
+        // 三个入口（链骨架 / 链节点 / 单事件）共用这一份，写一次全覆盖。
+        if (parts.length) {
+            parts.push('【地名与专名】');
+            parts.push('上面剧情里出现过的地名、村名、人名，只有用户在本次要求里明确说要用、'
+                + '或本次剧情确实就发生在那里时才能沿用；需要一个新的地方，就自己起一个新名字，'
+                + '不要借用上面别的委托、别的任务里提过的地方名。');
+            parts.push('同一条事件链的各个节点，同一个地点必须用同一种叫法，'
+                + '不要一处叫「废村」、另一处又给它安一个村名。');
+        }
         return parts.join('\n\n') || '（无）';
     }
 
@@ -10397,6 +10621,10 @@
             ['reward', '报酬'],
             ['acceptance', '验收'],
             ['breach', '违约'],
+            // 2026-11-26 需求 4.32：委托表新增的两项
+            ['proof_form', '凭据形式'],
+            ['channel', '发布渠道'],
+            ['other', '其他'],
             ['subcontract', '转包'],
             ['scope', '范围'],
             ['authority', '支配关系'],
@@ -11409,7 +11637,7 @@
     }
 
     /** 规范化整份大纲：中文键转英文，冲突的记日志 */
-    function normalizeOutline(parsed) {
+    function normalizeOutline(parsed, opts) {
         if (!parsed || typeof parsed !== 'object') return parsed;
         // 2026-11-15：先清零宽字符，再做键名规范化——否则类型字符串带着看不见的字符
         parsed = stripZeroWidth(parsed);
@@ -11419,7 +11647,19 @@
             debug(`大纲键名规范化：改掉中文键 ${r.renamed} 个`
                 + (r.lost.length ? `，同名冲突合并 ${r.lost.length} 个（${r.lost.join('、')}）` : ''));
         }
-        return hoistOuterFromStructure(r.obj);
+        const hoisted = hoistOuterFromStructure(r.obj);
+        // 2026-11-26 需求 4.32（验收第 3 条）：委托开关关着时，产物与改动前逐字一致。
+        // 模型偶尔会自己写 contract——它写在外层会被上面的 hoist 留下，写进 structure 会被搬上来，
+        // 两种都在这里一并剥掉。开着时不动。
+        // 只在「刚生成完」这条路径上剥（调用方显式传 stripContract: true）。
+        // 2026-11-26 自审修：normalizeOutline 还被三处复用——读旧事件 heal、编辑原文保存、编辑预览，
+        // 那三处若也跟着剥，用户把一个带委托的旧事件重新解析一次、而此刻开关恰好关着，
+        // 已存的 contract 就被静默删掉了。
+        // 该不该剥由调用方按场景给：单事件看 contractOn、链节点看 __chainContractOn。
+        // 不传就退回 contractOnNow()（两个开关任一开着都算开），只给没有场景信息的入口兜底。
+        const onNow = (opts && typeof opts.contractOn === 'boolean') ? opts.contractOn : contractOnNow();
+        if (opts && opts.stripContract === true && !onNow) stripContractOf(hoisted);
+        return hoisted;
     }
 
     /**
@@ -11610,7 +11850,7 @@
         return o;
     }
 
-    function parseOutline(raw) {
+    function parseOutline(raw, opts) {
         const block = extractCodeBlock(raw, 'yaml') || extractCodeBlock(raw) || raw;
         // 2026-11-06 真机：模型有时把「推进路径/最少信息节点/参与角色」写在 YAML 块外面。
         // 那部分占全文近两成，只取 fence 内等于把它们全丢了。这里留一份尾巴给补丁解析。
@@ -11631,7 +11871,7 @@
         // 方案要求的是「要么合并，要么解析时就报错提示」，所以这里必须接上。
         const rawParsed = parseSimpleYaml(block);
         const dupKeys = (parseSimpleYaml.duplicatesOf ? parseSimpleYaml.duplicatesOf(rawParsed) : []);
-        const parsed = patchFromOutsideFence(normalizeOutline(rawParsed), tailText);
+        const parsed = patchFromOutsideFence(normalizeOutline(rawParsed, opts), tailText);
         // 撞名的键稍后并进 quality.warnings（quality 在下面几行才算出来）
         const hasYaml = !!extractCodeBlock(raw, 'yaml');
         // 2026-11-05 M2 评审：nodes 在 structure 里，按顶层读会恒为 0，
@@ -12326,6 +12566,18 @@
         // contract 的子键（外层，二期 M13 用到）
         giver: '委托人',
         reward: '报酬',
+        // 2026-11-26 需求 4.32：委托表的七项，缺一个展示大纲就露英文键名。
+        // 2026-11-26 真机实测：client / request / acceptance / breach 四个当时没补，
+        // 展示出来就是「client：桦木沟村村长」，而 报酬 / 凭据形式 是中文——同一段里两套写法。
+        client: '委托人',
+        request: '诉求',
+        acceptance: '验收',
+        breach: '违约',
+        subcontract: '转包',
+        status: '状态',
+        proof_form: '凭据形式',
+        channel: '发布渠道',
+        other: '其他',
         // ---- 二期 M14（2026-11-09）：禁忌秘辛 ----
         taboo: '禁忌',
         knowers: '知情者',
@@ -12426,6 +12678,7 @@
         note: '备注',
         // 2026-11-23：战斗「伤亡与俘虏」里的 expect 一直显示成英文键名
         expect: '预期结果',
+        forecast: '预计伤亡',
         reason: '阻碍理由',
         resolvable_by: '化解方式',
         info_known: '掌握的信息',
@@ -13251,6 +13504,10 @@
         lines.push(buildStateCard(event, statusOverride));
         if (round) lines.push(`盘点轮次：${round}`);
         const o = event.outline || {};
+        // 2026-11-26 需求 4.32（1E）：委托段固定在状态卡之后、禁止事项之前——它是模型下一楼
+        // 最需要遵守的约束，放后面会被整条 1500 字硬截吃掉。超预算只截这一段自己（200 字）。
+        const contractLine = contractEntryLine(o.contract, 200);
+        if (contractLine) lines.push(contractLine);
         // forbidden 在外层，直接读；characters 属于内层（2026-11-05 M2 评审 4.3）：
         // M2 之后它在 structure.characters，按顶层读恒为 undefined，世界书条目会缺一整块。
         if (o.forbidden) lines.push(`禁止事项：${typeof o.forbidden === 'string' ? o.forbidden : JSON.stringify(o.forbidden)}`);
@@ -13527,7 +13784,10 @@
         const prompt = buildChainNodePrompt(chain, nodeIdx, prefs,
             ctxParts.worldBook, buildOutlineContextText(ctxParts), prevExit);
         const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL);
-        const { parsed, raw: rawText, quality } = parseOutline(raw);
+        // 2026-11-26：生成结果才允许剥委托（关着时），读旧档与编辑原文不走这条；
+        // 链节点按链级开关判，不看单事件那个开关
+        const { parsed, raw: rawText, quality } = parseOutline(raw,
+            { stripContract: true, contractOn: !!(prefs && prefs.__chainContractOn) });
 
         // 2026-11-09 真机：两个节点全都被模型返回了空内容，扩展照样造出事件、写进存档，
         // 用户在列表里看到两条名字正常、内容全空的东西，直到展开才看见「结构不完整」。
@@ -13704,7 +13964,17 @@
             const prompt = buildOutlinePrompt(eventName, prefs, ctxParts.worldBook, buildOutlineContextText(ctxParts));
             const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL);
             step('解析模型返回的大纲');
-            const { parsed, raw: rawText, quality } = parseOutline(raw);
+            const { parsed, raw: rawText, quality } = parseOutline(raw,
+                { stripContract: true, contractOn: !!(prefs && prefs.contractOn) });
+            // 2026-11-26：链节点生成也有同样的问题，兜底一次。
+            if (ensureExpectEnding(parsed)) {
+                warn('走向：模型没给任何一条标 expect，已把第一条按「期望结局」补标。');
+            }
+            // 2026-11-26 真机（桦木沟林缘猎崽）：模型写了 3 条走向，一条都没标 expect，
+            // 校验判「结构不完整」，事件用不了。提示词管不住，这里代码兜底。
+            if (ensureExpectEnding(parsed)) {
+                warn('走向：模型没给任何一条标 expect，已把第一条按「期望结局」补标。');
+            }
             // 节点收获（2026-11-23 需求 `20261123-2004`）：内容只能是用户写的，
             // 模型只决定埋在哪一步。四条校验见 checkGainsFor。
             if (quality && prefs) {
@@ -16524,6 +16794,107 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
     }
 
     /** 链骨架预览这一块 */
+    /**
+     * 链级委托（2026-11-26 需求 4.32：1C / 1C-2 / 1C-3 / 1C-4）。
+     *
+     * 事件链上委托只在链级填一次，节点没有自己的委托——所以这里没有「节点级」输入框，
+     * 只有一张节点清单用来勾「这条委托覆盖哪几环」（不勾＝全部节点）。
+     * 2026-11-26 晚 危晓：位置在「链级设置」里（生成骨架之前就要能填），
+     * 所以落点是生成页参数 `prefs.__chainContract*`，不是骨架生成后的链草稿。
+     */
+    function renderChainContract(prefs) {
+        if (!prefs.__chainContract || typeof prefs.__chainContract !== 'object') prefs.__chainContract = {};
+        if (!Array.isArray(prefs.__chainContractCoverage)) prefs.__chainContractCoverage = [];
+        const save = () => persistGenForm();
+
+        const box = el('details', 'eo-nodetrig');
+        const sum = el('summary', 'eo-nodetrig-sum');
+        sum.appendChild(el('span', null, '委托'));
+        box.appendChild(sum);
+
+        // 2026-11-26 晚 危晓：勾选框要跟文字在同一行、在文字右边
+        const onRow = el('div', 'eo-row');
+        onRow.style.display = 'flex';
+        onRow.style.alignItems = 'center';
+        onRow.style.gap = '6px';
+        onRow.appendChild(el('span', null, '委托开关'));
+        const on = document.createElement('input');
+        on.type = 'checkbox';
+        on.checked = prefs.__chainContractOn === true;
+        on.style.width = '15px';
+        on.style.height = '15px';
+        on.style.margin = '0';
+        onRow.appendChild(on);
+
+        const listBox = el('div');
+        const paint = () => {
+            listBox.textContent = '';
+            if (prefs.__chainContractOn !== true) return;
+            for (const f of CONTRACT_FORM_FIELDS) {
+                const row = el('div', 'eo-row');
+                const lab = el('span', null, f.label);
+                // 2026-11-26 晚 危晓：必填项标红色星号
+                if (f.required === true) {
+                    const star = el('span', null, '*');
+                    star.style.color = '#d9534f';
+                    star.style.marginLeft = '1px';
+                    lab.appendChild(star);
+                    lab.title = '必填';
+                }
+                row.appendChild(lab);
+                const inp = el('input', 'eo-input');
+                inp.type = 'text';
+                inp.placeholder = f.hint || '';
+                inp.value = String(prefs.__chainContract[f.key] || '');
+                inp.addEventListener('input', () => {
+                    prefs.__chainContract[f.key] = inp.value;
+                    save();
+                });
+                row.appendChild(inp);
+                listBox.appendChild(row);
+            }
+            // 覆盖清单按「链级设置里填的节点数」列出来——这一步还没有骨架，拿不到节点类型
+            const nodeCount = chainNodeCountOf(prefs.__chainNodes);
+            if (nodeCount > 0) {
+                listBox.appendChild(el('div', 'eo-hint', '委托覆盖事件范围'));
+                for (let i = 0; i < nodeCount; i++) {
+                    const pos = i + 1;
+                    const n = (Array.isArray(prefs.__chainNodePrefs) ? prefs.__chainNodePrefs[i] : null) || {};
+                    const row = el('div', 'eo-row');
+                    row.style.display = 'flex';
+                    row.style.alignItems = 'center';
+                    row.style.gap = '6px';
+                    const chk = document.createElement('input');
+                    chk.type = 'checkbox';
+                    chk.style.width = '15px';
+                    chk.style.height = '15px';
+                    chk.style.margin = '0';
+                    chk.style.marginLeft = 'auto';
+                    chk.checked = prefs.__chainContractCoverage.map(x => parseInt(x, 10)).indexOf(pos) >= 0;
+                    chk.addEventListener('change', () => {
+                        const set = new Set(prefs.__chainContractCoverage.map(x => parseInt(x, 10)).filter(n2 => n2 > 0));
+                        if (chk.checked) set.add(pos); else set.delete(pos);
+                        prefs.__chainContractCoverage = Array.from(set).sort((a, b) => a - b);
+                        save();
+                    });
+                    row.appendChild(el('span', null,
+                        '第 ' + pos + ' 环：' + String((n && n.primary) || '（未定类型）')));
+                    row.appendChild(chk);
+                    listBox.appendChild(row);
+                }
+            }
+        };
+        on.addEventListener('change', () => {
+            prefs.__chainContractOn = on.checked === true;
+            save();
+            paint();
+        });
+        paint();
+        box.appendChild(onRow);
+        box.appendChild(listBox);
+        return box;
+    }
+
     function renderChainPreview(page) {
         const d = S.chainDraft;
         if (!d) return;
@@ -17445,9 +17816,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
             page.appendChild(draftBox);
         }
 
-        // 不再 return：待选机制允许在事件进行中继续生成新的来比较，
-        // 只是「采用」时要先把当前这件事收掉
-        if (ev) page.appendChild(el('div', 'eo-sec', '再生成一个待选'));
+        // 2026-11-26 晚 危晓：这个区块标题删掉，待选卡片直接列出来即可
+        void ev;
     }
 
     /** 生成页：新建事件的表单与事件参数 */
@@ -18011,6 +18381,10 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         pressureRow.appendChild(pi);
         page.appendChild(pressureRow);
 
+        // 2026-11-26 需求 4.32：链级委托 + 覆盖清单。危晓 2026-11-26 晚报「链级设置里没有委托项」——
+        // 上一版挂在骨架生成后的预览里，而这一步（生成骨架之前）才是他要填的地方。
+        page.appendChild(renderChainContract(prefs));
+
         // ③ 各节点
         page.appendChild(el('div', 'eo-sec eo-sec-inline', '各节点'));
         page.appendChild(el('div', 'eo-hint',
@@ -18033,6 +18407,15 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         }
         btnGo.addEventListener('click', async () => {
             if (S.busy) return;
+            // 2026-11-26 晚 危晓：链级委托开着时，诉求与发布渠道必须填
+            if (prefs.__chainContractOn === true) {
+                const missReq = contractMissingRequired(prefs.__chainContract);
+                if (missReq.length) {
+                    opOut.className = 'eo-bad';
+                    opOut.textContent = '委托已开启，必填项没填：' + missReq.join('、') + '。填完再生成。';
+                    return;
+                }
+            }
             btnGo.disabled = true;
             btnGo.textContent = '正在生成链骨架…';
             opOut.className = 'eo-hint';
@@ -18101,6 +18484,73 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
      * 条数只决定出现几个空框，而留空本来就不生成，那个数字没有意义。
      * 也没有「AI 自动补充」：留空就是不要，模型只决定埋在哪一步。
      */
+    /**
+     * 委托参数块（2026-11-26 需求 4.32，单事件页）。
+     *
+     * 单独一块、默认关（1B / 1B-2）：关着时提示词与产物都跟改动前一样。
+     * 七项的键与顺序读 CONTRACT_FORM_FIELDS，别在这里另写一份。
+     * 七项全空＝等于没开（P5①），生成时不会产出 contract。
+     */
+    function renderGenContract(prefs) {
+        if (!prefs.contract || typeof prefs.contract !== 'object') prefs.contract = {};
+        const box = el('details', 'eo-nodetrig');
+        const sum = el('summary', 'eo-nodetrig-sum');
+        sum.appendChild(el('span', null, '委托'));
+        box.appendChild(sum);
+
+        // 2026-11-26 晚 危晓：勾选框要跟文字在同一行、在文字右边
+        const onRow = el('div', 'eo-row');
+        onRow.style.display = 'flex';
+        onRow.style.alignItems = 'center';
+        onRow.style.gap = '6px';
+        onRow.appendChild(el('span', null, '委托开关'));
+        const on = document.createElement('input');
+        on.type = 'checkbox';
+        on.checked = prefs.contractOn === true;
+        on.style.width = '15px';
+        on.style.height = '15px';
+        on.style.margin = '0';
+        onRow.appendChild(on);
+
+        const listBox = el('div');
+        const paint = () => {
+            listBox.textContent = '';
+            if (prefs.contractOn !== true) return;
+            for (const f of CONTRACT_FORM_FIELDS) {
+                const row = el('div', 'eo-row');
+                const lab = el('span', null, f.label);
+                // 2026-11-26 晚 危晓：必填项标红色星号
+                if (f.required === true) {
+                    const star = el('span', null, '*');
+                    star.style.color = '#d9534f';
+                    star.style.marginLeft = '1px';
+                    lab.appendChild(star);
+                    lab.title = '必填';
+                }
+                row.appendChild(lab);
+                const inp = el('input', 'eo-input');
+                inp.type = 'text';
+                inp.placeholder = f.hint || '';
+                inp.value = String(prefs.contract[f.key] || '');
+                inp.addEventListener('input', () => {
+                    prefs.contract[f.key] = inp.value;
+                    persistGenForm();
+                });
+                row.appendChild(inp);
+                listBox.appendChild(row);
+            }
+        };
+        on.addEventListener('change', () => {
+            prefs.contractOn = on.checked === true;
+            persistGenForm();
+            paint();
+        });
+        paint();
+        box.appendChild(onRow);
+        box.appendChild(listBox);
+        return box;
+    }
+
     function renderGenGains(prefs) {
         if (!Array.isArray(prefs.gains)) prefs.gains = [];
         const box = el('details', 'eo-nodetrig');
@@ -19126,6 +19576,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         // 上一轮把 renderGenEndings 挂到了链节点编辑器的 body 上（那里用的是 cur.prefs），
         // 单事件页压根没有这一行——他看着「没看到走向区」就是这个原因。
         page.appendChild(renderGenEndings(prefs));
+        // 2026-11-26 需求 4.32：委托参数块，默认关，挂在走向之后
+        page.appendChild(renderGenContract(prefs));
         // 2026-11-23 需求 `20261123-2004`：节点收获。只在单事件页出现——
         // 链节点的埋点由模型按剧情分配，用户不控制，那里不该有输入框。
         page.appendChild(renderGenGains(prefs));
@@ -19240,6 +19692,15 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
                 opOut.className = 'eo-bad';
                 opOut.textContent = '请先选择主类型：不同类型的事件有不同结构，不选无法生成。';
                 return;
+            }
+            // 2026-11-26 晚 危晓：委托开关开着时，诉求与发布渠道必须填，没填就不让生成
+            if (prefs.contractOn === true) {
+                const missReq = contractMissingRequired(prefs.contract);
+                if (missReq.length) {
+                    opOut.className = 'eo-bad';
+                    opOut.textContent = '委托已开启，必填项没填：' + missReq.join('、') + '。填完再生成。';
+                    return;
+                }
             }
             prefs.eventMainType = chosenMain;
             const name = String(nameInput.value || '').trim();

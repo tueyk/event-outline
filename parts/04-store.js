@@ -143,6 +143,8 @@
         if (!event) return event;
         // 旧事件卡的偏好字段（commissionLevel 等）迁移到新结构
         if (event.prefs) normalizePrefs(event.prefs);
+        // 2026-11-26：casualty 里的 expect（预计伤亡）改名 forecast，老数据在这里搬
+        if (event.outline) migrateCasualtyExpect(event.outline);
         // 质量判定规则变了（例如模型的节点正文键名是 points_to 而旧规则只认 info），
         // 旧结论可能已经不成立，按当前规则重判一次，避免红色警示一直挂着
         if (event.outline) event.parseQuality = checkOutlineQuality(event.outline);

@@ -747,7 +747,7 @@
     }
 
     /** 规范化整份大纲：中文键转英文，冲突的记日志 */
-    function normalizeOutline(parsed) {
+    function normalizeOutline(parsed, opts) {
         if (!parsed || typeof parsed !== 'object') return parsed;
         // 2026-11-15：先清零宽字符，再做键名规范化——否则类型字符串带着看不见的字符
         parsed = stripZeroWidth(parsed);
@@ -757,7 +757,19 @@
             debug(`大纲键名规范化：改掉中文键 ${r.renamed} 个`
                 + (r.lost.length ? `，同名冲突合并 ${r.lost.length} 个（${r.lost.join('、')}）` : ''));
         }
-        return hoistOuterFromStructure(r.obj);
+        const hoisted = hoistOuterFromStructure(r.obj);
+        // 2026-11-26 需求 4.32（验收第 3 条）：委托开关关着时，产物与改动前逐字一致。
+        // 模型偶尔会自己写 contract——它写在外层会被上面的 hoist 留下，写进 structure 会被搬上来，
+        // 两种都在这里一并剥掉。开着时不动。
+        // 只在「刚生成完」这条路径上剥（调用方显式传 stripContract: true）。
+        // 2026-11-26 自审修：normalizeOutline 还被三处复用——读旧事件 heal、编辑原文保存、编辑预览，
+        // 那三处若也跟着剥，用户把一个带委托的旧事件重新解析一次、而此刻开关恰好关着，
+        // 已存的 contract 就被静默删掉了。
+        // 该不该剥由调用方按场景给：单事件看 contractOn、链节点看 __chainContractOn。
+        // 不传就退回 contractOnNow()（两个开关任一开着都算开），只给没有场景信息的入口兜底。
+        const onNow = (opts && typeof opts.contractOn === 'boolean') ? opts.contractOn : contractOnNow();
+        if (opts && opts.stripContract === true && !onNow) stripContractOf(hoisted);
+        return hoisted;
     }
 
     /**
@@ -948,7 +960,7 @@
         return o;
     }
 
-    function parseOutline(raw) {
+    function parseOutline(raw, opts) {
         const block = extractCodeBlock(raw, 'yaml') || extractCodeBlock(raw) || raw;
         // 2026-11-06 真机：模型有时把「推进路径/最少信息节点/参与角色」写在 YAML 块外面。
         // 那部分占全文近两成，只取 fence 内等于把它们全丢了。这里留一份尾巴给补丁解析。
@@ -969,7 +981,7 @@
         // 方案要求的是「要么合并，要么解析时就报错提示」，所以这里必须接上。
         const rawParsed = parseSimpleYaml(block);
         const dupKeys = (parseSimpleYaml.duplicatesOf ? parseSimpleYaml.duplicatesOf(rawParsed) : []);
-        const parsed = patchFromOutsideFence(normalizeOutline(rawParsed), tailText);
+        const parsed = patchFromOutsideFence(normalizeOutline(rawParsed, opts), tailText);
         // 撞名的键稍后并进 quality.warnings（quality 在下面几行才算出来）
         const hasYaml = !!extractCodeBlock(raw, 'yaml');
         // 2026-11-05 M2 评审：nodes 在 structure 里，按顶层读会恒为 0，

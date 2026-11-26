@@ -123,6 +123,10 @@
             ['reward', '报酬'],
             ['acceptance', '验收'],
             ['breach', '违约'],
+            // 2026-11-26 需求 4.32：委托表新增的两项
+            ['proof_form', '凭据形式'],
+            ['channel', '发布渠道'],
+            ['other', '其他'],
             ['subcontract', '转包'],
             ['scope', '范围'],
             ['authority', '支配关系'],

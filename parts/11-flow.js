@@ -214,6 +214,18 @@
         // contract 的子键（外层，二期 M13 用到）
         giver: '委托人',
         reward: '报酬',
+        // 2026-11-26 需求 4.32：委托表的七项，缺一个展示大纲就露英文键名。
+        // 2026-11-26 真机实测：client / request / acceptance / breach 四个当时没补，
+        // 展示出来就是「client：桦木沟村村长」，而 报酬 / 凭据形式 是中文——同一段里两套写法。
+        client: '委托人',
+        request: '诉求',
+        acceptance: '验收',
+        breach: '违约',
+        subcontract: '转包',
+        status: '状态',
+        proof_form: '凭据形式',
+        channel: '发布渠道',
+        other: '其他',
         // ---- 二期 M14（2026-11-09）：禁忌秘辛 ----
         taboo: '禁忌',
         knowers: '知情者',
@@ -314,6 +326,7 @@
         note: '备注',
         // 2026-11-23：战斗「伤亡与俘虏」里的 expect 一直显示成英文键名
         expect: '预期结果',
+        forecast: '预计伤亡',
         reason: '阻碍理由',
         resolvable_by: '化解方式',
         info_known: '掌握的信息',
@@ -1139,6 +1152,10 @@
         lines.push(buildStateCard(event, statusOverride));
         if (round) lines.push(`盘点轮次：${round}`);
         const o = event.outline || {};
+        // 2026-11-26 需求 4.32（1E）：委托段固定在状态卡之后、禁止事项之前——它是模型下一楼
+        // 最需要遵守的约束，放后面会被整条 1500 字硬截吃掉。超预算只截这一段自己（200 字）。
+        const contractLine = contractEntryLine(o.contract, 200);
+        if (contractLine) lines.push(contractLine);
         // forbidden 在外层，直接读；characters 属于内层（2026-11-05 M2 评审 4.3）：
         // M2 之后它在 structure.characters，按顶层读恒为 undefined，世界书条目会缺一整块。
         if (o.forbidden) lines.push(`禁止事项：${typeof o.forbidden === 'string' ? o.forbidden : JSON.stringify(o.forbidden)}`);
@@ -1415,7 +1432,10 @@
         const prompt = buildChainNodePrompt(chain, nodeIdx, prefs,
             ctxParts.worldBook, buildOutlineContextText(ctxParts), prevExit);
         const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL);
-        const { parsed, raw: rawText, quality } = parseOutline(raw);
+        // 2026-11-26：生成结果才允许剥委托（关着时），读旧档与编辑原文不走这条；
+        // 链节点按链级开关判，不看单事件那个开关
+        const { parsed, raw: rawText, quality } = parseOutline(raw,
+            { stripContract: true, contractOn: !!(prefs && prefs.__chainContractOn) });
 
         // 2026-11-09 真机：两个节点全都被模型返回了空内容，扩展照样造出事件、写进存档，
         // 用户在列表里看到两条名字正常、内容全空的东西，直到展开才看见「结构不完整」。
@@ -1592,7 +1612,17 @@
             const prompt = buildOutlinePrompt(eventName, prefs, ctxParts.worldBook, buildOutlineContextText(ctxParts));
             const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL);
             step('解析模型返回的大纲');
-            const { parsed, raw: rawText, quality } = parseOutline(raw);
+            const { parsed, raw: rawText, quality } = parseOutline(raw,
+                { stripContract: true, contractOn: !!(prefs && prefs.contractOn) });
+            // 2026-11-26：链节点生成也有同样的问题，兜底一次。
+            if (ensureExpectEnding(parsed)) {
+                warn('走向：模型没给任何一条标 expect，已把第一条按「期望结局」补标。');
+            }
+            // 2026-11-26 真机（桦木沟林缘猎崽）：模型写了 3 条走向，一条都没标 expect，
+            // 校验判「结构不完整」，事件用不了。提示词管不住，这里代码兜底。
+            if (ensureExpectEnding(parsed)) {
+                warn('走向：模型没给任何一条标 expect，已把第一条按「期望结局」补标。');
+            }
             // 节点收获（2026-11-23 需求 `20261123-2004`）：内容只能是用户写的，
             // 模型只决定埋在哪一步。四条校验见 checkGainsFor。
             if (quality && prefs) {

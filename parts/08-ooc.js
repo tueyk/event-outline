@@ -851,7 +851,11 @@
         // 以后再加「不在参数表里的 per-type 设置」，必须一起加进这张表。
         for (const k of ['eventMainType', 'eventSubTypes', 'extra', 'goal', 'promptHint',
             PREF_LEVEL_ITEM.key,
-            'endings', 'endingsCount', 'endingsAuto', 'gains', 'goalTo']) {
+            'endings', 'endingsCount', 'endingsAuto', 'gains', 'goalTo',
+            // 2026-11-26 需求 4.32：委托块不在参数表里，同样必须进这张白名单，否则刷新就丢。
+            // 链级那三项也是生成页参数（链级设置里填），一起进。
+            'contractOn', 'contract',
+            '__chainContractOn', '__chainContract', '__chainContractCoverage']) {
             if (prefs && prefs[k] !== undefined) keep[k] = prefs[k];
         }
         byType[type] = keep;
@@ -911,6 +915,13 @@
         // 只存填了内容的那些——留空的不会生成，模型也不补。
         p.gains = [];
         p.endingsAuto = true;
+        // 2026-11-26 需求 4.32（1B-2 危晓定）：委托块默认关，用时手动开。
+        // 关着时提示词里一个字都不出现，产物与改动前一致。
+        p.contractOn = false;
+        p.contract = {};
+        p.__chainContractOn = false;
+        p.__chainContract = {};
+        p.__chainContractCoverage = [];
         return p;
     }
 
@@ -1698,6 +1709,21 @@
             }
         }
 
+        // 2026-11-26 需求 4.32（1C / 1C-2 / 1C-3）：链上的委托只在链级填一次，
+        // 节点没有自己的委托；这里按链级草稿里的覆盖清单判断「这一环吃不吃这份委托」。
+        // 清单为空＝全部节点（附录 A 的默认口径）。
+        {
+            const view = {
+                contractOn: prefs && prefs.__chainContractOn === true,
+                contractCoverage: Array.isArray(prefs && prefs.__chainContractCoverage)
+                    ? prefs.__chainContractCoverage : [],
+            };
+            if (contractCoversNode(view, pos)) {
+                const cl = contractPromptLines(prefs && prefs.__chainContract);
+                if (cl.length) { lines.push(''); lines.push(...cl); }
+            }
+        }
+
         // 上一环的结局
         //
         // 2026-11-26 真机取证（兰开斯特堡·第二卷，evt-20261126-111618 / evt-20261126-111719）：
@@ -2167,9 +2193,15 @@
                     lines.push(`条数：写 ${spec.n} 条（含期望结局那一条），一条不多一条不少。`
                         + '用户已经写的那几条必须原样保留，差额由你补足。');
                 }
-                lines.push('每条走向三项，其中只有 result 必写：result（这一环最后怎么收，写清结果与代价，一到两句就够，不要写成段落）；'
+                // 2026-11-26 真机（桦木沟林缘猎崽）：三条走向全都没标 expect，被校验判「结构不完整」。
+                // 根因是这一段距生成点最近、最具体，却只列了 result / when / likelihood 三项，
+                // 还写着「只有 result 必写」——前面【期望结局】段那句「标 expect: true」离这里一千多行，
+                // 模型按眼前这份清单写。字段清单必须把 expect 列进来并写明必写。
+                lines.push('每条走向四项：result（必写，这一环最后怎么收，写清结果与代价，一到两句就够，不要写成段落）；'
+                    + 'expect（期望结局那一条必须写 true，其余几条不写或写 false）；'
                     + 'when（什么局面下走这条）用户没写就由你按剧情补，补的时候要能当场判断；'
                     + 'likelihood（这条走向有多常发生）用户没选就由你按剧情定，也可以不标。');
+                lines.push('除 result 外，期望结局那条的 expect: true 同样必写——缺了它这份大纲会被判结构不完整，用不了。');
                 // 2026-11-23 危晓：常见程度不再只认「常见/少见/罕见」三个词，
                 // 但档位的意思必须固定——这条就是把放开之后的边界写清楚。
                 // 2026-11-25 危晓：这个字段的用词约束全部放在提示词这边，代码侧不做任何校验——
@@ -2204,6 +2236,9 @@
                 }
                 return lines;
             })(),
+            // 2026-11-26 需求 4.32：委托参数块。默认关，关着时这一段一个字都不进提示词；
+            // 七项全空同样不进（开了没填＝没开）。
+            ...contractPromptLines(prefs && prefs.contractOn === true ? prefs.contract : null),
             // 2026-11-23 需求 `20261123-2004`：节点收获。
             // 必须放在走向那段之外——它原来嵌在走向的 IIFE 里，而那个 IIFE 在没有走向规格时会
             // 直接 `return []`，于是「用户设了收获、模型却看不见」这套静默失效就出现了。
@@ -2802,6 +2837,18 @@
         if (ctxParts.recentChat) {
             parts.push('【最近剧情】');
             parts.push(ctxParts.recentChat);
+        }
+        // 2026-11-26 晚 危晓：模型会把【最近剧情】里出现过的地名当成现成地名直接沿用。
+        // 真机：楼 1 的 E 级单写着「东边桦木沟」，结果链骨架、节点走向、节点事件全叫了「桦木沟」。
+        // 专名一旦出现在上下文里，最省事的做法就是抓它，所以这条必须写进上下文段本身——
+        // 三个入口（链骨架 / 链节点 / 单事件）共用这一份，写一次全覆盖。
+        if (parts.length) {
+            parts.push('【地名与专名】');
+            parts.push('上面剧情里出现过的地名、村名、人名，只有用户在本次要求里明确说要用、'
+                + '或本次剧情确实就发生在那里时才能沿用；需要一个新的地方，就自己起一个新名字，'
+                + '不要借用上面别的委托、别的任务里提过的地方名。');
+            parts.push('同一条事件链的各个节点，同一个地点必须用同一种叫法，'
+                + '不要一处叫「废村」、另一处又给它安一个村名。');
         }
         return parts.join('\n\n') || '（无）';
     }
