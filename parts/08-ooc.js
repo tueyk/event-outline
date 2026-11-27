@@ -316,8 +316,10 @@
             pd('procrastinationCost', '拖延代价', '不当场决断的代价：拖得越久，对方准备越充分', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
         ],
 
-        // ---------- NSFW（18 项：8 通用 + 10 成人内容参数） ----------
-        // 隐藏三项：致死性、容错率、节奏结构（节奏由 curve 覆盖）。
+        // ---------- NSFW（16 项：8 通用 + 8 成人内容参数） ----------
+        // 2026-11-27 需求 4.37 §7（危晓定）：删掉露骨程度、用词尺度、同意与边界；
+        // 「节奏曲线」与「强度上限」合并成「强度节奏」；新增「行为类型」「对话风格」；
+        // 「收尾方式」改名「结束方式」、选项拉回情绪层。隐藏三项不变（致死性、容错率、节奏结构）。
         NSFW: [
             pd('castScale', '参与者规模', '这一场几个人。人数直接影响骨架里 participants 写几行', ['两人', '三人', '四人以上']),
             pd('linkPrevious', '与前事关联', '是否接续之前的关系与人情账', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
@@ -327,16 +329,14 @@
             pd('timeDuration', '时长', '这一场铺多久：一段、一夜、还是连着几天', ['宽松', '适中', '紧张'], '时间压力'),
             pd('timeoutConsequence', '超时后果', '时间耗尽时会怎样：各走各的、装作没发生、还是摊牌', ['无', '机会错过', '关系停在原地', '局势不可逆转'], '时间压力'),
             pd('procrastinationCost', '拖延代价', '拖一段的代价：话越说越少，机会越来越窄', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
-            pd('nsfwPhases', '阶段数', '这一类按阶段推进。段数决定骨架里给几段的位置，三到五段', ['3 段', '4 段', '5 段'], '成人内容参数'),
-            pd('nsfwConsent', '同意与边界', '打开时骨架里有一块「同意与边界」，要求写清能做、不能做、怎么确认。关掉则整块不出现。默认关——它是个安全闸，开着时模型每段都会先做一次合规判断', ['开（写这一块）', '关（不写这一块）'], '成人内容参数'),
-            pd('explicitLevel', '露骨程度', '档位不是「写多长」，是「写到哪一层」：点到为止只写关系与情绪，直白写到身体上到了哪一步，详尽加动作顺序与感官细节，露骨写到生理层面的具体反应', ['点到为止', '直白', '详尽', '露骨'], '成人内容参数'),
-            pd('wordingStyle', '用词尺度', '用词绕不绕。含蓄隐喻用身体之外的说法，直白不用隐喻绕开身体，粗俗用语照人物的口吻写', ['含蓄隐喻', '直白', '粗俗用语'], '成人内容参数'),
-            pd('dynamics', '主导关系', '这一场谁带节奏：我方、对方、交替、还是对等', ['我方主导', '对方主导', '交替', '对等'], '成人内容参数'),
+            pd('nsfwPhases', '阶段数', '这一类按阶段推进。段数决定骨架里给几段的位置，三到五段；选「自行设定」时生成器固定按 4 段写，不会自己加减', ['3 段', '4 段', '5 段'], '成人内容参数'),
+            pd('behaviorType', '行为类型', '这一场大致做什么。粗粒度定方向；具体写什么用「＋自定义」或生成页的桥段要求，这里不列清单', ['单一场景', '以某类为主', '多类叠加'], '成人内容参数'),
+            pd('dynamics', '主导方式', '这一场谁带节奏、怎么带', ['我方主导', '对方主导', '互相争夺', '强制', '服从', '调教'], '成人内容参数'),
+            pd('intensityPace', '强度节奏', '整场怎么推进，强度走到哪儿', ['缓慢升温', '直接开干', '多次高潮', '持续高强度', '间歇折磨', '中途中断或松弛回落'], '成人内容参数'),
+            pd('dialogStyle', '对话风格', '这一场说不说话、说什么。选「无对话」时对白那一栏写沉默里的声音', ['无对话', '喘息呻吟', '轻声求欢', '脏话命令', '羞辱崇拜'], '成人内容参数'),
             pd('tone', '情绪基调', '这一场的情绪底色，决定 phases.state 与 pacing 的写法', ['温柔亲密', '激烈', '挑逗玩味', '压抑克制', '支配服从'], '成人内容参数'),
             pd('privacy', '场景私密性', '完全私密没人会来，半公开可能被听见，随时可能被打断则要写清打断的代价', ['完全私密', '半公开', '随时可能被打断'], '成人内容参数'),
-            pd('curve', '节奏曲线', '整场的起伏形状：慢热渐入、直奔主题、多次起伏、中途中断', ['慢热渐入', '直奔主题', '多次起伏', '中途中断'], '成人内容参数'),
-            pd('intensityCap', '强度上限', '这一块写到哪里为止。同意开关开着时落 consent.cannot，关着时落 pacing.stop，两条路都要能落下', ['温和', '一般', '强烈', '极限'], '成人内容参数'),
-            pd('ending', '收尾方式', '结束后留下什么：余韵温存、事后疏离、留悬念、失控收场', ['余韵温存', '事后疏离', '留悬念', '失控收场'], '成人内容参数'),
+            pd('ending', '结束方式', '结束后留下什么，不写具体动作——动作走「＋自定义」或桥段要求', ['余韵', '疏离', '悬念', '失控收场'], '成人内容参数'),
         ],
 
         // ---------- 谈判交涉（14 项：11 通用 + 3 专属） ----------
@@ -830,6 +830,15 @@
         }
         const merged = Object.assign(defaultPrefs(), one);
         merged.eventMainType = type;
+        // 2026-11-27（需求 4.37 §7）：主导方式、结束方式换了档位，旧存档里的旧档位
+        // （「交替」「余韵温存」）已不在选项表内，读出来会被界面当成「＋ 自定义」并回填一句旧文案。
+        // 只抹这两个确切的旧值：用户手打的、设置页预存的自定义值一律保留，
+        // 不能按「不在选项表里」一刀切，那样会连手写内容一起删掉。
+        const LEGACY_PREF_VALUES = { dynamics: ['交替'], ending: ['余韵温存'] };
+        for (const k of Object.keys(LEGACY_PREF_VALUES)) {
+            const v = String(merged[k] == null ? '' : merged[k]).trim();
+            if (LEGACY_PREF_VALUES[k].indexOf(v) >= 0) merged[k] = PREF_AUTO_NEW;
+        }
         return merged;
     }
 
@@ -894,18 +903,9 @@
         for (const g of prefsAllDefs()) p[g.key] = PREF_AUTO_NEW;
         // 难度等级已经从参数表摘出去了，默认值仍要给，否则界面上读不到
         p[PREF_LEVEL_ITEM.key] = PREF_AUTO_NEW;
-        // 2026-11-15（需求 §5.2）：NSFW 十项的默认值按「更成人向」定，不沿用旧的隐含默认。
-        // 只在 NSFW 的表里可见，对别的类型没有影响。
-        p.nsfwPhases = PREF_AUTO_NEW;
-        p.nsfwConsent = '关（不写这一块）';   // 安全闸默认关：开着时模型每段先做一次合规判断
-        p.explicitLevel = '直白';             // 旧的隐含默认是含蓄，这里明确到直白
-        p.wordingStyle = '直白';
-        p.dynamics = '交替';
-        p.tone = PREF_AUTO_NEW;               // 基调交给模型按剧情定
-        p.privacy = '完全私密';
-        p.curve = '慢热渐入';
-        p.intensityCap = '强烈';
-        p.ending = '余韵温存';
+        // 2026-11-27（需求 4.37 §7）：NSFW 不再预设口味，默认值统一走上面那句铺底。
+        // 原先进这里覆盖过八项具体档（关／直白／直白／交替／完全私密／慢热渐入／强烈／余韵温存），
+        // 已全部撤掉；露骨程度、用词尺度、同意与边界三项参数本身随本次重整删除。
         p.eventMainType = EVENT_TYPE_DEFAULT;
         p.eventSubTypes = [];
         p.extra = '无';
@@ -1062,6 +1062,17 @@
         lines.push(`- 主类型：${hasMain ? main : '未指定，请根据当前剧情判断该事件属于哪一类'}`);
         // 「自行设定」在提示词里要写清楚是按什么推导，避免模型理解成「随便来」
         const autoText = autoByText(prefs);
+        // 2026-11-27 需求 4.37：参数层只写用户改过的项。
+        // 判定基准是 defaultPrefs() 铺出来的那一份，不是「自行设定」这四个字——
+        // 这样默认值本来就不是「自行设定」的项，没动过也同样不占一行。
+        // 测试会把本函数体单独抽进 new Function，那时取不到 defaultPrefs，
+        // 这里退回全量输出，保证其它测试的口径不变。
+        const basePrefs = (typeof defaultPrefs === 'function') ? defaultPrefs() : null;
+        const changed = (key) => {
+            if (!basePrefs) return true;
+            const cur = prefs[key] == null ? basePrefs[key] : prefs[key];
+            return String(cur == null ? '' : cur) !== String(basePrefs[key] == null ? '' : basePrefs[key]);
+        };
         const lv = String(prefs.difficultyLevel || '').trim();
         const useByLevel = autoText === PREF_AUTO_BY_LEVEL;
         // 难度等级已经不在 PREF_GROUPS 里了（2026-11-04 提到事件参数之上），
@@ -1069,15 +1080,23 @@
         {
             const lvVal = String(prefs[PREF_LEVEL_ITEM.key] || autoText).trim() || autoText;
             const lvCustom = customValueOf(prefs, PREF_LEVEL_ITEM.key);
-            lines.push(lvCustom && lvCustom === lvVal
-                ? `- 难度等级：${lvVal}（此项由用户手写，照此执行，不要用常见档位去替换或改写）`
-                : `- 难度等级：${lvVal}`);
+            if (basePrefs && !lvCustom && !changed(PREF_LEVEL_ITEM.key)) {
+                // 需求 4.37：难度没动过就不重复那句空话，改成一句有指向的说明
+                lines.push('- 难度等级：未指定，按当前剧情配一套合适的难度');
+            } else {
+                lines.push(lvCustom && lvCustom === lvVal
+                    ? `- 难度等级：${lvVal}（此项由用户手写，照此执行，不要用常见档位去替换或改写）`
+                    : `- 难度等级：${lvVal}`);
+            }
         }
         let curGroup = null;
         // 2026-11-06 M4.2：只把本次主类型用得上的参数写进提示词。
         // 以前这里遍历整张 PREF_GROUPS，选战斗时照样把「线索充足度/误导强度/隐藏环节/信息呈现」
         // 四条推理参数塞给模型——战斗事件被逼着去凑「误导强度」，这正是要治的病。
         for (const g of prefsForType(prefs && prefs.eventMainType)) {
+            // 需求 4.37：与默认值相同的不写；跳过放在组标题判断之前，
+            // 这样整组都没改时连标题也不出现（curGroup 不会推进）
+            if (!changed(g.key)) continue;
             if (g.group && g.group !== curGroup) {
                 curGroup = g.group;
                 lines.push(`- ${g.group}：`);
@@ -1098,7 +1117,18 @@
                 lines.push(`${indent}${g.label}：${v}`);
             }
         }
-        if (useByLevel) {
+        // 需求 4.37：精简模式下，参数块里通常一条「自行设定」都没有，
+        // 原来那段解释就失去对象；只有用户主动选了「按难度推导」这类档位时才需要它。
+        const hasAutoLine = lines.some(l => /根据.*自行设定/.test(l));
+        if (basePrefs) {
+            if (hasAutoLine) {
+                lines.push(useByLevel
+                    ? `说明：难度等级已定为「${lv}」，凡写「根据难度等级自行设定」的子项，请按该等级应有的难度、危险程度与时间压力成套推导，同一组内要互相匹配。`
+                    : '说明：凡写「根据当前情况自行设定」的子项，请结合当前剧情阶段与该角色所处处境，自己配一套合理的取值。');
+            }
+            // 模型看不到被省掉的维度，要让它知道那些是「这次没指定」，不是「不存在」
+            lines.push('说明：未列出的维度按当前剧情自行判断，不必为了填满而硬凑。');
+        } else if (useByLevel) {
             lines.push(`说明：难度等级已定为「${lv}」，凡写「根据难度等级自行设定」的子项，请按该等级应有的难度、危险程度与时间压力成套推导，同一组内要互相匹配。`);
         } else {
             lines.push('说明：难度等级未指定，凡写「根据当前情况自行设定」的子项，请结合当前剧情阶段与该角色所处处境，自己配一套合理的取值。');
@@ -1197,6 +1227,20 @@
             lines.push('可以补充与改编，但不能省略，也不能用别的桥段替换。');
         }
         return lines.join('\n');
+    }
+
+    /**
+     * 本次有几个参数是用户真改过的（需求 4.37，生成页那行只读灰字用）。
+     * 口径与 buildPrefsBlock 里的 changed 一致：与 defaultPrefs() 的基线不同才算改过。
+     */
+    function changedPrefCount(prefs) {
+        const base = (typeof defaultPrefs === 'function') ? defaultPrefs() : null;
+        const defs = prefsForType(prefs && prefs.eventMainType);
+        if (!base) return defs.length;
+        return defs.filter(g => {
+            const cur = prefs[g.key] == null ? base[g.key] : prefs[g.key];
+            return String(cur == null ? '' : cur) !== String(base[g.key] == null ? '' : base[g.key]);
+        }).length;
     }
 
     /**
@@ -2301,19 +2345,23 @@
                         '```yaml',
                         skel.main,
                         '```',
+                        // 2026-11-27：NSFW 只有一份骨架（段数由参数给定，不需要对照写法）。
+                        // alt 为空时连标题带代码块一起跳过，不留空壳。
+                        ...(skel.alt ? [
+                            '',
+                            skel.altTitle,
+                            skel.altTitle2,
+                            '',
+                            '```yaml',
+                            skel.alt,
+                            '```',
+                            '',
+                            skel.altDiff,
+                            skel.altHow,
+                            skel.altNote,
+                        ] : []),
                         '',
-                        skel.altTitle,
-                        skel.altTitle2,
-                        '',
-                        '```yaml',
-                        skel.alt,
-                        '```',
-                        '',
-                        skel.altDiff,
-                        skel.altHow,
-                        skel.altNote,
-                        '',
-                        '再确认一遍：上面两份骨架里没有一个现成的内容能用。',
+                        '再确认一遍：上面骨架里没有一个现成的内容能用。',
                         '不许留着 "" 或 []，不许把 # 后面的说明抄进值里，不许删掉任何一个必填键，',
                         '也不许把这一段骨架原样输出。',
                     ]
@@ -2573,16 +2621,8 @@
         if (/^3/.test(ph)) out.nsfw_phases = 3;
         else if (/^4/.test(ph)) out.nsfw_phases = 4;
         else if (/^5/.test(ph)) out.nsfw_phases = 5;
-        const cs = String(pp.nsfwConsent == null ? '' : pp.nsfwConsent).trim();
-        if (/^关/.test(cs)) out.nsfw_consent = false;
-        else if (/^开/.test(cs)) out.nsfw_consent = true;
-        // 2026-11-15（需求 §5.3）：露骨程度四档传给生成器，进度与状态说明按档位换文案。
-        // 没选时按默认直白走——与「更成人向」的基准一致。
-        const lvl = String(pp.explicitLevel == null ? '' : pp.explicitLevel).trim();
-        if (/^点到为止/.test(lvl)) out.nsfw_explicit = '点到为止';
-        else if (/^详尽/.test(lvl)) out.nsfw_explicit = '详尽';
-        else if (/^露骨/.test(lvl)) out.nsfw_explicit = '露骨';
-        else out.nsfw_explicit = '直白';
+        // 2026-11-27（需求 4.37 §7）：同意与边界、露骨程度两项参数已删，
+        // 不再往生成器传 nsfw_consent / nsfw_explicit；段数照旧。
         // 2026-11-15（需求 §8）：九项硬约束交给骨架生成器去裁/扩表行数。
         // 以前这一条只写在提示词里，模型可以不理；现在骨架里那张表真的按参数变成 N 行。
         // 2026-11-16：改用 rowCountFor，与 hardRowLines 走同一套算法。
@@ -2746,6 +2786,9 @@
             if (t === 'NSFW') {
                 return {
                     main: built.main, alt: built.alt, mainLabel: 'NSFW',
+                    // 2026-11-27（危晓定）：与另外十类一致，骨架改成「结构 + 空值 + 行注释」，
+                    // 拼提示词走 buildOutlineFormatSpec 的 skel.blank 分支。
+                    blank: true,
                     altTitle: built.altTitle, altTitle2: built.altTitle2,
                     altDiff: built.altDiff, altHow: built.altHow, altNote: built.altNote,
                 };

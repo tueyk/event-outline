@@ -263,7 +263,7 @@
         participants: '参与关系',
         // ---- 二期 M14.5（2026-11-09）：NSFW ----
         pacing: '节奏控制',
-        consent: '同意与边界',
+        // 2026-11-27：consent 字段随「同意与边界」参数一起删掉，这条标签没有对应字段了
         aftermath: '收束与后效',
         wants: '想要什么',
         hesitates: '顾虑',
@@ -277,6 +277,8 @@
         scene: '场景',
         state: '双方状态',
         end_mark: '结束标志',
+        // 2026-11-27：字段一直在 spec 里，label 表漏了这一项，展示大纲时直接漏出英文键名
+        dialogue: '对白',
         round: '轮次',
         topic: '议题',
         break_point: '破裂点',

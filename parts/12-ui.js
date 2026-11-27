@@ -1906,6 +1906,16 @@
                     + '点「重置为默认」才会清掉。已经在用上次那套时这个按钮不会亮。';
                 page.appendChild(prefSec);
 
+                // 2026-11-27 需求 4.37：参数块只写改过的项以后，界面看到的选项与模型拿到的不一致。
+                // 用一行只读灰字把差距摆出来，不加任何可点元素。
+                if (typeof changedPrefCount === 'function') {
+                    const nChanged = changedPrefCount(prefs);
+                    const nTotal = prefsForType(prefs && prefs.eventMainType).length;
+                    page.appendChild(el('div', 'eo-hint', nChanged
+                        ? `本次生效参数：${nChanged} 项（共 ${nTotal} 项，其余按剧情自行判断）`
+                        : `本次没有单独指定参数（共 ${nTotal} 项），全部按剧情自行判断`));
+                }
+
         
                 // 单项下拉（大致模式下的档位、详细模式下的子项都用它）
         
@@ -2467,6 +2477,22 @@
         paint();
         box.appendChild(onRow);
         box.appendChild(listBox);
+        return box;
+    }
+
+    /**
+     * 灵感参考（2026-11-27 需求 4.37 §7.5）。
+     * 与走向、委托、节点收获同一套折叠样式（details.eo-nodetrig + summary）。
+     * 内容纯文本，不放任何可点元素；不参与生成，也不写进 prefs。
+     */
+    function renderNsfwInspiration() {
+        const box = el('details', 'eo-nodetrig');
+        const sum = el('summary', 'eo-nodetrig-sum');
+        sum.appendChild(el('span', null, '灵感参考'));
+        box.appendChild(sum);
+        for (const g of NSFW_INSPIRATION) {
+            box.appendChild(el('div', 'eo-trig-line', g.title + '：' + g.items));
+        }
         return box;
     }
 
@@ -3513,6 +3539,10 @@
         hintInput.addEventListener('input', () => { prefs.promptHint = hintInput.value; persistGenForm(); });
         hintInput.addEventListener('change', persistGenForm);
         page.appendChild(hintInput);
+
+        // 2026-11-27 需求 4.37 §7.5：灵感参考，与走向/委托/节点收获同一套折叠样式。
+        // 纯展示：不进提示词、不写进 prefs、不参与校验与「沿用上次」；展开后内容不可交互。
+        page.appendChild(renderNsfwInspiration());
 
 
 
