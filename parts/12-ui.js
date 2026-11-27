@@ -216,11 +216,11 @@
         S.draftEditBuf = buf;
         const wrap = el('div', 'eo-draft-body eo-draft-edit');
 
-        wrap.appendChild(el('div', 'eo-hint', '直接改下面的文字，像改文档一样。改完点「保存编辑」，'
-            + '只作用于这份待选草稿，不碰世界书。格式改坏了会拒绝保存并告诉你哪儿坏了。'));
+        wrap.appendChild(el('div', 'eo-hint', '可直接修改下方文本。修改后点「保存编辑」，'
+            + '仅作用于该待选草稿，不修改世界书。格式有误时拒绝保存，并提示具体位置。'));
 
         if (buf.rebuilt) {
-            wrap.appendChild(el('div', 'eo-warn', '这份草稿没存下原文，下面是从结构重建的，可能和当初生成的略有出入。'));
+            wrap.appendChild(el('div', 'eo-warn', '该草稿未保存原始输出，下方内容由结构重建，可能与生成时略有差异。'));
         }
 
         // ---------- 编辑区 ----------
@@ -269,7 +269,7 @@
             S.draftEditIssues = r.issues.length ? r.issues : null;
             repaintPage();
             if (!r.ok) log('格式检查未通过：' + r.fatal.join('；'));
-            else if (!r.issues.length) log('格式检查通过，没有发现问题');
+            else if (!r.issues.length) log('格式检查通过，未发现问题');
             else log('格式检查通过，但有 ' + r.issues.length + ' 条提醒');
         });
 
@@ -295,7 +295,7 @@
             if (warned) { warned.remove(); warned = null; }
             if (S.draftEditIssues && S.draftEditIssues.length) {
                 warned = el('div', 'eo-warn', '格式提醒：' + S.draftEditIssues.join('；')
-                    + '。这类问题不阻断保存，但节点跟踪可能对不上，建议修一下。');
+                    + '。此类问题不阻断保存，但可能导致节点跟踪不一致，建议修正。');
                 if (tail.parentNode) tail.parentNode.insertBefore(warned, tail);
                 else wrap.appendChild(warned);
             }
@@ -337,7 +337,7 @@
             const btnCancel = el('button', 'eo-btn', '取消');
             btnCancel.type = 'button';
             btnCancel.addEventListener('click', async () => {
-                if (buf.text !== buf.original && !(await askConfirm('放弃这次编辑？改动不会保存。'))) return;
+                if (buf.text !== buf.original && !(await askConfirm('放弃本次编辑？改动将不会保存。'))) return;
                 discardPendingEdit();
                 repaintPage();
             });
@@ -455,7 +455,7 @@
         // 这种"假忙碌"的表现就是生成按钮永久灰、点了没反应，只能刷新页面——在渲染时先清掉。
         // 采用 / 结束是纯本地操作、本来就不起进度，按 owner 排除，别误清。
         if (S.busy && !S.progress.startedAt && !LOCAL_ONLY_OWNERS.has(S.busyOwner || '')) {
-            warn(`发现残留的忙碌状态（持有者 ${S.busyOwner || '未知'}，没有操作在跑），已自动解除`);
+            warn(`发现残留的忙碌状态（持有者 ${S.busyOwner || '未知'}，当前无操作在执行），已自动解除`);
             S.busy = false;
             S.busyOwner = null;
         }
@@ -620,7 +620,7 @@
     /** 编辑框开着、但还没改动：直接关，不用问 */
     async function closeDraftEditor() {
         if (S.pendingDraftEditDirty) {
-            if (!(await askConfirm('这份草稿还有没保存的改动，关掉就丢了。继续？'))) return;
+            if (!(await askConfirm('该草稿存在未保存的改动，关闭后将丢失。是否继续？'))) return;
         }
         discardPendingEdit();
         repaintPage();
@@ -1206,7 +1206,7 @@
         statusBox.textContent = ev
             ? `进行中：${ev.name}\n开始于 ${String(ev.createdAt || '').slice(0, 19)}\n世界书：${ev.worldBook}　条目已同步`
                 + chatLine
-                + (draftN ? `\n另有 ${draftN} 个待选等你决定` : '')
+                + (draftN ? `\n另有 ${draftN} 个待选事件待处理` : '')
             : (draftN
                 ? `当前没有进行中的事件（对话：${tag.label}）。上方有 ${draftN} 个待选`
                     + '（' + [singleN ? `${singleN} 个单事件` : '', chainN ? `${chainN} 条事件链` : '']
@@ -1222,33 +1222,49 @@
      * 以前这段直接写在生成页的循环里，生成页一拆就跟着长，现在独立成一个组件。
      */
     /**
-     * 按顺序采用整条链的所有节点（2026-11-09 危晓要）。
+     * 采用整条链：只采用第一节，其余节点转成「排队中」（2026-11-27 需求 4.34）。
      *
-     * 逐条走 commitDraft，因为每个节点是独立的世界书条目，
-     * 采用后还会各自成为「当前事件」——链的语义是依次发生，所以最后一个成为当前。
-     * 中途失败就停在那一环，已经成功的不回滚（世界书写了一半硬删更危险），
-     * 但要在日志和提示里说清楚停在哪。
+     * 第一节写不进去就整条链保持待选（C6①）——这一步之前什么都没改，所以没有回滚动作。
+     * 沿用 2026-11-09 的「整条链一个入口」，只是把「每个节点都写进世界书」改成「只写正在演的那节」。
      *
-     * @param {object[]} list 同一条链的待选事件，已按 pos 排好
+     * @param {object[]} list 同一条链的待选事件
      */
     async function useChainDrafts(list) {
-        const chain = (list[0] && list[0].chain) || {};
+        const ordered = list.slice().sort((a, b) =>
+            ((a.chain && a.chain.pos) || 0) - ((b.chain && b.chain.pos) || 0));
+        const chain = (ordered[0] && ordered[0].chain) || {};
         const name = chain.name || '（未命名）';
-        let done = 0;
-        for (const d of list) {
-            step(`采用链「${name}」第 ${d.chain.pos}/${list.length} 个节点`);
-            try {
-                await commitDraft(d.id, { allowChain: true });
-                done++;
-            } catch (e) {
-                error(`采用链「${name}」第 ${d.chain.pos} 个节点失败：`, e);
-                toast(`第 ${d.chain.pos} 个节点采用失败：` + (e && e.message || e)
-                    + `\n前面 ${done} 个已经采用成功，剩下的没有动。`, { bad: true });
-                return;
-            }
+        // 2026-11-27：这一段原来直接 step() 没开进度，进度条留在面板上、计时从 0 时刻算起，
+        // 盘点页因此显示「处理中　已用时 1795766665 秒」。现在正经开一次进度，收尾时清掉。
+        startProgress(`采用事件链「${name}」`);
+        step(`采用第 1 节`);
+        try {
+            await commitDraft(ordered[0].id, { allowChain: true });
+        } catch (e) {
+            error(`采用链「${name}」第 1 节失败：`, e);
+            step('第 1 节采用失败', true);
+            resetProgress();
+            toast('第 1 节采用失败：' + (e && e.message || e) + '\n整条链仍是待选，没有动。', { bad: true });
+            return;
         }
-        log(`整条链「${name}」已采用，共 ${done} 个节点`);
-        toast(`整条链「${name}」已采用（${done} 个节点）`);
+        const meta = getMeta();
+        const nowIso = new Date().toISOString();
+        let queued = 0;
+        for (const d of ordered.slice(1)) {
+            const ev = meta && meta.events && meta.events[d.id];
+            if (!ev) continue;
+            ev.status = 'queued';
+            ev.queuedAt = nowIso;
+            ev.floorBase = null;
+            queued++;
+        }
+        if (queued) saveMeta();
+        step(`其余 ${queued} 节已标记排队中`, true);
+        resetProgress();
+        log(`整条链「${name}」已采用：第 1 节「${ordered[0].name}」已写入世界书，其余 ${queued} 节排队中`);
+        toast(queued
+            ? `已采用：第 1 节「${ordered[0].name}」写进世界书，后面 ${queued} 节排队；完结这一节会自动接下一节`
+            : `整条链「${name}」已采用`);
     }
 
     /**
@@ -1377,7 +1393,7 @@
                     const btnDrop = el('button', 'eo-btn eo-press', '丢弃');
                     btnDrop.type = 'button';
                     btnDrop.addEventListener('click', async () => {
-                        if (!(await askConfirm(`丢弃待选事件「${d.name}」？它还没写进世界书，丢弃不会留下任何东西。`))) return;
+                        if (!(await askConfirm(`丢弃待选事件「${d.name}」？该事件尚未写入世界书，丢弃后不保留任何内容。`))) return;
                         discardDraft(d.id);
                         repaintPage();
                     });
@@ -1416,7 +1432,7 @@
                 btnLook.type = 'button';
                 btnLook.addEventListener('click', async () => {
                     if (S.pendingDraftEditDirty && S.editingDraftId === d.id) {
-                        if (!(await askConfirm('正在编辑的这份还有没保存的改动，收起来会丢掉。继续？'))) return;
+                        if (!(await askConfirm('正在编辑的草稿存在未保存的改动，收起后将丢失。是否继续？'))) return;
                         discardPendingEdit();
                     }
                     if (S.previewDraftIds.has(d.id)) {
@@ -1440,7 +1456,7 @@
                     } else {
                         // 从别的草稿的编辑框切过来：有未保存改动先问一句，别悄悄丢
                         if (S.pendingDraftEditDirty
-                            && !(await askConfirm('另一份草稿还有没保存的改动，切走会丢掉。继续？'))) return;
+                            && !(await askConfirm('另一份草稿存在未保存的改动，切换后将丢失。是否继续？'))) return;
                         discardPendingEdit();
                         S.editingDraftId = d.id;
                         S.draftEditBuf = makeDraftEditBuf(d);
@@ -1508,7 +1524,7 @@
         if (ev) {
             const evHead = el('div', 'eo-sec eo-sec-inline');
             evHead.appendChild(el('span', null, `当前事件 · ${ev.name || '（未命名）'}`));
-            attachHelp(evHead, '正在跑的那件事。它已经写进世界书，下面几项都只针对它：'
+            attachHelp(evHead, '当前进行中的事件。该事件已写入世界书，以下各项均针对它：'
                 + '去盘点这一页改节点进度、完结或废弃把它收掉、事件大纲和模型原始输出看它这次生成的内容。');
             page.appendChild(evHead);
 
@@ -1679,8 +1695,8 @@
                 btnUseChain.title = '按节点顺序把这条链的事件依次采用';
                 btnUseChain.disabled = !!S.busy;
                 btnUseChain.addEventListener('click', async () => {
-                    if (!(await askConfirm(`采用整条链「${head.name || '未命名'}」的 ${list.length} 个节点？`
-                        + '\n会依次写世界书条目。'))) return;
+                    if (!(await askConfirm(`采用整条事件链「${head.name || '未命名'}」（共 ${list.length} 节）？`
+                        + '\n只把第 1 节写进世界书，其余节点排队；每完结一节自动接下一节。'))) return;
                     await useChainDrafts(list);
                     repaintPage();
                 });
@@ -1690,7 +1706,7 @@
                 btnDropChain.type = 'button';
                 btnDropChain.disabled = !!S.busy;
                 btnDropChain.addEventListener('click', async () => {
-                    if (!(await askConfirm(`丢掉整条链「${head.name || '未命名'}」的 ${list.length} 个节点？\n丢掉就找不回来了。`))) return;
+                    if (!(await askConfirm(`丢弃整条事件链「${head.name || '未命名'}」（共 ${list.length} 节）？\n丢弃后不可恢复。`))) return;
                     for (const dd of list) discardDraft(dd.id);
                     log(`丢弃整条链「${head.name || '未命名'}」，共 ${list.length} 个节点`);
                     repaintPage();
@@ -1805,7 +1821,7 @@
         
         // 自定义输入区：默认隐藏，只有选中「自定义…」时才出现
         const inputWrap = el('div', 'eo-row eo-customrow');
-        const inp = elAuto(null, custom, '直接写你要的内容，例如：只留一处能要人命的地方');
+        const inp = elAuto(null, custom, '直接填写所需内容，例如：只保留一处致命因素');
         inp.style.flex = '1';
         const paintCustom = (v) => {
             inp.value = v;
@@ -1827,7 +1843,7 @@
         // 真机踩过一次：用户填「无」，那一档当时不存在，行数约束被静默跳过，模型写了 3 波。
         const hardHint = isHardRowKey(key, (pfs && pfs.eventMainType) || '')
             ? el('div', 'eo-hint',
-                '这一项决定骨架里写几条。手写的内容若不在上面的档位里，条数就由模型按你的原话判断；'
+                '此项决定骨架中的条目数量。手写内容不属于上方档位时，条目数量由模型依据原文判断；'
                 + '想要确定的条数，请从档位里选。')
             : null;
         if (hardHint) inputWrap.appendChild(hardHint);
@@ -1871,7 +1887,7 @@
                 btnLast.type = 'button';
                 btnLast.addEventListener('click', () => {
                     const last = loadGenForm();
-                    if (!last.prefs) { toast('还没有上一次的配置，生成一次之后就有了'); return; }
+                    if (!last.prefs) { toast('暂无上次使用的配置；完成一次生成后显示'); return; }
                     // prefs 与 groupMode 是同一份工作区引用，原地覆盖就够了
                     const fresh = Object.assign(defaultPrefs(), last.prefs);
                     for (const k of Object.keys(prefs)) delete prefs[k];
@@ -1942,7 +1958,7 @@
                                 paintGroup(groupName, body, hintSpan);
                             },
                             `选一个粗档位，把本组 ${items.length} 个子项一次定好。各个子项之间是独立的，`
-                            + '档位只是替你批量填好，想单独调哪一项切到「详细」就行。');
+                            + '档位仅用于批量填充；如需单独调整某项，请切换到「详细」。');
                         body.appendChild(row);
                         const pick = all.find(o => o.key === cur);
                         if (pick) body.appendChild(el('div', 'eo-hint', pick.desc));
@@ -2342,7 +2358,7 @@
                 if (problems.length) warn('链骨架有问题：' + problems.join('；'));
                 opOut.className = problems.length ? 'eo-bad' : 'eo-ok';
                 opOut.textContent = problems.length
-                    ? '骨架已生成，但有几处要你看一眼：' + problems.join('；')
+                    ? '骨架已生成，以下数处需确认：' + problems.join('；')
                     : '骨架已生成，确认无误就可以逐条生成。';
                 openChainPreview(chain, problems, raw);
             } catch (e) {
@@ -2462,7 +2478,7 @@
         box.appendChild(sum);
 
         const hint = el('div', 'eo-hint',
-            '埋在哪一步由模型按剧情定；给什么由你定——留空的不会生成，模型不会替你补。');
+            '位置由模型依据剧情决定；奖励内容由用户填写，留空则不生成，模型不会代为补全。');
         box.appendChild(hint);
 
         const listBox = el('div');
@@ -2564,7 +2580,7 @@
         autoChk.checked = prefs.endingsAuto !== false;
         autoWrap.appendChild(autoChk);
         autoWrap.appendChild(el('span', null, 'AI 自动补充至目标条数'));
-        autoWrap.title = '关掉之后，模型只写你手填的那几条，一个字不加';
+        autoWrap.title = '关闭后，模型仅写入手动填写的条目，不补充任何内容';
         ctrlRow.appendChild(autoWrap);
 
         const cntLabel = el('span', 'eo-hint', '');
@@ -2682,7 +2698,7 @@
                 // 2026-11-23 危晓：结果是必填项。填了触发却没写结果的行，
                 // 生成时按不存在处理——界面上要标出来，否则用户以为它算一条。
                 if (!String(ed.result || '').trim() && String(ed.when || '').trim()) {
-                    const warn = el('div', 'eo-hint', '这条没写结果——结果是必填项，生成时按不存在处理');
+                    const warn = el('div', 'eo-hint', '此条未填写结果；结果属必填项，生成时按不存在处理');
                     warn.style.color = '#d9534f';
                     row.appendChild(warn);
                 }
@@ -2831,7 +2847,7 @@
         autoChk.checked = cur.prefs.endingsAuto !== false;
         autoWrap.appendChild(autoChk);
         autoWrap.appendChild(el('span', null, 'AI 自动补充至目标条数'));
-        autoWrap.title = '关掉之后，模型只写你手填的那几条，一个字不加；链里要留意别让这一环接不上下一个节点';
+        autoWrap.title = '关闭后，模型仅写入手动填写的条目，不补充任何内容；链式事件需确保本节与下一节衔接';
         autoChk.addEventListener('change', () => {
             cur.prefs.endingsAuto = autoChk.checked;
             sync();
@@ -3221,7 +3237,7 @@
             body.appendChild(pbox);
         } else {
             body.appendChild(el('div', 'eo-hint',
-                '先选主类型，这里才会出现这一环专属的事件参数。'));
+                '选择主类型后，此处显示该类型专属的事件参数。'));
         }
 
         box.appendChild(body);
@@ -3273,7 +3289,7 @@
             const name = String(input).trim();
             if (!name) return '';
             if (cur.includes(name) || name === EVENT_TYPE_DEFAULT) {
-                log(`类型「${name}」已经存在，没有重复添加`);
+                log(`类型「${name}」已存在，未重复添加`);
                 return name;
             }
             const s = getSettings();
@@ -3723,7 +3739,30 @@
     function renderInvPage(page) {
         const ev = getCurrentEvent();
         if (!ev) {
-            page.appendChild(el('div', 'eo-hint', '当前没有进行中的事件。请先到「生成事件」页开一个。'));
+            page.appendChild(el('div', 'eo-hint', '暂无进行中的事件。请先在「生成事件」页创建。'));
+            // 2026-11-27 需求 4.34 / C5②：上一节完结时下一节没写进去，这里留一个重试入口
+            const meta0 = getMeta();
+            if (meta0 && meta0.chainResume) {
+                const rr = el('div', 'eo-row');
+                const btnResume = el('button', 'eo-btn eo-btn-primary',
+                    `接续下一节「${meta0.chainResume.name || ''}」`);
+                btnResume.addEventListener('click', async () => {
+                    btnResume.disabled = true;
+                    try {
+                        await resumeChainEvent();
+                        toast('已接续下一节');
+                    } catch (e) {
+                        error('接续失败：', e);
+                        toast('接续失败：' + ((e && e.message) || e), { bad: true });
+                    } finally {
+                        btnResume.disabled = false;
+                        repaintPage();
+                    }
+                });
+                rr.appendChild(btnResume);
+                rr.appendChild(el('span', 'eo-hint', '上一节完结时，下一节未能写入世界书。点击此处重试。'));
+                page.appendChild(rr);
+            }
             return;
         }
 
@@ -3758,7 +3797,7 @@
             if (isNode && mode === 'semi' && pending.size) {
                 page.appendChild(el('div', 'eo-sec', `待确认的建议（${pending.size} 条，模型认为已达成）`));
                 page.appendChild(el('div', 'eo-hint',
-                    '这些是模型在这一轮剧情里认为碰到的节点。点「确认」才算真正计入，点「忽略」就不算；不处理的话，下次盘点会被新建议覆盖。'));
+                    '以下为模型判断本轮剧情中已触及的节点。「确认」方可计入，「忽略」则不计入；未处理的建议将在下次盘点时被新建议覆盖。'));
                 const pb = el('div', 'eo-box');
                 for (const id of Array.from(pending).sort((a, b) => a - b)) {
                     const node = nodes.find(n => nodeId(n) === id);
@@ -3769,7 +3808,7 @@
                     // 省得关面板、翻回去、再开面板（2026-11-02）
                     const bLook = el('button', 'eo-btn', '看剧情');
                     bLook.type = 'button';
-                    attachHelp(bLook, '收起面板跳到对话最后一楼，看看最近发生了什么再决定。');
+                    attachHelp(bLook, '收起面板并跳转至对话最后一楼，查看最近进展后再作决定。');
                     bLook.addEventListener('click', (e) => {
                         e.stopPropagation();
                         togglePanel(false);
@@ -3806,11 +3845,11 @@
             if (isNode && vetoedNow.length) {
                 const btnUndo = el('button', 'eo-btn', `恢复自动勾选（${vetoedNow.length}）`);
                 btnUndo.type = 'button';
-                attachHelp(btnUndo, '你手动撤销过的节点会被自动盘点跳过。点这里把它们全部放回去，'
+                attachHelp(btnUndo, '手动撤销的节点将被自动盘点跳过。点击此处全部恢复，'
                     + '下次自动盘点会重新判断这些节点是否已达成。已经计入的节点不受影响。');
                 btnUndo.addEventListener('click', () => {
                     const n = restoreVetoedNodes();
-                    if (n) { toast(`已恢复 ${n} 个节点的自动判断`); repaintPage(); }
+                    if (n) { toast(`已恢复 ${n} 个节点的自动判定`); repaintPage(); }
                 });
                 nodeSec.appendChild(btnUndo);
             }
@@ -3988,7 +4027,7 @@
                     ? '还没有记录。'
                     : (kw
                         ? `没有匹配「${S.logKeyword}」的记录，按 Esc 清掉筛选。`
-                        : '这个级别下暂时没有记录，点上面的「全部」看其它级别。')));
+                        : '该级别下暂无记录，可切换至上方「全部」查看其他级别。')));
             // 早先这里直接 return，一条日志都没有时导出、复制、清空的入口跟着一起消失（2026-11-02 发现）。
             // 按钮行改成无论有没有记录都挂上，没有内容时按钮自己禁用。
         }
@@ -4076,13 +4115,13 @@
         const ev = getCurrentEvent();
         if (!ev) {
             page.appendChild(el('div', 'eo-sec', '当前事件状态'));
-            page.appendChild(el('div', 'eo-hint', '当前没有进行中的事件，没有可观察的事件状态。'));
+            page.appendChild(el('div', 'eo-hint', '暂无进行中的事件，没有可观察的事件状态。'));
             const hist = listEvents();
             if (hist.length) {
                 page.appendChild(el('div', 'eo-sec', '历史事件'));
                 const b = el('div', 'eo-box');
                 b.textContent = hist.map(e =>
-                    `${e.status === 'active' ? '●' : '○'} ${e.name}｜${e.status}｜${String(e.createdAt || '').slice(0, 19)}`
+                    `${e.status === 'active' ? '●' : '○'} ${e.name}｜${statusLabel(e.status)}｜${String(e.createdAt || '').slice(0, 19)}`
                 ).join('\n');
                 page.appendChild(b);
             }
@@ -4091,7 +4130,7 @@
 
         const t = ev.tracker || {};
         const lines = [];
-        lines.push(`事件：${ev.name}（${ev.status}）`);
+        lines.push(`事件：${ev.name}（${statusLabel(ev.status)}）`);
         lines.push(`创建：${String(ev.createdAt || '').slice(0, 19)}`);
         lines.push(`已触发节点：${(t.triggeredNodes || []).join('、') || '无'}`);
         // 战斗目标与阶段的完成情况（2026-11-06）：这两类没有节点，不写出来就显示成「无」，看着像没进度
@@ -4101,7 +4140,7 @@
         lines.push(`已推翻误导：${(t.refutedMisleads || []).join('、') || '无'}`);
         lines.push(`人工否决：${(t.nodeVetoed || []).join('、') || '无'}`);
         const pend = t.pendingNodes || [];
-        if (pend.length) lines.push(`待确认建议：${pend.join('、')}（半自动模式，等你点确认）`);
+        if (pend.length) lines.push(`待确认建议：${pend.join('、')}（半自动模式，待确认）`);
         const offPath = t.offPathBranches || [];
         lines.push(`大纲外路径：${offPath.length ? offPath.map(o => `【大纲外】${o.desc}`).join('；') : '无'}`);
         if (offPath.some(o => o.reason)) {
@@ -4148,7 +4187,7 @@
             page.appendChild(el('div', 'eo-sec', '历史事件'));
             const b = el('div', 'eo-box');
             b.textContent = hist.map(e =>
-                `${e.status === 'active' ? '●' : '○'} ${e.name}｜${e.status}｜${String(e.createdAt || '').slice(0, 19)}`
+                `${e.status === 'active' ? '●' : '○'} ${e.name}｜${statusLabel(e.status)}｜${String(e.createdAt || '').slice(0, 19)}`
             ).join('\n');
             page.appendChild(b);
         }
@@ -4167,6 +4206,9 @@
         // 各段单独兜底（2026-11-02）：某一段抛出异常时，以前整页从那里断掉，
         // 下面全是空白，用户完全不知道发生了什么。现在把错误画进页面并写日志，其余段照画
         // 注意：分段以后各段是独立函数，看不到本函数的局部变量，所以 s 要显式传进去
+        // 2026-11-27：切走再回来不该还挂着上一次的报告（世界书与事件卡可能已经变了）。
+        // 动作本身只重画报告区、不走这里，所以不会把刚跑出来的结果清掉。
+        reconcileReport = null;
         const setS = getSettings();
         // 2026-11-19：每重建一层设置页就记一次层号。
         // 屏蔽段里那几个回调挂在旧 DOM 上，页面一重画它们的祖先节点就没了，
@@ -4188,6 +4230,8 @@
             // M16：事件链的两项设置
             ['事件链', renderSetChain],
             ['历史保留', renderSetRetention],
+            // 2026-11-27 需求 §4.33：对账放在历史保留后面——它改的就是卡片的归属状态
+            ['事件维护', renderSetMaint],
             ['界面', renderSetUi],
             ['调试模式', renderSetDebug],
         ];
@@ -4260,7 +4304,238 @@
         });
         dbgRow.appendChild(dbgChk);
         page.appendChild(dbgRow);
-        page.appendChild(dbgRow);
+        if (!s.debug) return;
+
+        // ==================== 测试工具（2026-11-27 危晓要求） ====================
+        // 原来在世界书段、只写一条占位文本；现在挪到这里，改成写一条真正的「事件格式」条目
+        // 并配一张测试事件卡——这样对账、状态卡、盘点这些路径都能拿它试。
+        const TEST_MARK = '测试条目（可删）';
+        const TEST_ID = 'evt-test-write';
+        const out = el('div', 'eo-hint');
+
+        const rowTest = el('div', 'eo-row');
+        const btnTest = el('button', 'eo-btn', '写入测试');
+        const btnClean = el('button', 'eo-btn', '删除测试');
+        btnTest.addEventListener('click', async () => {
+            await withButtonBusy(btnTest, async () => {
+                out.className = 'eo-hint';
+                out.textContent = '写入中…';
+                try {
+                    const target = (getCurrentEvent() || {}).worldBook || pickWriteWorldBook().book;
+                    if (!target) throw new Error(pickWriteWorldBook().reason || '没有可写入的世界书');
+                    const meta = getMeta();
+                    if (meta.events[TEST_ID]) {
+                        out.textContent = '已经有一条测试条目/测试卡了，要重来请先点「删除测试」。';
+                        return;
+                    }
+                    // 与真事件走同一条路：同一套 buildEntryContent 生成正文，同一张卡结构
+                    const chatId = (ctx() || {}).chatId || '';
+                    const ev = {
+                        id: TEST_ID,
+                        name: TEST_MARK,
+                        status: 'active',
+                        worldBook: target,
+                        chatId,
+                        entryVersion: 1,
+                        createdAt: new Date().toISOString(),
+                        outline: {
+                            forbidden: '这是测试事件，不要真的当成剧情推进',
+                            structure: {
+                                characters: { helpers: ['测试路人'] },
+                                phases: [{ goal: '第一段：确认世界书里能读到这条事件条目' }],
+                            },
+                        },
+                        inventories: [],
+                    };
+                    ensureTracker(ev);
+                    const content = buildEntryContent(ev, 0, 'active');
+                    const res = await upsertEventEntry(target, content, `${ENTRY_PREFIX}${TEST_MARK}`, null, ev);
+                    ev.entryUid = res.uid;
+                    ev.floorBase = countFloors();
+                    meta.events[TEST_ID] = ev;
+                    saveMeta();
+                    out.className = 'eo-ok';
+                    out.textContent = `已写入事件格式的测试条目（uid=${res.uid}），并挂了一张测试卡；`
+                        + '现在点对账能扫到它。';
+                    log(`写入测试：${target}，uid=${res.uid}，测试卡 id=${TEST_ID}`);
+                } catch (e) {
+                    out.className = 'eo-bad';
+                    out.textContent = '写入失败：' + (e && e.message || e);
+                    error('写入测试失败：', e);
+                }
+            }, 400);
+        });
+        btnClean.addEventListener('click', async () => {
+            await withButtonBusy(btnClean, async () => {
+                out.className = 'eo-hint';
+                out.textContent = '删除中…';
+                try {
+                    const target = (getCurrentEvent() || {}).worldBook || pickWriteWorldBook().book;
+                    let removed = 0;
+                    if (target) {
+                        const data = await readWorldBook(target);
+                        const targets = Object.entries((data && data.entries) || {})
+                            .filter(([, e]) => String(e && e.comment || '') === `${ENTRY_PREFIX}${TEST_MARK}`)
+                            .map(([uid]) => uid);
+                        for (const uid of targets) { await deleteEventEntry(target, uid); removed++; }
+                    }
+                    const meta = getMeta();
+                    if (meta.events[TEST_ID]) {
+                        delete meta.events[TEST_ID];
+                        if (meta.currentEventId === TEST_ID) meta.currentEventId = null;
+                        saveMeta();
+                    }
+                    out.className = 'eo-ok';
+                    out.textContent = `已删掉 ${removed} 条测试条目，测试卡也一并清掉。`;
+                    log(`删除测试：条目 ${removed} 条，测试卡已清`);
+                } catch (e) {
+                    out.className = 'eo-bad';
+                    out.textContent = '删除失败：' + (e && e.message || e);
+                    error('删除测试失败：', e);
+                }
+            }, 400);
+        });
+        rowTest.appendChild(btnTest);
+        rowTest.appendChild(btnClean);
+        page.appendChild(rowTest);
+        page.appendChild(out);
+
+        // ---- 造模拟内容（2026-11-27 危晓：用来试采用 / 接续 / 对账）----
+        const rowMock = el('div', 'eo-row');
+        const btnMockOne = el('button', 'eo-btn', '造单事件');
+        const btnMockChain = el('button', 'eo-btn', '造事件链');
+        const selNodes = el('select', 'eo-sel');
+        for (const k of [2, 3, 4, 5]) {
+            const o = el('option', null, `${k} 节`);
+            o.value = k;
+            selNodes.appendChild(o);
+        }
+        const mockOut = el('div', 'eo-hint');
+        const goMock = async (kind) => {
+            const pf = getDraftPrefs();
+            pf.__genMode = kind === 'chain' ? 'chain' : 'single';
+            persistGenForm();
+            const nodes = kind === 'chain' ? Number(selNodes.value) : 1;
+            const r = makeMockDrafts(kind, nodes);
+            setDebugFlash = kind === 'chain'
+                ? `已造好一条 ${r.count} 节的模拟链（替换了 ${r.cleared} 张旧模拟卡）。去「生成」页的待选区查看。`
+                : `已造好 1 个模拟单事件（清除了 ${r.cleared} 张旧模拟卡）。去「生成」页的待选区查看。`;
+            toast('模拟内容已生成，去「生成」页看待选');
+            repaintPage();
+        };
+        btnMockOne.addEventListener('click', async () => {
+            await withButtonBusy(btnMockOne, async () => goMock('single'), 200);
+        });
+        btnMockChain.addEventListener('click', async () => {
+            await withButtonBusy(btnMockChain, async () => goMock('chain'), 200);
+        });
+        rowMock.appendChild(btnMockOne);
+        rowMock.appendChild(btnMockChain);
+        rowMock.appendChild(selNodes);
+        page.appendChild(rowMock);
+        page.appendChild(mockOut);
+        if (setDebugFlash) {
+            page.appendChild(el('div', 'eo-ok', setDebugFlash));
+            setDebugFlash = null;
+        }
+
+        // ---- 事件卡状态调整（手工造各种状态，试对账与接续）----
+        const meta = getMeta() || {};
+        const evs = Object.values(meta.events || {})
+            .filter(e => e && e.id)
+            .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+        if (!evs.length) {
+            page.appendChild(el('div', 'eo-hint', '当前对话暂无事件卡，请先采用一个事件后再调整。'));
+            return;
+        }
+        const rowPick = el('div', 'eo-row');
+        rowPick.appendChild(el('label', null, '事件卡'));
+        const selEv = el('select', 'eo-sel');
+        for (const ev of evs) {
+            const o = el('option', null, `${ev.name}（${statusLabel(ev.status)}）`);
+            o.value = ev.id;
+            selEv.appendChild(o);
+        }
+        if (meta.currentEventId) selEv.value = meta.currentEventId;
+        rowPick.appendChild(selEv);
+        const selSt = el('select', 'eo-sel');
+        for (const [k, label] of Object.entries(STATUS_LABELS)) {
+            const o = el('option', null, label);
+            o.value = k;
+            selSt.appendChild(o);
+        }
+        const picked = evs.find(e => e.id === selEv.value) || evs[0];
+        selSt.value = picked.status;
+        selEv.addEventListener('change', () => {
+            const ev = meta.events[selEv.value];
+            if (ev) selSt.value = ev.status;
+        });
+        rowPick.appendChild(selSt);
+        page.appendChild(rowPick);
+
+        const rowAct = el('div', 'eo-row');
+        const btnApply = el('button', 'eo-btn', '设为该状态');
+        btnApply.addEventListener('click', async () => {
+            await withButtonBusy(btnApply, async () => {
+                const ev = getMeta().events[selEv.value];
+                if (!ev) { toast('找不到这张卡', { bad: true }); return; }
+                const before = ev.status;
+                ev.status = selSt.value;
+                // 只改状态，条目与编号都不动——就是要造出「状态与书对不上」的场面给对账抓
+                saveMeta();
+                toast(`「${ev.name}」${statusLabel(before)} → ${statusLabel(ev.status)}`);
+                log(`测试工具：改状态 ${ev.id} ${before} → ${ev.status}`);
+                repaintPage();
+            }, 300);
+        });
+        const btnUidNil = el('button', 'eo-btn', '清空条目编号');
+        btnUidNil.addEventListener('click', async () => {
+            const ev = getMeta().events[selEv.value];
+            if (!ev) return;
+            ev.entryUid = null;
+            saveMeta();
+            toast(`「${ev.name}」的条目编号已清空（世界书中的条目仍在，对账将不再核对它）`);
+            repaintPage();
+        });
+        const btnDropEntry = el('button', 'eo-btn', '删掉它的条目');
+        btnDropEntry.addEventListener('click', async () => {
+            await withButtonBusy(btnDropEntry, async () => {
+                const ev = getMeta().events[selEv.value];
+                if (!ev || ev.entryUid == null || !ev.worldBook) { toast('这张卡没有挂条目', { bad: true }); return; }
+                try {
+                    await deleteEventEntry(ev.worldBook, ev.entryUid);
+                    // 编号故意留着：这样才能造出「卡上说有条目、书里找不到」
+                    toast(`已删掉「${ev.name}」的条目 ${ev.entryUid}，编号留着——现在对账会报「条目已丢失」`);
+                    log(`测试工具：删条目 ${ev.id} uid=${ev.entryUid}`);
+                } catch (e) {
+                    error('测试工具删条目失败：', e);
+                    toast('删不掉：' + ((e && e.message) || e), { bad: true });
+                }
+            }, 300);
+        });
+        const btnCur = el('button', 'eo-btn', '设为当前事件');
+        btnCur.addEventListener('click', async () => {
+            const m = getMeta();
+            if (!m.events[selEv.value]) return;
+            m.currentEventId = selEv.value;
+            saveMeta();
+            toast(`当前事件 = 「${m.events[selEv.value].name}」`);
+            repaintPage();
+        });
+        const btnCurClear = el('button', 'eo-btn', '清空当前事件');
+        btnCurClear.addEventListener('click', async () => {
+            const m = getMeta();
+            m.currentEventId = null;
+            saveMeta();
+            toast('当前事件已清空');
+            repaintPage();
+        });
+        rowAct.appendChild(btnApply);
+        rowAct.appendChild(btnUidNil);
+        rowAct.appendChild(btnDropEntry);
+        rowAct.appendChild(btnCur);
+        rowAct.appendChild(btnCurClear);
+        page.appendChild(rowAct);
     }
 
     /** 模型清单弹在一处，点一个就选上 */
@@ -4360,7 +4635,7 @@
             // main 档在这一排里已经跳过了，走不到这里的 main 分支，但保留兜底：
             // 万一以后有人给 main 加上可编辑字段，这里不会因为缺分支画成空白
             if (p.mode === 'main') {
-                body.appendChild(el('div', 'eo-hint', '这套配置不需要填写任何东西，永远跟随酒馆当前连接。'));
+                body.appendChild(el('div', 'eo-hint', '此配置无需填写任何项，始终跟随酒馆当前连接。'));
             } else {
                 const nameRow2 = el('div', 'eo-row');
                 nameRow2.appendChild(el('label', null, '名称'));
@@ -4442,10 +4717,10 @@
                             kBox.appendChild(bEdit);
                             const bClear = el('button', 'eo-btn', '清除');
                             bClear.type = 'button';
-                            attachHelp(bClear, '清掉这套配置里存着的密钥。直连模式没有密钥就连不上，清除前想清楚。');
+                            attachHelp(bClear, '清除此配置保存的密钥。直连模式缺少密钥将无法连接，请确认后再清除。');
                             bClear.addEventListener('click', async (e) => {
                                 e.preventDefault();
-                                if (!(await askConfirm('清除这套配置的密钥？清除后直连模式无法请求，需要重新填写。'))) return;
+                                if (!(await askConfirm('清除此配置的密钥？清除后直连模式无法发起请求，需重新填写。'))) return;
                                 updateProfile(p.id, t => { t.apiKey = ''; });
                                 log(`配置「${p.name}」的密钥已清除`);
                                 repaintPage();
@@ -4472,7 +4747,7 @@
                     // 省得手打模型名拼错。拉不到不拦人，手填照样能用
                     const btnModels = el('button', 'eo-btn', '获取模型列表');
                     btnModels.type = 'button';
-                    attachHelp(btnModels, '按这套配置里的地址和密钥，向服务端要一份可用模型清单。'
+                    attachHelp(btnModels, '按此配置的地址与密钥，向服务端请求可用模型清单。'
                         + '服务端不提供清单（返回 404 之类）时只能手填，不影响使用。');
                     btnModels.addEventListener('click', async () => {
                         btnModels.disabled = true;
@@ -4710,7 +4985,7 @@
             sub.appendChild(el('div', 'eo-hint',
                 s.memory.source === 'auto'
                     ? '自动模式下检测到 shujuku 正在使用，所以这里显示它的体检项：确认它当前用哪种填表模式、纪要表在哪、能不能解析出纪要。哪天自动模式不再命中 shujuku，这一项会自动消失。'
-                    : '这段是专门给 shujuku 用的体检：确认它当前用哪种填表模式、纪要表在哪、能不能解析出纪要。它是「记忆来源选 shujuku」时才有的子项，切回别的来源就不显示。'));
+                    : '此项为 shujuku 专用检查：确认其填表模式、纪要表位置与纪要解析结果。仅在「记忆来源」选择 shujuku 时显示。'));
             const diagBtn = el('button', 'eo-btn', '体检');
             const diagOut = el('div', 'eo-box');
             diagOut.style.display = 'none';
@@ -4794,7 +5069,7 @@
         if (resolved.adapter.id === 'shujuku-jiyao') {
             const manualMap = (s.memory && s.memory.sheetManualMap) || {};
             let scanned = new Map();
-            try { scanned = collectSheetsFromChat(); } catch (e) { warn('表识别：读楼层里的表失败', e); }
+            try { scanned = collectSheetsFromChat(); } catch (e) { warn('表识别：读取楼层中的表格失败', e); }
             const unrecognized = [];
             for (const [k, sh] of scanned) {
                 if (!matchSheetConcept(sh, k, {})) unrecognized.push((sh && sh.name) || k);
@@ -4810,7 +5085,7 @@
                 ? `└ 表识别：${troubleText}（已展开，可手动指定）`
                 : '└ 表识别（正常）'));
             sheetSub.appendChild(el('div', 'eo-hint',
-                '当前对话里扫到的表。自动识别不对时在右边手动指定，手动结果优先于自动识别，刷新后仍然保留。'));
+                '当前对话中扫描到的表格。自动识别有误时可在右侧手动指定，手动结果优先于自动识别，刷新后仍然保留。'));
             if (!scanned.size) {
                 sheetSub.appendChild(el('div', 'eo-hint', '这个对话里还没扫到任何表。'));
             }
@@ -5061,7 +5336,7 @@
         // 重置键：读取结果按书缓在内存里，别处改过书（比如酒馆里直接编辑）要能手动作废。
         // 挂在摘要行里，跟着折叠块走，不另占一行（2026-11-19 危晓：一和二一起做）
         const pickReset = el('span', 'eo-sum-btn', '刷新');
-        pickReset.title = '重新读一遍世界书（书在别处改过之后，用它把条目重读一遍）';
+        pickReset.title = '重新读取世界书（在世界书外部修改后，用于重新载入条目）';
         pickReset.addEventListener('click', (ev) => {
             // 别让这次点击把折叠块一起收起
             ev.preventDefault();
@@ -5069,7 +5344,7 @@
             // 2026-11-19 危晓问「点屏蔽为什么要重读」之后：点屏蔽不再重读，
             // 读世界书只剩这条手动出口（另有写完书、换对话换角色两处自动的）。
             if (!reloadWorldBookEntries('用户点了刷新')) {
-                warn('世界书没有重读：设置页可能已经不在了，重开一次扩展设置即可');
+                warn('世界书未重新读取：设置页可能已关闭，请重新打开扩展设置');
                 return;
             }
             log('世界书条目已重新读取');
@@ -5282,7 +5557,7 @@
                         book: r.book,
                     });
                     if (!added) {
-                        log(`「${r.name}」已经在屏蔽列表里了，没有重复添加`);
+                        log(`「${r.name}」已在屏蔽列表中，未重复添加`);
                     } else {
                         log(`已屏蔽「${r.name}」（${r.length} 字）`);
                     }
@@ -5792,7 +6067,7 @@
         const trSec = el('div', 'eo-sec eo-sec-inline');
         // 屏幕文案与代码里的段名统一成「盘点模式」（2026-11-19 危晓：舍弃「打勾」这个说法）
         trSec.appendChild(el('span', null, '盘点模式'));
-        attachHelp(trSec, '盘点时判断哪些节点已达成，由谁来做、做到什么程度，由这个模式决定。');
+        attachHelp(trSec, '决定盘点时由谁判断节点是否达成，以及判断到何种程度。');
         page.appendChild(trSec);
         const trRow = el('div', 'eo-row');
         const trSel = el('select', 'eo-sel');
@@ -5814,9 +6089,9 @@
 
         // 三档各占一行，换行显示，避免糊成一段
         const modeLines = {
-            auto: '自动：盘点后模型自己判断节点是否达成，达成即计入。你什么都不用管。想攒够若干层楼自动盘点，到「自动盘点」里设间隔。判错了点节点「撤销」即可，撤销过的节点以后不会再被自动计入。',
-            semi: '半自动：盘点后模型只给建议，列在盘点页顶部的「待确认的建议」里，节点标成 ◐。点「确认」才算达成，点「忽略」就不算。适合想保留决定权、又不想自己逐条比对大纲的时候。',
-            manual: '手动：模型完全不插手，节点全由你点。适合心里有数、想严格按自己的理解记录进度。',
+            auto: '自动：盘点后由模型判断节点是否达成，达成即计入，无需人工处理；如需累计楼层后自动盘点，请在「自动盘点」中设定间隔。判断有误可对节点点「撤销」，撤销后的节点不再被自动计入。',
+            semi: '半自动：盘点后模型仅给出建议，列于盘点页顶部「待确认的建议」，节点标记为 ◐。点「确认」方才计入，点「忽略」则不计入；适用于保留最终判定权、又不愿逐条比对大纲的场景。',
+            manual: '手动：模型不参与判断，节点全部由人工勾选。适用于希望严格按自身理解记录进度的场景。',
         };
         const modeList = el('div', 'eo-modes');
         for (const k of ['auto', 'semi', 'manual']) {
@@ -5849,8 +6124,8 @@
 
         const auSec = el('div', 'eo-sec eo-sec-inline');
         auSec.appendChild(el('span', null, '自动盘点'));
-        attachHelp(auSec, '每收到一条新回复后自动检查一次，攒够设定的楼层数就自己跑一趟盘点。'
-            + '填 0 就是关掉自动盘点，只在你自己点「开始盘点」时才跑。');
+        attachHelp(auSec, '每收到一条新回复后检查一次，累计达到设定楼层数后自动执行盘点。'
+            + '填 0 表示关闭自动盘点，仅在手动点「开始盘点」时执行。');
         page.appendChild(auSec);
 
         const sub = el('div', 'eo-sub');
@@ -5898,7 +6173,7 @@
                     + `还差 ${Math.max(0, every - since)} ${unit}触发下一次自动盘点。`
                     // 基线口径换了，这里从 0 重新算，正好跟 shouldAutoInventory 的实际行为对上
                     + (modeChanged ? '（刚切换过转述模式，计数从此刻重新开始）' : '')
-                    : `当前对话共 ${cur} ${unit}。填 0 即关闭自动盘点，只在你手动点「开始盘点」时才跑。`);
+                    : `当前对话共 ${cur} ${unit}。填 0 表示关闭自动盘点，仅在手动点「开始盘点」时执行。`);
             sub.appendChild(line);
         }
         // 2026-11-19 精简：只留两件用户真要知道的事——楼层怎么数、这个数会不会被折算
@@ -5961,7 +6236,7 @@
             btnFill.addEventListener('click', () => {
                 ta.value = defaults.join('\n');
                 out.className = 'eo-hint';
-                out.textContent = '已填入内置默认，改完记得点「保存」。';
+                out.textContent = '已填入内置默认值，修改后请点「保存」。';
             });
             const out = el('div', 'eo-hint');
             btnSave.addEventListener('click', () => {
@@ -6004,9 +6279,9 @@
         // 不挂就一律套「其他」通用骨架（复用「其他」的六个字段：目标/障碍/资源/变数/失败代价/相关方）。
         box.appendChild(el('div', 'eo-sub-title', '└ 自定义类型用哪套骨架'));
         box.appendChild(el('div', 'eo-hint',
-            '你自己起的类型名（不在上面那批内置类型里的），默认按「其他」的通用骨架生成——'
+            '自定义类型名（不属于上方内置类型者）默认按「其他」的通用骨架生成——'
             + '六个字段：目标、障碍、资源、变数、失败代价、相关方。'
-            + '如果你希望它按某个内置类型的方式来生成（比如「盗墓」按探险探索的字段来），就在下面配一条。'
+            + '若希望按某个内置类型生成（例如「盗墓」沿用探险探索的字段），请在下方添加一条映射。'
             + '没配的不影响，仍然走通用骨架。'));
         const mapBox = el('div', 'eo-map-list');
         const renderMapRows = () => {
@@ -6097,7 +6372,7 @@
         const box = appendCollapsibleSection(page, 'prefOptions', '参数自定义项', '预存手写取值');
         box.appendChild(el('div', 'eo-hint',
             '这里填的是「以后经常要用到、想让它直接出现在下拉里」的说法。'
-            + '只是这一次想换个写法的话，不用来这儿——生成页每一项的下拉里都有「＋ 自定义…」。'
+            + '仅本次更换写法无需在此设置——生成页各参数下拉列表均含「＋ 自定义…」。'
             + '预存值按类型分开：在经营周期预存的说法不会出现在案件推理的下拉里。'));
 
         // 2026-11-15（需求-事件参数按类型归属 §7.4）：预存值改成按类型存。
@@ -6237,7 +6512,7 @@
     function renderSetRetention(page, s) {
         const retSec = el('div', 'eo-sec eo-sec-inline');
         retSec.appendChild(el('span', null, '历史保留'));
-        attachHelp(retSec, '事件完结或废弃后，事件卡不会立刻消失，而是留在这里当历史。这两个数字是分别保留多少条：超出上限时按结束时间从旧到新删掉最老的。进行中的事件永远不会被清掉。');
+        attachHelp(retSec, '事件完结或废弃后，事件卡转入历史并保留在此处。两个数字分别是两类历史各自的保留条数：超出上限时按结束时间由早到晚删除。进行中的事件不在清理范围内。');
         page.appendChild(retSec);
         const retRow = el('div', 'eo-row');
         retRow.appendChild(el('label', null, '完结'));
@@ -6305,6 +6580,221 @@
         // --- 界面 ---
     }
 
+    // 上一次对账的报告（2026-11-27）：设置页重绘会重建 DOM，报告得存在模块里才留得住。
+    // 只放到下一次对账或落完状态为止，不落盘——它是「这次扫出来什么」，不是设置。
+    let reconcileReport = null;
+    // 调试段「造模拟内容」跑完会整页重画（事件卡下拉要跟着更新），
+    // 结果那句话放在这里，下一次渲染时补上再清空——不然刚写进节点就被重画抹掉了。
+    let setDebugFlash = null;
+    // 存量链条整理的报告（2026-11-27 需求 4.34 / C4②），同样只放内存
+    /**
+     * 按钮忙碌态（2026-11-27 危晓定）：点下去立刻置灰，功能跑完才恢复。
+     * 跑得再快也至少亮 minMs——不然一秒不到就复原，用户根本看不出点没点。
+     */
+    async function withButtonBusy(btn, fn, minMs, opts) {
+        if (!btn || btn.disabled) return undefined;
+        const keepDisabled = !!(opts && opts.keepDisabled);
+        const waitMs = Math.max(0, Number(minMs == null ? 600 : minMs));
+        const t0 = Date.now();
+        btn.disabled = true;
+        try {
+            return await fn();
+        } finally {
+            const left = waitMs - (Date.now() - t0);
+            if (left > 0) await new Promise(r => setTimeout(r, left));
+            if (!keepDisabled) btn.disabled = false;
+        }
+    }
+
+    /**
+     * 设置页「事件维护」一节（2026-11-27，需求 §4.33）。
+     *
+     * 对账：扫一遍事件卡对应的世界书条目，先只报数——几条条目已经不在、
+     * 几条已被链条后面的节点取代、几条只是编号漂移，分别是谁。
+     * 用户看到名单并按确认之后才落状态（P2①：手动触发，不做自动跑）。
+     * 落状态只改事件卡，不动世界书（P5①）。
+     * 调试模式下还带着写入/删除测试（2026-11-27 危晓要求挪到这里）。
+     */
+    function renderSetMaint(page, s) {
+        const mSec = el('div', 'eo-sec eo-sec-inline');
+        mSec.appendChild(el('span', null, '事件维护'));
+        attachHelp(mSec, '扫描进行中的事件卡：条目无法找到者标记为「条目已丢失」，被同一条链后续节点接替者标记为「已被后续取代」。'
+            + '先出报告，确认后再改；只改事件卡，不改世界书。');
+        page.appendChild(mSec);
+
+        // 报告区单独一块，动作按钮不参与重画。
+        // 2026-11-27 修：原来每个动作做完都 repaintPage() 整页重画，按钮跟着被换掉，
+        // 表现就是「点了变灰、要切一次页签才恢复」。现在按钮留在原地。
+        const out = el('div');
+
+        // ---- 对账 ----
+        const rowScan = el('div', 'eo-row');
+        const btnScan = el('button', 'eo-btn', '对账');
+        btnScan.addEventListener('click', async () => {
+            await withButtonBusy(btnScan, async () => {
+                try {
+                    reconcileReport = await reconcileEventEntries(false);
+                    const r = reconcileReport;
+                    const bits = [`条目已丢失 ${r.lost.length} 项`, `已被后续取代 ${r.superseded.length} 项`];
+                    if (r.drifted.length) bits.push(`条目编号漂移 ${r.drifted.length} 项`);
+                    if (r.unreadable.length) bits.push(`读不到的世界书 ${r.unreadable.length} 本（已跳过）`);
+                    toast(`对账完成：扫描 ${r.scanned} 条事件卡，` + bits.join('，'));
+                    log(`对账（只报数）：扫描 ${r.scanned} 条事件卡，` + bits.join('，'));
+                } catch (e) {
+                    error('对账失败：', e);
+                    toast('对账失败：' + ((e && e.message) || e), { bad: true });
+                } finally {
+                    paintMaintReports(out);
+                    refreshClear();
+                }
+            }, 600);
+        });
+        rowScan.appendChild(btnScan);
+        page.appendChild(rowScan);
+
+        // ---- 清除异常条目 ----
+        // 2026-11-27 复查：按钮原先在渲染时就把「有几条待清」算死，
+        // 点完对账标出新的「已被后续取代」之后它还灰着（对账只重画报告区、不整页重画）。
+        // 改成每次用的时候现算，对账跑完也顺手刷一次。
+        const rowClear = el('div', 'eo-row');
+        const btnClear = el('button', 'eo-btn', '清除异常条目');
+        const listToClear = () => Object.values((getMeta() || {}).events || {}).filter(e =>
+            e && e.status === 'superseded' && e.worldBook && e.entryUid != null);
+        const refreshClear = () => {
+            const list = listToClear();
+            btnClear.disabled = !list.length;
+            btnClear.textContent = list.length ? `清除异常条目（${list.length} 条）` : '清除异常条目';
+            return list;
+        };
+        refreshClear();
+        btnClear.addEventListener('click', async () => {
+            const list = listToClear();
+            if (!list.length) { refreshClear(); return; }
+            const ok = await askConfirm(
+                `删掉下面这 ${list.length} 条事件在世界书里的条目？\n\n`
+                + list.map(e => '· ' + e.name).join('\n')
+                + '\n\n删完卡片仍留在历史里（状态「已被后续取代」），只把条目编号清空。'
+                + '非本扩展写入的条目将被拒绝，不会误删其他条目。',
+                { okText: '删掉条目' });
+            if (!ok) return;
+            let failed = 0;
+            await withButtonBusy(btnClear, async () => {
+                try {
+                    const res = await clearSupersededEntries();
+                    failed = res.failed.length;
+                    const bits = [`删掉 ${res.cleared.length} 条`];
+                    if (res.gone.length) bits.push(`${res.gone.length} 条原本已不存在`);
+                    if (res.failed.length) bits.push(`${res.failed.length} 条未删掉（见日志）`);
+                    toast('清除异常条目：' + bits.join('，'), { bad: res.failed.length > 0 });
+                } catch (e) {
+                    failed = 1;
+                    error('清除异常条目失败：', e);
+                    toast('清除异常条目失败：' + ((e && e.message) || e), { bad: true });
+                }
+            }, 600, { keepDisabled: true });
+            // 清完就没得清了；没删干净时留着重试
+            refreshClear();
+            if (failed > 0) btnClear.disabled = false;
+        });
+        rowClear.appendChild(btnClear);
+        page.appendChild(rowClear);
+
+        page.appendChild(out);
+        paintMaintReports(out);
+    }
+
+    /**
+     * 事件维护的报告区（2026-11-27）。
+     * 只重画这一块：动作按钮留在原地，避免整页重画把按钮状态弄丢。
+     * 报告存在两个模块级变量里，手动切页回来也还在。
+     */
+    function paintMaintReports(out) {
+        if (!out) return;
+        out.innerHTML = '';
+
+        // --- 对账报告 ---
+        if (reconcileReport) {
+            const r = reconcileReport;
+            const total = r.lost.length + r.superseded.length;
+            const c = r.counts || {};
+            const box = el('div', 'eo-box');
+            const lines = [];
+            // 2026-11-27：报告改成书面表达。原来「没有可对账的事件卡」「都对得上」这类口水话
+            // 读起来像聊天，正式核对结论不该这么写。
+            if (r.book) lines.push(`世界书：${r.book.name}（条目 ${r.book.total} 条，其中本扩展 ${r.book.mine} 条）`);
+            const curId = (getMeta() || {}).currentEventId;
+            if (!r.scanned) {
+                const parts = [`进行中 ${c.active || 0} 张`];
+                if (c.draftNoEntry) parts.push(`待选 ${c.draftNoEntry} 张（未写入条目）`);
+                if (c.draftWithEntry) parts.push(`待选 ${c.draftWithEntry} 张（已写入条目）`);
+                if (c.queued) parts.push(`排队中 ${c.queued} 张（尚未轮到）`);
+                if (c.history) parts.push(`历史 ${c.history} 张`);
+                if (c.noBook) parts.push(`未绑定世界书 ${c.noBook} 张`);
+                lines.push('核对范围：' + parts.join('；'));
+                lines.push('核对结果：本次没有需要核对的事件卡。');
+            } else {
+                lines.push(`核对范围：进行中或已写入条目的待选事件卡，共 ${r.scanned} 张`);
+                lines.push(`核对结果：条目缺失 ${r.lost.length} 项；后续节点接替 ${r.superseded.length} 项；`
+                    + `条目编号漂移 ${r.drifted.length} 项`);
+                if (r.lost.length) {
+                    lines.push('— 条目缺失（该事件卡登记的条目在世界书中已不存在）');
+                    for (const e of r.lost) {
+                        lines.push(`  · ${e.name}（原条目 ${e.entryUid == null ? '未登记' : e.entryUid}`
+                            + `${e.id === curId ? '；当前事件' : ''}）`);
+                    }
+                }
+                if (r.superseded.length) {
+                    lines.push('— 后续节点接替（同一条链上更靠后的节点已承接该节）');
+                    for (const e of r.superseded) {
+                        lines.push(`  · ${e.name}（链「${(e.chain && e.chain.name) || '未命名'}」`
+                            + `第 ${(e.chain && e.chain.pos) || '?'} 节）`);
+                    }
+                }
+                if (r.drifted.length) {
+                    lines.push('— 条目编号漂移（条目仍在，登记的编号与实际不符）');
+                    for (const e of r.drifted) lines.push(`  · ${e.name}`);
+                }
+                if (r.unreadable.length) {
+                    lines.push('— 未能读取的世界书：' + r.unreadable.join('、') + '（其中事件卡本次未作判定）');
+                }
+                lines.push(total
+                    ? `结论：共 ${total} 项需要处理，可按下方按钮写入状态。`
+                    : '结论：事件卡与世界书条目一致，无需处理。');
+            }
+            box.textContent = lines.join('\n');
+            out.appendChild(box);
+
+            if (total) {
+                const row2 = el('div', 'eo-row');
+                const btnApply = el('button', 'eo-btn eo-btn-danger', `按报告落状态（${total} 条）`);
+                btnApply.addEventListener('click', async () => {
+                    const ok = await askConfirm(
+                        `把 ${r.lost.length} 条标成「条目已丢失」、${r.superseded.length} 条标成「已被后续取代」？\n`
+                        + '只改事件卡，不动世界书。「条目已丢失」的卡会与废弃同档进历史保留上限，'
+                        + '「已被后续取代」的卡会一直留着。',
+                        { okText: '落状态' });
+                    if (!ok) return;
+                    btnApply.disabled = true;
+                    try {
+                        const res = await reconcileEventEntries(true);
+                        reconcileReport = null;
+                        toast(`已落 ${res.applied} 条：条目已丢失 ${res.lost.length}、已被后续取代 ${res.superseded.length}`);
+                        log(`对账已确认落状态：应用 ${res.applied} 处`);
+                    } catch (e) {
+                        error('对账落状态失败：', e);
+                        toast('落状态失败：' + ((e && e.message) || e), { bad: true });
+                    } finally {
+                        btnApply.disabled = false;
+                        paintMaintReports(out);
+                    }
+                });
+                row2.appendChild(btnApply);
+                out.appendChild(row2);
+            }
+        }
+
+    }
+
     /**
      * 设置页「事件链」一节（M16）。
      *
@@ -6333,7 +6823,7 @@
         });
         row.appendChild(chk);
         // 2026-11-22 危晓：整段精简成一行，说明文字全去
-        row.appendChild(el('span', null, '逐节点事件生成时，每条生成完需等待确认'));
+        row.appendChild(el('span', null, '逐节点生成事件时，每条生成完成后需确认'));
         page.appendChild(row);
     }
 
@@ -6360,102 +6850,6 @@
     /** 设置页：世界书（自检、写入测试） */
     function renderSetBook(page, s) {
         page.appendChild(el('div', 'eo-sec', '世界书'));
-        const bookRow = el('div', 'eo-row');
-        const btnCheck = el('button', 'eo-btn', '自检世界书');
-        attachHelp(btnCheck, '读一遍准备写入事件的那本世界书，数出：总条目、本扩展写的事件条目、'
-            + 'shujuku 导出的纪要条目，并核对条目结构有没有缺字段。只读，不改任何东西。'
-            + '生成事件之前点一下，能提前发现「书没绑对」「导出条目丢了」这类问题。');
-        const checkOut = el('div', 'eo-hint');
-        btnCheck.addEventListener('click', async () => {
-            btnCheck.disabled = true;
-            checkOut.className = 'eo-hint';
-            checkOut.textContent = '读取中…';
-            try {
-                const target = (getCurrentEvent() || {}).worldBook || pickWriteWorldBook().book;
-                if (!target) throw new Error(pickWriteWorldBook().reason || '没有可写入的世界书');
-                const mine = await listEventEntries(target);
-                const data = await readWorldBook(target);
-                const total = Object.keys((data && data.entries) || {}).length;
-                let foreignExport = 0;
-                for (const entry of Object.values((data && data.entries) || {})) {
-                    if (String(entry && entry.comment || '').startsWith(SHUJUKU_EXPORT_PREFIX)) foreignExport++;
-                }
-                checkOut.className = 'eo-ok';
-                checkOut.textContent = [
-                    `世界书：${target}`,
-                    `总条目：${total}`,
-                    `本扩展条目：${mine.length}`,
-                    `shujuku 导出条目：${foreignExport}`,
-                    mine.length ? `明细：${mine.map(m => `${m.uid}(${m.contentLength}字)`).join('、')}` : '明细：无',
-                ].join('\n');
-                log(`世界书自检：${target}，总条目 ${total}，本扩展 ${mine.length} 条，shujuku 导出 ${foreignExport} 条`);
-            } catch (e) {
-                checkOut.className = 'eo-bad';
-                checkOut.textContent = '读取失败：' + (e && e.message || e);
-                error('世界书自检失败：', e);
-            } finally { btnCheck.disabled = false; }
-        });
-
-        // 写入测试与删除测试只给开发排障用（2026-11-04 危晓定），平时不该出现在界面上：
-        // 它们会真的往世界书里写一条、再删掉，对普通使用者是纯粹的风险。
-        // 只在设置里开着「调试模式」时才渲染这两个按钮，连事件监听一起不挂，不留死代码。
-        const btnTest = el('button', 'eo-btn', '写入测试');
-        const TEST_MARK = '测试条目（可删）';
-        const btnClean = el('button', 'eo-btn', '删除测试');
-
-        btnTest.addEventListener('click', async () => {
-            btnTest.disabled = true;
-            checkOut.className = 'eo-hint';
-            checkOut.textContent = '写入中…';
-            try {
-                const target = (getCurrentEvent() || {}).worldBook || pickWriteWorldBook().book;
-                if (!target) throw new Error(pickWriteWorldBook().reason || '没有可写入的世界书');
-                const content = `〔事件大纲｜写入自测｜${new Date().toISOString()}〕\n测试条目，确认无损写入后请点删除。`;
-                const r = await upsertEventEntry(target, content, `${ENTRY_PREFIX}${TEST_MARK}`, null);
-                checkOut.className = 'eo-ok';
-                checkOut.textContent = '写入成功，其余条目内容校验通过。';
-                log(`世界书写入测试成功：${target}，uid=${r.uid}`);
-            } catch (e) {
-                checkOut.className = 'eo-bad';
-                checkOut.textContent = '写入失败：' + (e && e.message || e);
-                error('世界书写入测试失败：', e);
-            } finally { btnTest.disabled = false; }
-        });
-
-        btnClean.addEventListener('click', async () => {
-            btnClean.disabled = true;
-            checkOut.className = 'eo-hint';
-            checkOut.textContent = '删除中…';
-            try {
-                const target = (getCurrentEvent() || {}).worldBook || pickWriteWorldBook().book;
-                if (!target) throw new Error(pickWriteWorldBook().reason || '没有可写入的世界书');
-                const data = await readWorldBook(target);
-                const targets = Object.entries((data && data.entries) || {})
-                    .filter(([, e]) => String(e && e.comment || '') === `${ENTRY_PREFIX}${TEST_MARK}`)
-                    .map(([uid]) => uid);
-                if (!targets.length) {
-                    checkOut.className = 'eo-hint';
-                    checkOut.textContent = '没有找到测试条目。';
-                    log(`删除测试条目：${target} 里没有找到测试条目`);
-                    return;
-                }
-                for (const uid of targets) await deleteEventEntry(target, uid);
-                checkOut.className = 'eo-ok';
-                checkOut.textContent = `已删除 ${targets.length} 条测试条目。`;
-                log(`已删除世界书测试条目 ${targets.length} 条：${targets.join('、')}`);
-            } catch (e) {
-                checkOut.className = 'eo-bad';
-                checkOut.textContent = '删除失败：' + (e && e.message || e);
-                error('删除世界书测试条目失败：', e);
-            } finally { btnClean.disabled = false; }
-        });
-
-        bookRow.appendChild(btnCheck);
-        if (s && s.debug) {
-            bookRow.appendChild(btnTest);
-            bookRow.appendChild(btnClean);
-        }
-        page.appendChild(bookRow);
 
         // --- 条目顺序（2026-11-04 危晓要求：事件条目在世界书里往前挪） ---
         // order 一个数管两件事：世界书列表里排第几、↑Char 那一组里谁先拼进提示词。
@@ -6518,7 +6912,7 @@
             '生成事件时「难度等级」下拉里可选的档位。一行一个，从低到高排，下拉里就按这个顺序出现。'
             + '留空则使用内置默认档：'
             + DEFAULT_DIFFICULTY_LEVELS.join(' / ')
-            + '。如果你的角色卡自带一套分级（比如从 F 到 SSS、或「见习/正式/精英」），在这里整组填成你卡里的说法即可。'));
+            + '。若角色卡自带分级体系（如 F 到 SSS，或「见习/正式/精英」），可在此整组按该体系填写。'));
         const lvInput = el('textarea', 'eo-input eo-textarea');
         lvInput.rows = 5;
         lvInput.placeholder = '每行一个档位，从低到高。例如：\nF 级\nE 级\nD 级\nC 级\nB 级';
@@ -6531,12 +6925,12 @@
         const btnLvReset = el('button', 'eo-btn', '恢复默认');
         const btnLvFill = el('button', 'eo-btn', '填入内置五档');
         btnLvFill.type = 'button';
-        attachHelp(btnLvFill, '把内置那五档填进上面的框，方便在它们基础上改一两档。'
-            + '只填不保存，改完还要点「保存档位」。');
+        attachHelp(btnLvFill, '将内置五档填入上方输入框，便于在其基础上调整。'
+            + '此处仅填充，需点「保存档位」后生效。');
         btnLvFill.addEventListener('click', () => {
             lvInput.value = DEFAULT_DIFFICULTY_LEVELS.join('\n');
             lvOut.className = 'eo-hint';
-            lvOut.textContent = '已填入内置五档，改完记得点「保存档位」。';
+            lvOut.textContent = '已填入内置五档，修改后请点「保存档位」。';
         });
         const lvOut = el('div', 'eo-hint');
         btnLvSave.addEventListener('click', () => {

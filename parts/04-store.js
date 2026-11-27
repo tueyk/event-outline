@@ -120,12 +120,30 @@
         saveMeta();
     }
 
-
     function listEvents() {
         const m = getMeta();
         if (!m) return [];
         return Object.values(m.events).map(healOutline).sort((a, b) =>
             String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    }
+
+    /**
+     * 状态的界面文字（2026-11-27，需求 §4.33）。
+     * 以前界面与状态卡都是把 status 原样拼进去，新增状态会让用户直接看到英文。
+     * 归到一张表，界面、状态卡、对账报告三处都从这里取。
+     */
+    const STATUS_LABELS = {
+        draft: '待选',
+        active: '进行中',
+        queued: '排队中',
+        completed: '已完结',
+        abandoned: '已废弃',
+        orphaned: '条目已丢失',
+        superseded: '已被后续取代',
+    };
+    function statusLabel(status) {
+        const k = String(status || '');
+        return STATUS_LABELS[k] || k;
     }
 
     function getCurrentEvent() {
@@ -135,12 +153,36 @@
     }
 
     /**
+     * 补齐事件卡上的 tracker（2026-11-27 修：盘点页崩在 triggeredNodes 上）。
+     *
+     * 根因：链节点的草稿在 11-flow.js 里创建时没有带 tracker，只有单事件草稿带了。
+     * 于是「采用一条链」之后当前事件没有 tracker，盘点页与盘点流程读它的
+     * triggeredNodes 直接抛 Cannot read properties of undefined。
+     * 这里按需补齐且不覆盖已有键——老卡、链卡都在读的时候被治好。
+     */
+    function ensureTracker(ev) {
+        if (!ev) return ev;
+        const blank = () => ({
+            triggeredNodes: [], pendingNodes: [], progress: [], refutedMisleads: [],
+            offPathBranches: [], nodeVetoed: [], autoCommitted: [], manualNotes: '',
+        });
+        const t = ev.tracker;
+        if (!t || typeof t !== 'object' || Array.isArray(t)) { ev.tracker = blank(); return ev; }
+        for (const [k, v] of Object.entries(blank())) {
+            if (Array.isArray(v)) { if (!Array.isArray(t[k])) t[k] = v; }
+            else if (typeof t[k] !== 'string') t[k] = v;
+        }
+        return ev;
+    }
+
+    /**
      * 修复旧事件卡：早期版本的 YAML 解析器不认识 `key: |` 块标量，
      * 解析结果只剩几个标量键，nodes / characters / paths 全丢。
      * 原始输出一直完整保存着，这里发现结构不完整就重新解析一次。
      */
     function healOutline(event) {
         if (!event) return event;
+        ensureTracker(event);
         // 旧事件卡的偏好字段（commissionLevel 等）迁移到新结构
         if (event.prefs) normalizePrefs(event.prefs);
         // 2026-11-26：casualty 里的 expect（预计伤亡）改名 forecast，老数据在这里搬

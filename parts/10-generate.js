@@ -1004,12 +1004,12 @@
         if (hasYaml) {
             log(`大纲解析成功：节点 ${nodeCount} 个，顶层键 ${keys.length} 个`);
         } else {
-            warn(`大纲解析：模型没有返回 yaml 代码块，已把整段回复当 YAML 兜底解析，节点 ${nodeCount} 个`);
+            warn(`大纲解析：模型没有返回 yaml 代码块，已将整段回复按 YAML 兜底解析，节点 ${nodeCount} 个`);
         }
 
         // 结构缺陷逐条报出：以前这里只报「没有节点」一句，键整块丢失不吭声，出了问题查不出来
         if (quality.missing.length) {
-            warn(`大纲结构缺失：${quality.missing.join('；')}。这通常意味着模型没按格式输出，或解析器不认识某种写法`);
+            warn(`大纲结构缺失：${quality.missing.join('；')}。通常意味着模型未按格式输出，或解析器无法识别该写法`);
         }
         // 2026-11-16（赫尔墨斯审查 P3）：十四类里只有案件推理用 nodes，
         // 其余类型 nodeCount 恒为 0，原来每次都打一条 error，日志里全是噪音，
@@ -1019,7 +1019,7 @@
             const mt = String((parsed && parsed.event_type && parsed.event_type.primary) || '').trim();
             const nodesType = !mt || /案件|推理/.test(mt);
             if (nodesType) {
-                error('大纲里没有解析出任何信息节点，这次生成的事件卡将无法跟踪进度。'
+                error('未解析出任何信息节点，本次生成的事件卡将无法跟踪进度。'
                     + `原始输出前 200 字：${String(raw || '').slice(0, 200)}`);
             } else {
                 debug(`本类型（${mt}）不使用信息节点，进度按该类型自己的字段走，nodeCount=0 属正常`);
@@ -1438,7 +1438,7 @@
         const jsonText = extractCodeBlock(raw, 'json');
         let structured = null;
         if (!jsonText) {
-            warn('盘点解析：模型回复里没有 json 代码块，本次盘点只保留原文，节点清单不动');
+            warn('盘点解析：模型回复里没有 json 代码块，本次盘点仅保留原文，节点清单不变');
         }
         if (jsonText) {
             try {

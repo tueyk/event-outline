@@ -96,7 +96,7 @@
         if (!event) return '';
         const lines = [];
         const shownStatus = statusOverride || event.status;
-        lines.push(`事件：${event.name}（${shownStatus === 'active' ? '进行中' : shownStatus}）`);
+        lines.push(`事件：${event.name}（${statusLabel(shownStatus)}）`);
 
         // 内层取值（2026-11-05 M1；M2 评审后收成公共函数）：
         // 内层字段只从 structure 下面取，不回落顶层。老事件的扁平形状读不出来，这是既定口径。
@@ -337,7 +337,7 @@
                 if (state.tables.length) {
                     log(`状态表：读到 ${state.tables.length} 张（${state.tables.join('、')}），${state.text.length} 字`);
                 } else {
-                    warn('状态表：一张都没认出来，本次不带当前状态。表名或列名被改过时，去设置页的表识别里手动指定');
+                    warn('状态表：未识别到任何表格，本次不附带当前状态。表名或列名被修改时，请在设置页的「表识别」中手动指定');
                 }
                 // 角色表按专名筛过之后要说清筛掉了谁，否则用户只看到字数变少
                 if (state.charFilter) {

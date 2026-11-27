@@ -261,7 +261,7 @@
     function parseChronicle(sheet) {
         const content = sheet && sheet.content;
         if (!Array.isArray(content) || content.length < 2) {
-            debug('纪要表解析：没有表数据或只有表头，跳过');
+            debug('纪要表解析：无表数据或仅有表头，已跳过');
             return [];
         }
         const header = content[0].map(x => String(x || '').trim());
@@ -270,7 +270,7 @@
         // 认不出编码列就整表跳过，不猜位置（§4.4 末条）
         if (map.code < 0) {
             error(`纪要表找不到「编码索引」列，这张表本次跳过。表头：${header.join('｜') || '（空）'}。`
-                + '如果它确实是纪要表，去设置页的表识别里手动指定');
+                + '若确为纪要表，请在设置页的「表识别」中手动指定');
             return [];
         }
         const missing = Object.keys(COLUMN_CONCEPTS).filter(k => map[k] < 0);
@@ -295,7 +295,7 @@
             });
         }
         const emptyText = rows.filter(r => !r.text).length;
-        if (emptyText) warn(`纪要表有 ${emptyText} 条记录的「纪要」列是空的，这些条目对生成没有参考价值`);
+        if (emptyText) warn(`纪要表有 ${emptyText} 条记录的「纪要」列为空，这些记录对生成无参考价值`);
         debug(`纪要表解析：共 ${content.length - 1} 行数据，采用 ${rows.length} 条，跳过 ${skipped} 行（无编码或不是数组）`);
         return rows;
     }
@@ -775,7 +775,7 @@
             const def = c ? SHEET_CONCEPTS.find(x => x.id === c) : null;
             seen.push(`${(sh && sh.name) || k}→${def ? def.label : '未识别'}${manual[k] ? '（手动指定）' : ''}`);
         }
-        out.push(`表识别：${seen.length ? seen.join('；') : '（没有扫到表）'}`);
+        out.push(`表识别：${seen.length ? seen.join('；') : '（未扫描到表格）'}`);
 
         // 状态表（§6）：六张，四模式下都读
         const state = buildStateTablesText(sheets);
@@ -789,7 +789,7 @@
 
         const sheet = findChronicleSheet(sheets);
         if (!sheet) {
-            out.push('纪要表：未找到（表名与 uid 词表都没匹配到；去「表识别」里手动指定）');
+            out.push('纪要表：未找到（表名与 uid 词表均未匹配；请在「表识别」中指定）');
             return out;
         }
         out.push(`纪要表：已找到（${(sheet.content || []).length} 行）`);

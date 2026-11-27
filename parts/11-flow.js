@@ -46,7 +46,7 @@
             // 生成按钮会一直灰着「正在生成」且点了没反应，而默认设置下 debug 不进日志，
             // 事后完全查不到是谁占着锁。
             if (S.busyOwner && who && S.busyOwner !== who) {
-                warn(`忽略 ${who} 的解锁：当前忙碌由 ${S.busyOwner} 占着（出现这行说明有流程没释放锁）`);
+                warn(`忽略 ${who} 的解锁：当前忙碌由 ${S.busyOwner} 占着（出现此行说明有流程未释放锁）`);
                 return;
             }
         }
@@ -72,7 +72,7 @@
                         ev.stopPropagation();
                         if (!abortPendingRequest()) {
                             // 走到这里说明以为能打断却没有请求在等（比如恰好落在两次请求之间），只提示不假装
-                            toast('当前这一步没有可打断的请求，稍等片刻会自己结束');
+                            toast('当前步骤没有可中断的请求，请稍候，流程会自动结束');
                         } else {
                             log('已放弃等待模型返回');
                         }
@@ -1066,7 +1066,7 @@
         S.progress.timer = setInterval(() => {
             const box = S.panelEl && S.panelEl.querySelector('#eo_progress');
             if (!box) return;
-            const sec = Math.floor((Date.now() - S.progress.startedAt) / 1000);
+            const sec = S.progress.startedAt ? Math.floor((Date.now() - S.progress.startedAt) / 1000) : 0;
             const el2 = box.querySelector('.eo-progress-timer');
             if (el2) el2.textContent = `已用时 ${sec} 秒`;
         }, 1000);
@@ -1116,7 +1116,9 @@
     }
 
     function buildProgressHtml() {
-        const sec = Math.floor((Date.now() - S.progress.startedAt) / 1000);
+        // 2026-11-27：没有走 startProgress 就直接 step 的流程（例如采用整条链），
+        // startedAt 还是 0，按 (now - 0) 算会显示成「已用时 1795766665 秒」。没有起点就从 0 起算。
+        const sec = S.progress.startedAt ? Math.floor((Date.now() - S.progress.startedAt) / 1000) : 0;
         const rows = S.progress.steps.map((s) => {
             // 失败那一步单独标红（2026-11-02）：以前失败后就停在 ⋯ 或灰着，看不出卡在哪
             if (s.failed) {
@@ -1278,7 +1280,7 @@
                 .map(x => x.i);
             if (lack.length) {
                 throw new Error('节点 ' + lack.join('、') + ' 还没写期望结局。'
-                    + '事件链里每一环都要写清收在哪，否则这一环的走向没法定、链子容易断——补上再生成。');
+                    + '事件链每一节都需写明收束点，否则该节走向无法确定、链条容易中断。请补齐后重新生成。');
             }
         }
 
@@ -1497,6 +1499,19 @@
             outline: parsed,
             outlineRaw: rawText,
             parseQuality: quality,
+            // 2026-11-27 修：这里原来没有 tracker，链节点采用后当前事件就没有它，
+            // 盘点页读 triggeredNodes 直接崩（Cannot read properties of undefined）。
+            // 与单事件草稿保持一致，一次补齐；老卡由 healOutline 里的 ensureTracker 兜。
+            tracker: {
+                triggeredNodes: [],
+                pendingNodes: [],
+                progress: [],
+                refutedMisleads: [],
+                offPathBranches: [],
+                nodeVetoed: [],
+                autoCommitted: [],
+                manualNotes: '',
+            },
             // 这次世界书取用的结论也留档（同单事件）
             worldBookInfo: (ctxParts && ctxParts.worldBookInfo) || null,
             // M16：在链里的位置
@@ -1616,12 +1631,12 @@
                 { stripContract: true, contractOn: !!(prefs && prefs.contractOn) });
             // 2026-11-26：链节点生成也有同样的问题，兜底一次。
             if (ensureExpectEnding(parsed)) {
-                warn('走向：模型没给任何一条标 expect，已把第一条按「期望结局」补标。');
+                warn('走向：模型未标记任何一条 expect，已将第一条按「期望结局」补标。');
             }
             // 2026-11-26 真机（桦木沟林缘猎崽）：模型写了 3 条走向，一条都没标 expect，
             // 校验判「结构不完整」，事件用不了。提示词管不住，这里代码兜底。
             if (ensureExpectEnding(parsed)) {
-                warn('走向：模型没给任何一条标 expect，已把第一条按「期望结局」补标。');
+                warn('走向：模型未标记任何一条 expect，已将第一条按「期望结局」补标。');
             }
             // 节点收获（2026-11-23 需求 `20261123-2004`）：内容只能是用户写的，
             // 模型只决定埋在哪一步。四条校验见 checkGainsFor。
@@ -1651,7 +1666,7 @@
             }
             // 模型没按骨架写字段名时点一句，方便判断是不是 prompt 需要再加压
             if (quality && quality.drift && quality.drift.length) {
-                warn(`字段名没有按骨架输出：${quality.drift.join('；')}（渲染层有容错，仍可正常显示）`);
+                warn(`字段名没有按骨架输出：${quality.drift.join('；')}（渲染层容错，仍可正常显示）`);
             }
             // 2026-11-05 M2 评审 4.2：同样改读 structure，否则进度条永远显示 0 个节点
             const nodeCount = innerNodesOf(parsed).length;
@@ -1664,7 +1679,7 @@
                 + (nodeCount ? ''
                     : (nodesType
                         ? '（未识别到节点，原始输出可在日志页查看）'
-                        : '（本类型按自己的字段推进度，不用信息节点，属正常）')));
+                        : '（本类型按自身字段推进度，不使用信息节点，属正常情况）')));
             // 结构残缺时，「解析完成」后面要跟一条醒目的步骤，让用户当场看见
             if (quality && !quality.ok) {
                 step(`⚠ 结构不完整：${quality.missing.join('；')}`);
@@ -1678,7 +1693,7 @@
             const finalName = givenName || aiName || `未命名事件（${new Date().toLocaleDateString('zh-CN')}）`;
             if (!givenName) {
                 if (aiName) log(`事件名留空，采用模型自动命名：「${finalName}」`);
-                else warn('事件名留空且模型没有返回 event_name，已用日期兜底命名');
+                else warn('事件名留空且模型未返回 event_name，已按日期兜底命名');
             }
             const event = {
                 id,
@@ -1801,7 +1816,7 @@
             // 根因是世界书面板读的是页面加载那一刻的数据，服务端写入不会让面板自己变新；
             // 最危险的是在那份旧数据上手动编辑再保存，会把刚写入的条目（以及 shujuku 维护的纪要条目）一起盖掉。
             // 所以写完给一句明确的动作，别让人以为没写成功。
-            toast('已写入世界书。要查看或手动编辑世界书，请先刷新页面（F5），否则改的是旧数据，会把这批内容盖掉', { ms: 9000 });
+            toast('已写入世界书。查看或手动编辑世界书前请先刷新页面（F5），否则基于旧数据修改会覆盖本次内容', { ms: 9000 });
             return event;
         } catch (e) {
             // 2026-11-10 修（评审 P1-9）：内容已经写进世界书、只是校验没过时，错误上带着 uid。
@@ -1841,6 +1856,131 @@
         if (n < DRAFT_CAP_MIN) n = DRAFT_CAP_MIN;
         if (n > DRAFT_CAP_MAX) n = DRAFT_CAP_MAX;
         return n;
+    }
+
+    /**
+     * 造模拟内容（2026-11-27 危晓要，只在调试模式露面）。
+     *
+     * 目的：在生成页的「待选」里直接看到与真生成同形状的卡，
+     * 直接走采用 → 完结 → 接续 → 对账这几条路。数据形状照 10-generate 的产物抄：
+     * status=draft、outline 走 structure 内层、tracker 八键齐全、parseQuality 判为完整。
+     *
+     * kind：'single' 造 nodeCount 张单事件待选；'chain' 造一条 nodeCount 节的链待选。
+     * 每次先清掉上一批模拟卡（id 前缀 evt-mock-），免得连点几次堆成一片。
+     */
+    function makeMockDrafts(kind, nodeCount) {
+        const meta = getMeta();
+        const chatId = (ctx() || {}).chatId || '';
+        const book = (getCurrentEvent() || {}).worldBook || (pickWriteWorldBook() || {}).book || '';
+        const n = Math.max(1, Math.min(8, Math.round(Number(nodeCount) || 1)));
+        const stamp = Date.now().toString(36);
+        const chainId = 'chain_mock_' + stamp;
+        // 2026-11-27：名字带上造出来的时刻。原来名字是固定的，两次造同节点的链一字不差，
+        // 上一轮留在世界书里的同名条目就会被当成这一次的（日志「已存在同名条目」由此而来）。
+        const hhmmss = (() => {
+            const d = new Date();
+            const pad = (x) => String(x).padStart(2, '0');
+            return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+        })();
+        const chainName = `模拟事件链（${n} 节）@${hhmmss}`;
+        let cleared = 0;
+        for (const id of Object.keys(meta.events || {})) {
+            if (String(id).indexOf('evt-mock-') !== 0) continue;
+            const old = meta.events[id];
+            // 2026-11-27：上一批模拟卡如果采用过，书里会留下条目。只删卡不删条目，
+            // 下一批同名的链节点接续时就会撞上这条残留（日志「已存在同名条目」就是这么来的），
+            // 所以清卡时连带把它写过的条目删掉。
+            if (old && old.entryUid != null && old.worldBook) {
+                // 尽力而为：删不掉也不挡住造新卡，日志留一条。同步发起、不 await——造卡不必等这一下。
+                try {
+                    const pr = deleteEventEntry(old.worldBook, old.entryUid);
+                    if (pr && typeof pr.catch === 'function') {
+                        pr.catch(e => warn(`清上一批模拟卡时删条目失败：${old.name}（uid=${old.entryUid}）`, e));
+                    }
+                } catch (e) {
+                    warn(`清上一批模拟卡时删条目失败：${old.name}（uid=${old.entryUid}）`, e);
+                }
+            }
+            delete meta.events[id];
+            // 2026-11-27 复查补：删掉的那张卡如果正是当前事件，指针要一起清，
+            // 否则存档里留一个指向不存在卡片 currentEventId，采用新事件时守卫会照着它拦人。
+            if (String(meta.currentEventId || '') === String(id)) meta.currentEventId = null;
+            cleared++;
+        }
+        const made = [];
+        for (let i = 1; i <= n; i++) {
+            const isChain = kind === 'chain';
+            const id = `evt-mock-${stamp}-${i}`;
+            const name = isChain ? `${chainName}·第 ${i} 节` : `模拟事件 ${i}@${hhmmss}`;
+            const outline = {
+                event_name: name,
+                event_brief: isChain
+                    ? `模拟链第 ${i} 节的梗概：查明村东夜间异响的来源`
+                    : '模拟事件的梗概：查明村东夜间异响的来源',
+                event_type: { primary: '案件推理', secondary: [] },
+                time_pressure: '当夜之内查清，天亮前得给个说法',
+                danger: '低：村里只有口角，但夜里有野兽踪迹',
+                forbidden: ['不得提前说出真相'],
+                structure: {
+                    core_truth: '响声系守夜人以铁桶惊退狼群所致，其目的在于掩盖私卖存粮',
+                    nodes: [
+                        { id: 1, type: '物证', trigger: '看村口的车辙', info: '车辙是新的，往粮仓方向', gain: '往粮仓查' },
+                        { id: 2, type: '证言', trigger: '问守夜人老柯', info: '他说什么都没听见', gain: '知道他在替谁遮掩' },
+                        { id: 3, type: '环境', trigger: '进粮仓看', info: '粮囤少了两成', gain: '怀疑私卖' },
+                        { id: 4, type: '时间线', trigger: '对夜里的时辰', info: '响声与换班同时', gain: '锁定换班的人' },
+                        { id: 5, type: '关系', trigger: '问管事梅森的账', info: '账上写的是鼠耗', gain: '对上私卖那条线' },
+                    ],
+                    min_nodes_for_deduction: [1, 2, 3],
+                    suspects: [
+                        { name: '守夜人老柯', motive: '贴补家用', alibi: '说整夜在岗', lie: '说没听见响' },
+                        { name: '管事梅森', motive: '抹平亏空', alibi: '说在屋里算账', lie: '账上写鼠耗' },
+                    ],
+                    characters: { helpers: ['村里的猎户'], obstructers: ['管事梅森'] },
+                    paths: [
+                        { node: 1, desc: '顺着车辙往粮仓走' },
+                        { node: 4, desc: '先对时辰再问人' },
+                    ],
+                    phases: [{ goal: '开场：接到报信' }, { goal: '推进：现场踏查' }, { goal: '收束：指认' }],
+                },
+            };
+            const ev = {
+                id,
+                name,
+                autoNamed: false,
+                brief: outline.event_brief,
+                status: 'draft',
+                createdAt: new Date(Date.now() + i * 1000).toISOString(),
+                closedAt: null,
+                chatId,
+                worldBook: book,
+                entryUid: null,
+                entryVersion: 1,
+                floorBase: countFloors(),
+                floorBaseNarration: false,
+                prefs: {},
+                outline,
+                outlineRaw: `# 大纲原文\nevent_name: ${name}\n`
+                    + `event_brief: ${outline.event_brief}\nevent_type:\n  primary: 案件推理\n`
+                    + 'time_pressure: 当夜之内查清，天亮前得给个说法\n'
+                    + 'danger: 低：村里只有口角，但夜里有野兽踪迹\n'
+                    + 'forbidden:\n  - 不得提前说出真相\n'
+                    + 'structure:\n  core_truth: 响声是守夜人拿铁桶吓狼弄出来的\n'
+                    + '  nodes:\n    - id: 1\n      type: 物证\n      info: 车辙是新的\n'
+                    + '  min_nodes_for_deduction: [1, 2, 3]\n'
+                    + '  paths:\n    - node: 1\n      desc: 顺着车辙往粮仓走\n',
+                parseQuality: { ok: true, missing: [] },
+            };
+            if (isChain) {
+                ev.chain = { id: chainId, name: chainName, pos: i, total: n };
+            }
+            ensureTracker(ev);
+            meta.events[id] = ev;
+            made.push(id);
+        }
+        saveMeta();
+        log(`造模拟内容：${kind === 'chain' ? `一条 ${n} 节的链` : `${n} 个单事件`}，`
+            + `清掉旧模拟卡 ${cleared} 张，新 id ${made.join('、')}`);
+        return { kind, count: n, made, cleared };
     }
 
     /**
@@ -2010,7 +2150,7 @@
         if (fatal.length) {
             warn(`大纲编辑未保存（格式错误）：${fatal.join('；')}`);
             throw new Error('格式有问题，没有保存：' + fatal.join('；')
-                + '。检查一下缩进、冒号、破折号有没有被删掉。');
+                + '。请检查缩进、冒号与破折号是否被删除。');
         }
 
         // ---- 软错：编号跳号 / 引用不存在的节点，只警告不拦 ----
@@ -2415,6 +2555,53 @@
             await applyRetention(meta);
             saveMeta();
             log(`事件「${event.name}」已${abandoned ? '废弃' : '完结'}，世界书条目已清理，事件卡转历史`);
+            // 2026-11-27 需求 4.34：完结即接续——找同链 pos + 1 的节点，写它的条目并设为当前。
+            // 没有下一节就把当前事件留空，这条链到此结束。
+            const next = chainNextNode(meta, event);
+            if (next) {
+                if (String(next.status) === 'queued') {
+                    try {
+                        await startQueuedEvent(next, meta);
+                        toast(`已接续到第 ${next.chain.pos} 节「${next.name}」`);
+                    } catch (e) {
+                        // C5②：写不进去就停在这儿，当前事件保持为空，留一个重试入口
+                        meta.chainResume = {
+                            chainId: String((event.chain && event.chain.id) || ''),
+                            pos: Number(next.chain.pos) || 0,
+                            name: next.name,
+                        };
+                        saveMeta();
+                        error(`接续第 ${next.chain.pos} 节「${next.name}」失败：`, e);
+                        toast('下一节没写进世界书：' + ((e && e.message) || e)
+                            + '\n到「盘点」页点「接续下一节」可以重试', { bad: true, ms: 9000 });
+                    }
+                } else if (String(next.status) === 'active' && next.entryUid == null) {
+                    // 2026-11-27 复查补：老数据里偶见「进行中但没记条目」的节点。
+                    // 原来这里谁都不匹配，静默停在当前为空，用户看不出发生了什么。按排队节点处理。
+                    try {
+                        await startQueuedEvent(next, meta);
+                        toast(`已接续到第 ${next.chain.pos} 节「${next.name}」`);
+                    } catch (e) {
+                        meta.chainResume = {
+                            chainId: String((event.chain && event.chain.id) || ''),
+                            pos: Number(next.chain.pos) || 0,
+                            name: next.name,
+                        };
+                        saveMeta();
+                        error(`接续第 ${next.chain.pos} 节「${next.name}」失败：`, e);
+                        toast('下一节没写进世界书：' + ((e && e.message) || e)
+                            + '\n到「盘点」页点「接续下一节」可以重试', { bad: true, ms: 9000 });
+                    }
+                } else if (String(next.status) === 'active' && next.entryUid != null) {
+                    // 存量数据：后面那一节老口径下早就写进书里了，直接接过去，不重复写
+                    next.floorBase = countFloors();
+                    next.floorBaseNarration = !!getSettings().memory.narrationMode;
+                    meta.currentEventId = next.id;
+                    saveMeta();
+                    log(`已接续到存量节点「${next.name}」（条目本来就在，未重写）`);
+                    toast(`已接续到第 ${next.chain.pos} 节「${next.name}」`);
+                }
+            }
             return event;
         } finally {
             setBusy(false, null, null, 'close');
@@ -2440,6 +2627,293 @@
         const dropAb = ab.slice(limitAb);
         for (const e of dropAb) delete meta.events[e.id];
         if (dropAb.length) log(`历史保留：废弃事件超上限 ${limitAb}，清理了 ${dropAb.length} 条最旧的：${dropAb.map(e => e.name).join('、')}`);
+
+        // 条目已丢失（2026-11-27 需求 §4.33 / P12①）：与废弃同档，用同一个上限。
+        // 「已被后续取代」那类不在这里——它的条目还在世界书里，卡片一删就再没有凭据能认回来（P15②）。
+        const orph = all
+            .filter(e => e.status === 'orphaned')
+            .sort((a, b) => String(b.reconciledAt || b.closedAt || '').localeCompare(String(a.reconciledAt || a.closedAt || '')));
+        const limitOrph = Math.max(1, Number(s.retention.abandoned) || 3);
+        const dropOrph = orph.slice(limitOrph);
+        for (const e of dropOrph) delete meta.events[e.id];
+        if (dropOrph.length) log(`历史保留：条目已丢失超上限 ${limitOrph}，清理了 ${dropOrph.length} 条最旧的：${dropOrph.map(e => e.name).join('、')}`);
+    }
+
+    /**
+     * 同一条链上是否已经有更靠后、且已经轮到后面的节点（2026-11-27，讨论稿 P8②）。
+     *
+     * 2026-11-27 需求 4.34 收窄：光「后面节点被采用过」不算接替——采用链时其余节点是排队中，
+     * 那不是「已经翻到后面」，而是「还没轮到」。所以这里要三个条件同时成立：
+     *   ① 这一节真的演过（有盘点记录；宁可漏判也不误判）；
+     *   ② 同一链上存在 pos 更大的节点；
+     *   ③ 那个节点已经轮到（进行中 / 已终结），不是待选、也不是排队中。
+     */
+    function chainHasLaterAdopted(ev, events) {
+        if (!ev || !Array.isArray(ev.inventories) || !ev.inventories.length) return false;
+        const cid = ev.chain && ev.chain.id ? String(ev.chain.id) : '';
+        if (!cid) return false;
+        const pos = Number(ev.chain && ev.chain.pos) || 0;
+        for (const other of Object.values(events || {})) {
+            if (!other || other === ev) continue;
+            if (!other.chain || String(other.chain.id || '') !== cid) continue;
+            if (!(Number(other.chain.pos) > pos)) continue;
+            const st = String(other.status || '');
+            if (st === 'draft' || st === 'queued') continue;
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * 同一条链上紧邻的下一节（2026-11-27 需求 4.34）。接续只认 pos + 1，不做跳节。
+     */
+    function chainNextNode(meta, ev) {
+        if (!meta || !meta.events || !ev || !ev.chain || !ev.chain.id) return null;
+        const want = (Number(ev.chain.pos) || 0) + 1;
+        for (const other of Object.values(meta.events)) {
+            if (!other || other === ev) continue;
+            if (!other.chain || String(other.chain.id || '') !== String(ev.chain.id)) continue;
+            if (Number(other.chain.pos) !== want) continue;
+            return other;
+        }
+        return null;
+    }
+
+    /**
+     * 把一节「排队中」的节点变成正在演的那一节（2026-11-27 需求 4.34）。
+     * 先写条目、写成功才改状态与当前指针——写失败就整节保持排队，
+     * 界面留一个重试入口（C5②：保持在原节点、允许重试）。
+     */
+    async function startQueuedEvent(ev, meta) {
+        const m = meta || getMeta();
+        if (!ev) throw new Error('没有要接续的节点');
+        const book = ev.worldBook || pickWriteWorldBook().book;
+        if (!book) throw new Error('没有可写的世界书');
+        const res = await upsertEventEntry(
+            book,
+            buildEntryContent(ev, 0, 'active'),
+            `${ENTRY_PREFIX}${ev.name}｜chatId=${ev.chatId}`,
+            ev.entryUid,
+            ev,
+        );
+        ev.entryUid = res.uid;
+        ev.status = 'active';
+        ev.floorBase = countFloors();
+        ev.floorBaseNarration = !!getSettings().memory.narrationMode;
+        m.currentEventId = ev.id;
+        m.chainResume = null;
+        saveMeta();
+        log(`已接续「${ev.name}」，世界书条目 uid=${res.uid}`);
+        return ev;
+    }
+
+    /** 重试接续上一节没写成功的节点（2026-11-27 需求 4.34 / C5②） */
+    async function resumeChainEvent() {
+        const meta = getMeta();
+        const r = meta && meta.chainResume;
+        if (!r) throw new Error('没有待接续的节点');
+        // 2026-11-27 复查补：手动重试之前先确认没有别的事件正在演，
+        // 否则这一下会把当前指针从别人手里抢走。
+        const cur = getCurrentEvent();
+        if (cur) throw new Error(`「${cur.name}」还在进行中，请先完结或废弃它再接续`);
+        const ev = Object.values(meta.events).find(e =>
+            e && e.chain && String(e.chain.id || '') === String(r.chainId) && Number(e.chain.pos) === Number(r.pos));
+        if (!ev) throw new Error('待接续的节点找不到了');
+        return startQueuedEvent(ev, meta);
+    }
+
+    /**
+     * 事件条目对账（2026-11-27，需求 §4.33）。
+     *
+     * 只处理「待选 / 进行中」两类卡：历史卡不参与，从没写过条目（没有世界书）的也不参与。
+     * 判据只有一条——findEventEntryUid 认不认得出条目：
+     *   · 认不出   → 条目已不在，标「条目已丢失」（orphaned）
+     *   · 认得出，但这条链上已经有更靠后的节点被采用 → 条目还在、只是被取代（superseded）
+     *   · 认得出、编号变了 → 顺手纠正（与开面板时的 healEntryUids 同一件事）
+     *
+     * apply=false 是报告阶段：只读，不写任何东西（P2①/P3）。
+     * 扫描前先作废世界书缓存——用户可能刚在世界书面板里删过条目，
+     * 缓存里还是删除前的快照，不作废就等于拿着旧账对账（讨论稿 §1.6 / P9①）。
+     */
+    /**
+     * 读世界书带超时（2026-11-27 真机）：点「对账」后按钮一直灰着、报告不出。
+     * 原因是一次 /api/worldinfo/get 挂住就一直等下去，而按钮的忙碌态在等它返回。
+     * 这里给每次读取封顶 8 秒，超时按「读不到」处理——报告照出，卡片这次不判定。
+     */
+    function readWorldBookWithTimeout(name, ms) {
+        const limit = Number(ms) || 8000;
+        return new Promise((resolve, reject) => {
+            let settled = false;
+            const timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                reject(new Error(`读取超时（${Math.round(limit / 1000)} 秒未返回）`));
+            }, limit);
+            readWorldBook(name).then((d) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(d);
+            }, (e) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                reject(e);
+            });
+        });
+    }
+
+    async function reconcileEventEntries(apply) {
+        const meta = getMeta();
+        const report = { scanned: 0, lost: [], superseded: [], drifted: [], unreadable: [], applied: 0, currentCleared: '', counts: null, book: null };
+        if (!meta || !meta.events) return report;
+        // 账面上有多少张卡、各自为什么不参与——报告要说清楚，
+        // 否则「没有可对账的事件卡」看起来像功能没生效（2026-11-27 真机第一次点就是这感觉）
+        const allEv = Object.values(meta.events).filter(Boolean);
+        report.counts = {
+            total: allEv.length,
+            active: allEv.filter(e => e.status === 'active').length,
+            draftNoEntry: allEv.filter(e => e.status === 'draft' && e.entryUid == null).length,
+            draftWithEntry: allEv.filter(e => e.status === 'draft' && e.entryUid != null).length,
+            queued: allEv.filter(e => e.status === 'queued').length,
+            history: allEv.filter(e => e.status !== 'active' && e.status !== 'draft' && e.status !== 'queued').length,
+            noBook: allEv.filter(e => (e.status === 'active' || e.status === 'draft') && !e.worldBook).length,
+        };
+        clearWorldBookCache();
+        const list = Object.values(meta.events).filter(ev =>
+            ev && ev.worldBook
+            // 待选卡还没写过条目，entryUid 恒为空；按「找不到就是丢了」会把每一张待选都标成丢失。
+            // 所以待选只在对账时已经有编号的情况才参与（正常不会出现），进行中一律参与。
+            && (ev.status === 'active' || (ev.status === 'draft' && ev.entryUid != null)));
+        report.scanned = list.length;
+
+        // 一本书读一次；读不到的跳过整本，不按「找不到条目」处理——
+        // 换绑到别的书、书被改名或删掉都会走到这里，误判等于一次抖动把所有卡标成丢失。
+        // 2026-11-27 复查：原来这里和三处各读一次，其中「世界书概况」那次还没走超时，
+        // 请求一挂住照样卡住按钮；改成统一走这一个入口，带超时、同一本书只读一次。
+        const dataByBook = {};
+        const readBookOnce = async (bookName) => {
+            const key = String(bookName);
+            if (Object.prototype.hasOwnProperty.call(dataByBook, key)) return dataByBook[key];
+            try {
+                dataByBook[key] = await readWorldBookWithTimeout(key, 8000);
+            } catch (e) {
+                dataByBook[key] = null;
+                if (report.unreadable.indexOf(key) < 0) report.unreadable.push(key);
+                warn(`对账：读取世界书「${key}」失败，这本书里的事件本次跳过`, e);
+            }
+            return dataByBook[key];
+        };
+
+        // 世界书概况（原「自检世界书」）：先算，空报告也照样有这一段。
+        // shujuku 导出条数不再报——那个数字设置页别处已经有（2026-11-27 危晓定）。
+        const targetBook = (getCurrentEvent() || {}).worldBook || (pickWriteWorldBook() || {}).book || '';
+        if (targetBook) {
+            const data = await readBookOnce(targetBook);
+            if (data) {
+                const entries = Object.values((data && data.entries) || {});
+                report.book = {
+                    name: String(targetBook),
+                    total: entries.length,
+                    mine: entries.filter(e => String((e && e.comment) || '').startsWith(ENTRY_PREFIX)).length,
+                };
+            }
+        }
+
+        if (!list.length) return report;
+        for (const ev of list) await readBookOnce(ev.worldBook);
+
+        const nowIso = new Date().toISOString();
+        for (const ev of list) {
+            const data = dataByBook[String(ev.worldBook)];
+            if (!data) continue;
+            const found = findEventEntryUid(data, ev);
+            if (found == null) {
+                report.lost.push(ev);
+                if (!apply) continue;
+                // P13②：丢失前记的编号另存一份，原字段清空——
+                // 留在 entryUid 上迟早被收尾逻辑当成脏引用抹掉，回溯就断了
+                ev.lostUid = ev.entryUid == null ? null : ev.entryUid;
+                ev.entryUid = null;
+                ev.status = 'orphaned';
+                ev.reconciledAt = nowIso;
+                // P10①：被标丢失的正好是当前事件时，指针一起清掉，否则采用新事件会被守卫拦住
+                if (String(meta.currentEventId || '') === String(ev.id)) {
+                    meta.currentEventId = null;
+                    report.currentCleared = ev.name;
+                }
+                report.applied++;
+                continue;
+            }
+            if (String(found) !== String(ev.entryUid)) {
+                report.drifted.push(ev);
+                if (apply) { ev.entryUid = found; report.applied++; }
+            }
+            if (chainHasLaterAdopted(ev, meta.events)) {
+                report.superseded.push(ev);
+                if (apply) {
+                    ev.status = 'superseded';
+                    ev.reconciledAt = nowIso;
+                    // 2026-11-27 复查补：被取代的卡如果正好是当前事件，指针一样要清——
+                    // 否则当前事件指着一张已被取代的卡，采用新事件会被「还在进行中」拦住。
+                    if (String(meta.currentEventId || '') === String(ev.id)) {
+                        meta.currentEventId = null;
+                        report.currentCleared = ev.name;
+                    }
+                    report.applied++;
+                }
+            }
+        }
+
+        if (apply && report.applied) {
+            await applyRetention(meta);
+            saveMeta();
+            log(`对账已落状态：条目已丢失 ${report.lost.length} 条、已被后续取代 ${report.superseded.length} 条、`
+                + `编号纠正 ${report.drifted.length} 条`
+                + (report.currentCleared ? `；当前事件「${report.currentCleared}」的指针已清空` : ''));
+        }
+        return report;
+    }
+
+        /**
+     * 清掉「已被后续取代」那些事件留在世界书里的条目（2026-11-27 追加，危晓授权）。
+     *
+     * 为什么需要：对账只标卡不动书（P5①），而被取代的事件条目是常驻条目，
+     * 留在书里就会一直往主对话塞旧状态；完结/废弃又只作用于当前事件，历史卡没有别的删法。
+     * 所以单独给一个动作，由用户明确点一次才删。
+     *
+     * 删除走原有路径 deleteEventEntryForEvent：位置现查、注释前缀与名字/对话名三重核对，
+     * 认不出或者不是本扩展写的条目一律拒绝，不会误删别人的东西。
+     * 删成功后只把卡片上的编号清空，状态仍是「已被后续取代」，卡片留在历史里（P15②：这类卡不清理）。
+     */
+    async function clearSupersededEntries() {
+        const meta = getMeta();
+        const out = { total: 0, cleared: [], gone: [], failed: [] };
+        if (!meta || !meta.events) return out;
+        const list = Object.values(meta.events).filter(ev =>
+            ev && ev.status === 'superseded' && ev.worldBook && ev.entryUid != null);
+        out.total = list.length;
+        if (!list.length) return out;
+        // 删除要按世界书的当前状态找位置，缓存里可能是旧的快照
+        clearWorldBookCache();
+        const nowIso = new Date().toISOString();
+        for (const ev of list) {
+            try {
+                const res = await deleteEventEntryForEvent(ev.worldBook, ev);
+                if (res && res.deleted) out.cleared.push(ev);
+                else out.gone.push(ev);
+                ev.entryUid = null;
+                ev.entryClearedAt = nowIso;
+            } catch (e) {
+                out.failed.push(ev);
+                warn(`清除异常条目：「${ev.name}」的条目删除失败`, e);
+            }
+        }
+        if (out.cleared.length || out.gone.length) saveMeta();
+        if (out.cleared.length) log(`清除异常条目：已删除 ${out.cleared.length} 条已被取代事件的条目：${out.cleared.map(e => e.name).join('、')}`);
+        if (out.gone.length) log(`清除异常条目：${out.gone.length} 条事件的条目原本已不存在，仅清空卡片上的编号：${out.gone.map(e => e.name).join('、')}`);
+        if (out.failed.length) error(`清除异常条目：${out.failed.length} 条删除失败，卡片编号保持不变：${out.failed.map(e => e.name).join('、')}`);
+        return out;
     }
 
     /**
@@ -2779,7 +3253,7 @@
         saveMeta();
         // 撤勾的后果不直观：自动盘点以后也不会再勾它。这里说清楚，并给出恢复入口
         if (!triggered.has(id)) {
-            toast(`已撤销节点 ${id}：自动盘点以后不会再勾选它。要恢复点盘点页的「恢复自动勾选」`, { bad: true });
+            toast(`已撤销节点 ${id}：自动盘点将不再勾选该节点。如需恢复，请到盘点页点击「恢复自动勾选」`, { bad: true });
         }
     }
 
@@ -3540,7 +4014,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         if (s.ui.dockHintShown) return;
         s.ui.dockHintShown = true;
         saveSettings();
-        toast('球已收进边缘，轻点一下就展开；拖出来就恢复悬浮', { ms: 6000 });
+        toast('悬浮球已收起至边缘，轻点展开，拖出恢复悬浮', { ms: 6000 });
     }
 
     function activateFab() {

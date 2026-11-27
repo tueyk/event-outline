@@ -229,7 +229,14 @@
                 const found = findEventEntryUid(data, event);
                 if (found != null) {
                     if (String(found) !== String(existingUid)) {
-                        warn(`事件「${event.name}」的条目位置变了：记录 uid=${existingUid}，实际 uid=${found}，按实际位置写入`);
+                        // 2026-11-27 真机：链的第 2 节接续时打出「记录 uid=null，实际 uid=611」，
+                        // 看着像出错，其实是书里已有一条同名条目（上一轮采用留下的），这次直接续写它。
+                        // 两种情况的成因完全不同，分开说，别让人误以为编号漂了。
+                        if (existingUid == null) {
+                            warn(`事件「${event.name}」在世界书中已存在同名条目（uid=${found}），本次续写该条目，不再新增`);
+                        } else {
+                            warn(`事件「${event.name}」的条目编号已变：记录 uid=${existingUid}，实际 uid=${found}，按实际位置写入`);
+                        }
                     }
                     uid = found;
                 } else {
@@ -327,7 +334,7 @@
 
             const entry = data.entries[uid];
             if (!entry) {
-                warn(`删除条目 uid=${uid} 时发现它已不存在，可能已被别处删过`);
+                warn(`删除条目 uid=${uid} 时发现该条目已不存在，可能已在其他位置被删除`);
                 return { deleted: false, reason: '条目不存在' };
             }
             if (!String(entry.comment || '').startsWith(ENTRY_PREFIX)) {
@@ -726,7 +733,7 @@
             if (key) debug(`世界书：charLore 匹配键=${key}，命中附加书 ${mine ? (mine.extraBooks || []).length : 0} 本`);
         }
 
-        if (!books.length) debug('世界书：五个来源都没有书');
+        if (!books.length) debug('世界书：五个来源均未取到世界书');
         else debug('世界书来源：' + books.map(b => `${b.name}(${b.sources.join('/')})`).join('、'));
         return books;
     }
@@ -1300,7 +1307,7 @@
                 + blockedOut.map(e => `\n  · ${e.name} ${e.length} 字`).join(''));
         }
         if (overLimitCount) {
-            warn(`世界书单条超限：${overLimitCount} 条超过 ${resolved.maxEntryChars} 字没带进去`
+            warn(`世界书单条超限：${overLimitCount} 条超过 ${resolved.maxEntryChars} 字未载入`
                 + result.detail.overLimit.map(e => `\n  · ${e.name} ${e.length} 字`).join('')
                 + '，可调高单条上限，或把这条设定拆成几条');
         }
