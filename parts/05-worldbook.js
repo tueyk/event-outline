@@ -1396,3 +1396,160 @@
         return Math.max(WB_MAX_ENTRY_CHARS_MIN, Math.min(base, half));
     }
 
+
+    /**
+     * 世界书条目修复的扫描（2026-11-28 需求 §4.38）。
+     *
+     * 对账只管「事件卡登记的条目还在不在」，够不到另一种坏状态：
+     * 已完结/已废弃（乃至卡片早已不在）的事件，条目仍以常驻身份留在书里，
+     * 标着「进行中」每轮进主对话。这里把待修目标扫成一份清单，交给 repairEventEntries() 一次处理。
+     *
+     * 范围硬限定在当前对话：世界书是多卷共用的，
+     * comment 里 chatId 不是当前卷的条目一律不看、不动。
+     */
+    /**
+     * 条目归属（2026-11-30 自审补）。
+     *
+     * 世界书条目的 comment 只带事件名与 chatId，同一对话里重新生成过一次就会出现两条同名事件卡，
+     * 按名字取第一条会把进行中的那张卡的事件条目判成「已完结/已废弃」的僵尸条目删掉。
+     * 认领顺序：登记的 entryUid 唯一命中 → 同名且进行中 → 同名第一条。
+     */
+    function ownerOfEventEntry(events, name, uid) {
+        const list = Array.isArray(events) ? events : [];
+        if (uid != null) {
+            const byUid = list.find(ev => ev && ev.entryUid != null && String(ev.entryUid) === String(uid));
+            if (byUid) return byUid;
+        }
+        const byActive = list.find(ev => ev && String(ev.name || '') === name && ev.status === 'active');
+        if (byActive) return byActive;
+        return list.find(ev => ev && String(ev.name || '') === name) || null;
+    }
+
+    async function scanEventEntryRepair() {
+        const plan = { chatId: '', zombies: [], orphans: [], missing: [], drifted: [], activeOthers: [], unreadable: [] };
+        const meta = getMeta();
+        const chatId = String((ctx() || {}).chatId || '');
+        plan.chatId = chatId;
+        if (!meta || !meta.events || !chatId) return plan;
+
+        const events = Object.values(meta.events).filter(ev => ev && String(ev.chatId || '') === chatId);
+        if (!events.length) return plan;
+        const books = Array.from(new Set(events.map(ev => ev.worldBook).filter(Boolean)));
+
+        // 读之前先作废缓存：这一步要判「盘上现在是什么」，读到旧快照等于自己骗自己。
+        clearWorldBookCache();
+        const dataByBook = {};
+        for (const book of books) {
+            try {
+                dataByBook[String(book)] = await readWorldBookWithTimeout(String(book), 8000);
+            } catch (e) {
+                plan.unreadable.push(String(book));
+                warn(`条目修复：读取世界书「${book}」失败，这本本次跳过`, e);
+            }
+        }
+
+        for (const [book, data] of Object.entries(dataByBook)) {
+            if (!data || !data.entries) continue;
+            for (const [uid, entry] of Object.entries(data.entries)) {
+                const comment = String((entry && entry.comment) || '');
+                if (!comment.startsWith(ENTRY_PREFIX)) continue;
+                if (!comment.includes(`chatId=${chatId}`)) continue;
+                const name = commentNameOf(comment);
+                const owner = ownerOfEventEntry(events, name, uid);
+                if (!owner) {
+                    // 卡片已经不存在：历史遗留、调试残留，或卡片被清掉之后留下的
+                    plan.orphans.push({ book, uid: String(uid), name });
+                    continue;
+                }
+                if (owner.status === 'completed' || owner.status === 'abandoned') {
+                    plan.zombies.push({ book, uid: String(uid), name, id: owner.id, status: owner.status });
+                }
+            }
+        }
+
+        // 当前事件：条目找不到（missing）或登记的编号对不上（drifted）
+        const cur = meta.currentEventId ? ((meta.events || {})[meta.currentEventId] || null) : null;
+        if (cur && cur.status === 'active' && cur.worldBook) {
+            const data = dataByBook[String(cur.worldBook)];
+            if (data) {
+                const found = findEventEntryUid(data, cur);
+                if (found == null) {
+                    plan.missing.push({ id: cur.id, name: cur.name, book: String(cur.worldBook), entryUid: cur.entryUid });
+                } else if (cur.entryUid == null || String(cur.entryUid) !== String(found)) {
+                    plan.drifted.push({
+                        id: cur.id, name: cur.name, book: String(cur.worldBook),
+                        from: cur.entryUid == null ? null : String(cur.entryUid), to: String(found),
+                    });
+                }
+            }
+        }
+        // 只提醒、不动手：同一时刻常驻多张进行中条目会互相顶（需求 §4.34 的教训）
+        plan.activeOthers = events
+            .filter(ev => ev.status === 'active' && ev.id !== (meta.currentEventId || ''))
+            .map(ev => String(ev.name || ''));
+
+        return plan;
+    }
+
+    /** 待修清单里要动手的条数（读不到的书、仅供提醒的其它进行中事件不算） */
+    function repairPlanTodo(plan) {
+        if (!plan) return 0;
+        return (plan.zombies || []).length + (plan.orphans || []).length
+            + (plan.missing || []).length + (plan.drifted || []).length;
+    }
+
+    /**
+     * 执行修复（2026-11-28 需求 §4.38）：先删僵尸与孤儿条目，再把当前事件重写进世界书。
+     *
+     * 删除一律走 deleteEventEntryLocked：有事件卡的按名字 + chatId 复核，
+     * 孤儿条目按 uid 删、内部仍校验 ▸事件｜ 前缀。别人写的条目会被拒绝，不会误删。
+     * 单条失败只记进结果、不中断其余步骤——但必须报出来，不许当成成功。
+     */
+    async function repairEventEntries(plan) {
+        const res = { deleted: [], gone: [], written: null, failed: [] };
+        const meta = getMeta() || {};
+        const todo = plan || await scanEventEntryRepair();
+
+        for (const item of [...(todo.zombies || []), ...(todo.orphans || [])]) {
+            const owner = item.id ? ((meta.events || {})[item.id] || null) : null;
+            const label = owner ? (owner.status === 'abandoned' ? '已废弃事件' : '已完结事件') : '孤儿条目';
+            try {
+                const r = await deleteEventEntryLocked(item.book, owner || item.uid);
+                if (r && r.deleted) {
+                    res.deleted.push(item.name);
+                    log(`条目修复：已删除「${item.name}」的条目 uid=${item.uid}（${label}）`);
+                } else {
+                    res.gone.push(item.name);
+                    warn(`条目修复：「${item.name}」的条目 uid=${item.uid} 已不存在，跳过（${label}）`);
+                }
+                if (owner && owner.entryUid != null) owner.entryUid = null;
+            } catch (e) {
+                res.failed.push({ name: item.name, reason: (e && e.message) || String(e) });
+                error(`条目修复：删除「${item.name}」的条目失败（${label}）`, e);
+            }
+        }
+
+        const cur = meta.currentEventId ? ((meta.events || {})[meta.currentEventId] || null) : null;
+        const needWrite = (todo.missing || []).length > 0 || (todo.drifted || []).length > 0;
+        if (cur && cur.status === 'active' && cur.worldBook && needWrite) {
+            try {
+                cur.entryVersion = (cur.entryVersion || 1) + 1;
+                const r = await upsertEventEntry(
+                    cur.worldBook,
+                    buildEntryContent(cur),
+                    `${ENTRY_PREFIX}${cur.name}｜chatId=${cur.chatId}`,
+                    cur.entryUid,
+                    cur,
+                );
+                cur.entryUid = r.uid;
+                res.written = { name: cur.name, uid: String(r.uid) };
+                log(`条目修复：当前事件「${cur.name}」已写入「${cur.worldBook}」，条目 uid=${r.uid}`);
+            } catch (e) {
+                res.failed.push({ name: cur.name, reason: (e && e.message) || String(e) });
+                error(`条目修复：写入当前事件「${cur.name}」的条目失败`, e);
+            }
+        }
+
+        saveMeta();
+        return res;
+    }

@@ -1500,6 +1500,8 @@
             })(),
             outline: parsed,
             outlineRaw: rawText,
+            // 一手原文：模型输出的原样，编辑大纲只改 outlineRaw，不碰这一份（2026-11-30 需求 §4.40）
+            outlineRawModel: rawText,
             parseQuality: quality,
             // 2026-11-27 修：这里原来没有 tracker，链节点采用后当前事件就没有它，
             // 盘点页读 triggeredNodes 直接崩（Cannot read properties of undefined）。
@@ -1724,6 +1726,8 @@
                 // 2026-11-23：用户手填过走向、模型却没写时，用手填的兜底
                 outline: withUserEndings(parsed, prefs),
                 outlineRaw: rawText,
+                // 一手原文：链节点同单事件一致，留一份不可编辑的原样输出
+                outlineRawModel: rawText,
                 // 解析质量留档：事后在事件详情页能看到这次生成到底缺了什么
                 parseQuality: quality,
                 // 这次世界书取用的结论也留档：生成完的结果区要照着它说人话
@@ -3651,7 +3655,11 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
   padding:10px 12px;margin-bottom:6px;
   font-family:ui-monospace,Consolas,"Courier New",monospace;
   font-size:12.5px;line-height:1.65;
-  white-space:pre;overflow-y:auto;overflow-x:auto;max-height:58dvh;
+  /* 2026-11-30 危晓要求：不横向滚动，长行自动折行。
+     pre-wrap 保留原有换行与缩进（YAML 仍缩进敏感），只是把放不下的长行折到下一行；
+     overflow-wrap/word-break 兜住无空格的长串（专名、连写英文），免得整段横向溢出。 */
+  white-space:pre-wrap;overflow-wrap:break-word;word-break:break-word;
+  overflow-y:auto;overflow-x:hidden;max-height:58dvh;
   overscroll-behavior:contain;-webkit-overflow-scrolling:touch;tab-size:2;min-height:320px;
 }
 .eo-outline-editor:focus{outline:2px solid rgba(184,134,11,.28);outline-offset:0;

@@ -1306,6 +1306,37 @@
      */
     const ARMOR_PREFILL = '明白了。这是结构设计工作，我按上面要求的字段逐项输出完整 YAML。\n\n```yaml\n';
 
+    /**
+     * 生成需求（2026-11-30 需求 §4.39）。
+     *
+     * 用户那段一条一行，转成编号条目放在前面（优先）；写死的「以世界书为准」跟在后面（兜底）。
+     * 范围不限：用词、语体、称谓、结构偏好都可以写——用户写什么就执行什么（2026-11-30 定）。
+     *
+     * 「以世界书为准」不设开关（需求 §3）：模型在这一步看得到世界书摘要与纪要，
+     * 靠它自己比对换词方向，比给一张词表稳。用户写的那段优先级更高。
+     */
+    function requirementItems() {
+        const st = getSettings() || {};
+        const raw = String((st && st.genRequirement) || '');
+        return raw.split(/\r?\n/)
+            // 用户可能顺手写「- 」「1. 」「· 」这类序号，统一剥掉再自己编号，免得拼出「1. 1. xxx」
+            .map(line => String(line).replace(/^\s*(?:[-*·•]|\d+\s*[.、)])\s*/, '').trim())
+            .filter(Boolean);
+    }
+
+    function buildRequirementLines() {
+        const items = requirementItems();
+        const out = ['', '【生成需求】'];
+        if (items.length) {
+            out.push('作者对本作的生成需求（一条一行，逐条执行；与下面的默认规则冲突时，以这些条目为准）：');
+            items.forEach((t, i) => out.push(`${i + 1}. ${t}`));
+        }
+        out.push('默认规则：事件名与所有文字字段里的用词，一律以世界书与回忆纪要中已经出现过的词为准；'
+            + '同一事物不得换成另一体系的同义词（例如世界书写「公会」「铜盾」「执事」，就不得写成「衙门」「两」「差役」）；'
+            + '人名、地名等专名照抄原文，不得意译，也不得另起中式别称。');
+        return out;
+    }
+
     function buildOutlineSystemPrompt(mainType) {
         return [
             ...buildArmorLines(mainType),
@@ -1313,6 +1344,7 @@
             '你是一个叙事结构设计师，负责为角色扮演游戏生成事件结构大纲。',
             '严格按用户要求输出 YAML，不要输出 YAML 以外的客套话。',
             '所有【硬性要求】必须遵守，这些是后续剧情推进的约束条件。',
+            ...buildRequirementLines(),
         ].join('\n');
     }
 
@@ -1327,6 +1359,7 @@
             '事件链指一串前后相继的事件：前一个的结局引出后一个，中途可能换主题。',
             '这一步只要目录，不要写具体内容——每一个节点的细节后面会单独生成。',
             '严格按用户要求输出 YAML，不要输出 YAML 以外的客套话。',
+            ...buildRequirementLines(),
         ].join('\n');
     }
 

@@ -55,6 +55,10 @@
         // 改这里的同时要改 MAX_DRAFTS_DEFAULT / MAX_CHAIN_DRAFTS_DEFAULT 的注释，两处语义一致。
         draftCapSingle: 5,
         draftCapChain: 5,
+        // 生成需求（2026-11-30 需求 §4.39）：用户自己写的要求，一条一行。
+        // 不限于用词——语体、称谓、结构偏好都可以写（2026-11-30 定，用户的需求都该满足）。
+        // 空串 = 不加额外要求，此时只有生成提示里那条写死的「以世界书为准」在生效。
+        genRequirement: '',
         preset: {
             // 自定义难度档位。空数组 = 用内置默认档（日常琐事/小麻烦/正经事件/重大危机/生死关头）
             difficultyLevels: [],
@@ -3748,6 +3752,35 @@
     }
 
     /**
+     * 大纲编辑框的键序（2026-11-30 需求 §4.40，`02_需求/20261130-1151-赫尔墨斯-大纲编辑与展示顺序统一-需求.md`）。
+     *
+     * 编辑框与展示大纲同序，依据是渲染器的段落顺序（`11-flow.js` 的 `renderOutlineText`）：
+     *   简介 → 事件类型 → 走向 → 核心真相 → 阶段 → 信息节点 → 推理必需 → 参与角色 → 推进路径
+     *   → 该类型 spec.order 声明的字段 → 结构包 → 约定条件 → 时间压力 → 危险 → 禁止事项。
+     *
+     * 内层字段不另立清单：顺序直接取 `specOfType(type).order`，只有渲染器先渲染的那几个
+     * （core_truth / phases / nodes / characters / paths 等）排在它前面。这样新增类型只改 spec 一处。
+     * 表里没有的键（自定义类型、模型多写的字段）排在最后，保持各自原有相对顺序。
+     */
+    const EDIT_OUTER_ORDER = ['event_name', 'event_brief', 'event_type', 'endings',
+        'structure', 'contract', 'time_pressure', 'danger', 'forbidden'];
+
+    /** 渲染器在 structure 里先于 spec.order 渲染的通用内层键，顺序即渲染顺序 */
+    const EDIT_INNER_HEAD = ['core_truth', 'phases', 'nodes', 'min_nodes_for_deduction',
+        'characters', 'suspects', 'paths'];
+
+    /** 取某类型的内层键序（通用键在前，spec.order 续后，结构包收尾） */
+    function editInnerOrder(mainType) {
+        const out = EDIT_INNER_HEAD.slice();
+        const spec = specOfType(mainType);
+        if (spec && Array.isArray(spec.order)) {
+            for (const k of spec.order) if (!out.includes(k)) out.push(k);
+        }
+        if (!out.includes('packs')) out.push('packs');
+        return out;
+    }
+
+    /**
      * 2026-11-10 批 3 第 15 项：从 spec 生成提示词里的字段清单。
      *
      * 为什么要有它：同一类型的定义原来散在三处——spec（校验与渲染）、
@@ -4500,6 +4533,13 @@
         }
         if (!s.apiProfiles.some(p => p && p.id === 'main')) {
             s.apiProfiles.unshift(structuredClone(DEFAULT_SETTINGS.apiProfiles[0]));
+        }
+        // 生成需求（2026-11-30 需求 §4.39）：一律纠正成字符串，升级上来的存档没有就补空串。
+        // 同日从 wording.requirement 改成 genRequirement，旧值一次性搬过来，不静默丢。
+        if (typeof s.genRequirement !== 'string') {
+            const legacy = (s.wording && typeof s.wording === 'object') ? s.wording.requirement : '';
+            s.genRequirement = typeof legacy === 'string' ? legacy : '';
+            if (s.wording && typeof s.wording === 'object') delete s.wording;
         }
         // 「用酒馆里的连接」这一档已取消（2026-11-02）：留着它也选不出正确的连接源，
         // 所以旧配置直接删掉，只写一条日志说明，不静默处理
@@ -6123,6 +6163,163 @@
         return Math.max(WB_MAX_ENTRY_CHARS_MIN, Math.min(base, half));
     }
 
+
+    /**
+     * 世界书条目修复的扫描（2026-11-28 需求 §4.38）。
+     *
+     * 对账只管「事件卡登记的条目还在不在」，够不到另一种坏状态：
+     * 已完结/已废弃（乃至卡片早已不在）的事件，条目仍以常驻身份留在书里，
+     * 标着「进行中」每轮进主对话。这里把待修目标扫成一份清单，交给 repairEventEntries() 一次处理。
+     *
+     * 范围硬限定在当前对话：世界书是多卷共用的，
+     * comment 里 chatId 不是当前卷的条目一律不看、不动。
+     */
+    /**
+     * 条目归属（2026-11-30 自审补）。
+     *
+     * 世界书条目的 comment 只带事件名与 chatId，同一对话里重新生成过一次就会出现两条同名事件卡，
+     * 按名字取第一条会把进行中的那张卡的事件条目判成「已完结/已废弃」的僵尸条目删掉。
+     * 认领顺序：登记的 entryUid 唯一命中 → 同名且进行中 → 同名第一条。
+     */
+    function ownerOfEventEntry(events, name, uid) {
+        const list = Array.isArray(events) ? events : [];
+        if (uid != null) {
+            const byUid = list.find(ev => ev && ev.entryUid != null && String(ev.entryUid) === String(uid));
+            if (byUid) return byUid;
+        }
+        const byActive = list.find(ev => ev && String(ev.name || '') === name && ev.status === 'active');
+        if (byActive) return byActive;
+        return list.find(ev => ev && String(ev.name || '') === name) || null;
+    }
+
+    async function scanEventEntryRepair() {
+        const plan = { chatId: '', zombies: [], orphans: [], missing: [], drifted: [], activeOthers: [], unreadable: [] };
+        const meta = getMeta();
+        const chatId = String((ctx() || {}).chatId || '');
+        plan.chatId = chatId;
+        if (!meta || !meta.events || !chatId) return plan;
+
+        const events = Object.values(meta.events).filter(ev => ev && String(ev.chatId || '') === chatId);
+        if (!events.length) return plan;
+        const books = Array.from(new Set(events.map(ev => ev.worldBook).filter(Boolean)));
+
+        // 读之前先作废缓存：这一步要判「盘上现在是什么」，读到旧快照等于自己骗自己。
+        clearWorldBookCache();
+        const dataByBook = {};
+        for (const book of books) {
+            try {
+                dataByBook[String(book)] = await readWorldBookWithTimeout(String(book), 8000);
+            } catch (e) {
+                plan.unreadable.push(String(book));
+                warn(`条目修复：读取世界书「${book}」失败，这本本次跳过`, e);
+            }
+        }
+
+        for (const [book, data] of Object.entries(dataByBook)) {
+            if (!data || !data.entries) continue;
+            for (const [uid, entry] of Object.entries(data.entries)) {
+                const comment = String((entry && entry.comment) || '');
+                if (!comment.startsWith(ENTRY_PREFIX)) continue;
+                if (!comment.includes(`chatId=${chatId}`)) continue;
+                const name = commentNameOf(comment);
+                const owner = ownerOfEventEntry(events, name, uid);
+                if (!owner) {
+                    // 卡片已经不存在：历史遗留、调试残留，或卡片被清掉之后留下的
+                    plan.orphans.push({ book, uid: String(uid), name });
+                    continue;
+                }
+                if (owner.status === 'completed' || owner.status === 'abandoned') {
+                    plan.zombies.push({ book, uid: String(uid), name, id: owner.id, status: owner.status });
+                }
+            }
+        }
+
+        // 当前事件：条目找不到（missing）或登记的编号对不上（drifted）
+        const cur = meta.currentEventId ? ((meta.events || {})[meta.currentEventId] || null) : null;
+        if (cur && cur.status === 'active' && cur.worldBook) {
+            const data = dataByBook[String(cur.worldBook)];
+            if (data) {
+                const found = findEventEntryUid(data, cur);
+                if (found == null) {
+                    plan.missing.push({ id: cur.id, name: cur.name, book: String(cur.worldBook), entryUid: cur.entryUid });
+                } else if (cur.entryUid == null || String(cur.entryUid) !== String(found)) {
+                    plan.drifted.push({
+                        id: cur.id, name: cur.name, book: String(cur.worldBook),
+                        from: cur.entryUid == null ? null : String(cur.entryUid), to: String(found),
+                    });
+                }
+            }
+        }
+        // 只提醒、不动手：同一时刻常驻多张进行中条目会互相顶（需求 §4.34 的教训）
+        plan.activeOthers = events
+            .filter(ev => ev.status === 'active' && ev.id !== (meta.currentEventId || ''))
+            .map(ev => String(ev.name || ''));
+
+        return plan;
+    }
+
+    /** 待修清单里要动手的条数（读不到的书、仅供提醒的其它进行中事件不算） */
+    function repairPlanTodo(plan) {
+        if (!plan) return 0;
+        return (plan.zombies || []).length + (plan.orphans || []).length
+            + (plan.missing || []).length + (plan.drifted || []).length;
+    }
+
+    /**
+     * 执行修复（2026-11-28 需求 §4.38）：先删僵尸与孤儿条目，再把当前事件重写进世界书。
+     *
+     * 删除一律走 deleteEventEntryLocked：有事件卡的按名字 + chatId 复核，
+     * 孤儿条目按 uid 删、内部仍校验 ▸事件｜ 前缀。别人写的条目会被拒绝，不会误删。
+     * 单条失败只记进结果、不中断其余步骤——但必须报出来，不许当成成功。
+     */
+    async function repairEventEntries(plan) {
+        const res = { deleted: [], gone: [], written: null, failed: [] };
+        const meta = getMeta() || {};
+        const todo = plan || await scanEventEntryRepair();
+
+        for (const item of [...(todo.zombies || []), ...(todo.orphans || [])]) {
+            const owner = item.id ? ((meta.events || {})[item.id] || null) : null;
+            const label = owner ? (owner.status === 'abandoned' ? '已废弃事件' : '已完结事件') : '孤儿条目';
+            try {
+                const r = await deleteEventEntryLocked(item.book, owner || item.uid);
+                if (r && r.deleted) {
+                    res.deleted.push(item.name);
+                    log(`条目修复：已删除「${item.name}」的条目 uid=${item.uid}（${label}）`);
+                } else {
+                    res.gone.push(item.name);
+                    warn(`条目修复：「${item.name}」的条目 uid=${item.uid} 已不存在，跳过（${label}）`);
+                }
+                if (owner && owner.entryUid != null) owner.entryUid = null;
+            } catch (e) {
+                res.failed.push({ name: item.name, reason: (e && e.message) || String(e) });
+                error(`条目修复：删除「${item.name}」的条目失败（${label}）`, e);
+            }
+        }
+
+        const cur = meta.currentEventId ? ((meta.events || {})[meta.currentEventId] || null) : null;
+        const needWrite = (todo.missing || []).length > 0 || (todo.drifted || []).length > 0;
+        if (cur && cur.status === 'active' && cur.worldBook && needWrite) {
+            try {
+                cur.entryVersion = (cur.entryVersion || 1) + 1;
+                const r = await upsertEventEntry(
+                    cur.worldBook,
+                    buildEntryContent(cur),
+                    `${ENTRY_PREFIX}${cur.name}｜chatId=${cur.chatId}`,
+                    cur.entryUid,
+                    cur,
+                );
+                cur.entryUid = r.uid;
+                res.written = { name: cur.name, uid: String(r.uid) };
+                log(`条目修复：当前事件「${cur.name}」已写入「${cur.worldBook}」，条目 uid=${r.uid}`);
+            } catch (e) {
+                res.failed.push({ name: cur.name, reason: (e && e.message) || String(e) });
+                error(`条目修复：写入当前事件「${cur.name}」的条目失败`, e);
+            }
+        }
+
+        saveMeta();
+        return res;
+    }
     // ==================== 5. 记忆适配器 ====================
 
     const MODE_LABEL = {
@@ -8676,6 +8873,37 @@
      */
     const ARMOR_PREFILL = '明白了。这是结构设计工作，我按上面要求的字段逐项输出完整 YAML。\n\n```yaml\n';
 
+    /**
+     * 生成需求（2026-11-30 需求 §4.39）。
+     *
+     * 用户那段一条一行，转成编号条目放在前面（优先）；写死的「以世界书为准」跟在后面（兜底）。
+     * 范围不限：用词、语体、称谓、结构偏好都可以写——用户写什么就执行什么（2026-11-30 定）。
+     *
+     * 「以世界书为准」不设开关（需求 §3）：模型在这一步看得到世界书摘要与纪要，
+     * 靠它自己比对换词方向，比给一张词表稳。用户写的那段优先级更高。
+     */
+    function requirementItems() {
+        const st = getSettings() || {};
+        const raw = String((st && st.genRequirement) || '');
+        return raw.split(/\r?\n/)
+            // 用户可能顺手写「- 」「1. 」「· 」这类序号，统一剥掉再自己编号，免得拼出「1. 1. xxx」
+            .map(line => String(line).replace(/^\s*(?:[-*·•]|\d+\s*[.、)])\s*/, '').trim())
+            .filter(Boolean);
+    }
+
+    function buildRequirementLines() {
+        const items = requirementItems();
+        const out = ['', '【生成需求】'];
+        if (items.length) {
+            out.push('作者对本作的生成需求（一条一行，逐条执行；与下面的默认规则冲突时，以这些条目为准）：');
+            items.forEach((t, i) => out.push(`${i + 1}. ${t}`));
+        }
+        out.push('默认规则：事件名与所有文字字段里的用词，一律以世界书与回忆纪要中已经出现过的词为准；'
+            + '同一事物不得换成另一体系的同义词（例如世界书写「公会」「铜盾」「执事」，就不得写成「衙门」「两」「差役」）；'
+            + '人名、地名等专名照抄原文，不得意译，也不得另起中式别称。');
+        return out;
+    }
+
     function buildOutlineSystemPrompt(mainType) {
         return [
             ...buildArmorLines(mainType),
@@ -8683,6 +8911,7 @@
             '你是一个叙事结构设计师，负责为角色扮演游戏生成事件结构大纲。',
             '严格按用户要求输出 YAML，不要输出 YAML 以外的客套话。',
             '所有【硬性要求】必须遵守，这些是后续剧情推进的约束条件。',
+            ...buildRequirementLines(),
         ].join('\n');
     }
 
@@ -8697,6 +8926,7 @@
             '事件链指一串前后相继的事件：前一个的结局引出后一个，中途可能换主题。',
             '这一步只要目录，不要写具体内容——每一个节点的细节后面会单独生成。',
             '严格按用户要求输出 YAML，不要输出 YAML 以外的客套话。',
+            ...buildRequirementLines(),
         ].join('\n');
     }
 
@@ -13729,6 +13959,8 @@
             })(),
             outline: parsed,
             outlineRaw: rawText,
+            // 一手原文：模型输出的原样，编辑大纲只改 outlineRaw，不碰这一份（2026-11-30 需求 §4.40）
+            outlineRawModel: rawText,
             parseQuality: quality,
             // 2026-11-27 修：这里原来没有 tracker，链节点采用后当前事件就没有它，
             // 盘点页读 triggeredNodes 直接崩（Cannot read properties of undefined）。
@@ -13953,6 +14185,8 @@
                 // 2026-11-23：用户手填过走向、模型却没写时，用手填的兜底
                 outline: withUserEndings(parsed, prefs),
                 outlineRaw: rawText,
+                // 一手原文：链节点同单事件一致，留一份不可编辑的原样输出
+                outlineRawModel: rawText,
                 // 解析质量留档：事后在事件详情页能看到这次生成到底缺了什么
                 parseQuality: quality,
                 // 这次世界书取用的结论也留档：生成完的结果区要照着它说人话
@@ -15880,7 +16114,11 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
   padding:10px 12px;margin-bottom:6px;
   font-family:ui-monospace,Consolas,"Courier New",monospace;
   font-size:12.5px;line-height:1.65;
-  white-space:pre;overflow-y:auto;overflow-x:auto;max-height:58dvh;
+  /* 2026-11-30 危晓要求：不横向滚动，长行自动折行。
+     pre-wrap 保留原有换行与缩进（YAML 仍缩进敏感），只是把放不下的长行折到下一行；
+     overflow-wrap/word-break 兜住无空格的长串（专名、连写英文），免得整段横向溢出。 */
+  white-space:pre-wrap;overflow-wrap:break-word;word-break:break-word;
+  overflow-y:auto;overflow-x:hidden;max-height:58dvh;
   overscroll-behavior:contain;-webkit-overflow-scrolling:touch;tab-size:2;min-height:320px;
 }
 .eo-outline-editor:focus{outline:2px solid rgba(184,134,11,.28);outline-offset:0;
@@ -16519,16 +16757,153 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
     // 上一次保存的自检警告（节点编号 / 引用对不上），显示在当前草稿下方
     let draftEditIssues = S.draftEditIssues; // 引用指向 S，值统一存 S
 
+    // ---------- 编辑缓冲的键序重排（2026-11-30 需求 §4.40） ----------
+
+    /**
+     * 把键行规范成英文键名，便于与顺序表比对。
+     * 模型有时直接写中文键，所以两边都要认：先按英文键查标签表，再按中文名反查。
+     */
+    function editCanonKey(name) {
+        const raw = String(name == null ? '' : name).trim();
+        if (!raw) return '';
+        if (Object.prototype.hasOwnProperty.call(OUTLINE_KEY_LABEL, raw)) return raw;
+        if (CN_KEY_TO_EN[raw]) return CN_KEY_TO_EN[raw];
+        return raw;
+    }
+
+    /** 取一行是不是键行：返回 { indent, key }，不是键行返回 null；列表项（- 开头）不算键行 */
+    function editKeyOfLine(line) {
+        const s = String(line == null ? '' : line);
+        const m = s.match(/^([ ]*)([^:\s][^:]*?)[ ]*:/);
+        if (!m) return null;
+        if (/^[ ]*-/.test(s)) return null;
+        return { indent: m[1].length, key: editCanonKey(m[2]) };
+    }
+
+    /** 顺序表转成「键 → 位置」，同键取首次出现的位置 */
+    function editOrderPos(order) {
+        const pos = new Map();
+        (order || []).forEach((k, i) => { if (!pos.has(k)) pos.set(k, i); });
+        return pos;
+    }
+
+    /** 按顺序表稳定排序：表内按键位，表外的保持原有相对顺序、排最后 */
+    function editSortBlocks(blocks, pos) {
+        return blocks
+            .map((b, i) => ({ b, i, p: (b.key && pos.has(b.key)) ? pos.get(b.key) : Number.MAX_SAFE_INTEGER }))
+            .sort((x, y) => (x.p - y.p) || (x.i - y.i))
+            .map(x => x.b);
+    }
+
+    /** 按缩进切块：同级键行各起一块，其后缩进更深的续行（含块标量、列表项、空行）归入该块 */
+    function editSplitBlocks(items, baseIndent) {
+        const blocks = [];
+        let cur = null;
+        for (const it of items) {
+            const k = editKeyOfLine(it.line);
+            if (k && k.indent === baseIndent) {
+                cur = { key: k.key, items: [it] };
+                blocks.push(cur);
+                continue;
+            }
+            if (cur) cur.items.push(it);
+            else {
+                // 开头的非键行（注释、空行）单独成块，原样留在最前
+                cur = { key: '', items: [it] };
+                blocks.push(cur);
+            }
+        }
+        return blocks;
+    }
+
+    /** 取一组行里第一个键行的缩进，作为子层基准；没有子键行返回 null */
+    function editChildIndent(items) {
+        for (const it of items) {
+            const k = editKeyOfLine(it.line);
+            if (k) return k.indent;
+        }
+        return null;
+    }
+
+    /**
+     * 按展示大纲的顺序重排大纲文本（英文键版，尚未换中文键）。
+     *
+     * 只移动「键块」的位置，块内文字逐字不动。重排发生在中英键转换之前，
+     * 于是 backMap 自然是按最终行序生成的，不必再单独搬一次。
+     *
+     * 文本结构可疑（制表符缩进）时原样返回并置 reordered:false，由界面提示一句；
+     * 宁可不排，也不写出错位的草稿。
+     */
+    function reorderEditText(rawText, mainType) {
+        const text = String(rawText == null ? '' : rawText);
+        const lines = text.split(NL);
+        if (lines.some(l => l.indexOf('\t') >= 0)) {
+            return { text, reordered: false, reason: '制表符缩进' };
+        }
+        const items = lines.map((line, i) => ({ line, i }));
+        const outerPos = editOrderPos(EDIT_OUTER_ORDER);
+        const innerPos = editOrderPos(editInnerOrder(mainType));
+
+        // 开头没有键的行（注释、空行）不属于任何块，原样留在最前：
+        // 它们如果混进排序，会因为「不在顺序表里」被推到文件末尾，注释就飘到后面去了。
+        const head = [];
+        let start = 0;
+        while (start < items.length && !editKeyOfLine(items[start].line)) {
+            head.push(items[start]);
+            start++;
+        }
+        const blocks = editSortBlocks(editSplitBlocks(items.slice(start), 0), outerPos);
+        const out = head.slice();
+        for (const b of blocks) {
+            // 只认 structure 一个键名：中英键转换在重排之后做，模型写的中文「事件结构」
+            // 由 editCanonKey 先归一成 structure，不需要再列别名。
+            if (b.key !== 'structure') {
+                out.push(...b.items);
+                continue;
+            }
+            const head = b.items.slice(0, 1);
+            const rest = b.items.slice(1);
+            const childIndent = editChildIndent(rest);
+            if (childIndent == null) {
+                out.push(...b.items);
+                continue;
+            }
+            out.push(...head);
+            const subs = editSortBlocks(editSplitBlocks(rest, childIndent), innerPos);
+            for (const sb of subs) out.push(...sb.items);
+        }
+        return { text: out.map(x => x.line).join(NL), reordered: true, reason: '' };
+    }
+
     /** 展开编辑时把大纲原文拷进编辑缓冲，之后只在缓冲上改，取消就不影响事件卡 */
     function makeDraftEditBuf(d) {
+        // 一手原文：模型当初输出的那一版，此后编辑不再改写它（2026-11-30 需求 §4.40）。
+        // 老草稿没有这一份，就把现有原始输出当作初值，此后编辑同样不覆盖它。
+        if (d && !d.outlineRawModel && d.outlineRaw) {
+            d.outlineRawModel = String(d.outlineRaw);
+            if (typeof saveMeta === 'function') saveMeta();
+        }
         const raw = String((d && d.outlineRaw) || '').trim();
         // 原文丢了（极老的卡）才从结构重建一份，正常永远走上面这条
         const text = raw || outlineToYaml((d && d.outline) || {});
-        // 两步预处理，都只为好认好改，不改变落盘内容：
+        // 三步预处理，都只为好认好改，不改变落盘内容：
         //   1. 模型给的原文外面套着 yaml 代码围栏，只留里面的正文
-        //   2. 英文键换成中文键（event_name → 事件名），缩进不动
+        //   2. 按展示大纲的顺序重排键块，块内文字逐字不动
+        //   3. 英文键换成中文键（event_name → 事件名），缩进不动
         const stripped = stripCodeFence(text);
-        const shown = keysToChinese(stripped.text);
+        let ord = { text: stripped.text, reordered: false, reason: '' };
+        try {
+            const r = (typeof parseOutline === 'function') ? parseOutline(stripped.text) : null;
+            const ok = !!(r && r.parsed && typeof r.parsed === 'object' && Object.keys(r.parsed).length);
+            if (ok) {
+                ord = reorderEditText(stripped.text, mainTypeOfOutline((d && d.outline) || {}));
+            } else {
+                ord = { text: stripped.text, reordered: false, reason: '原文未能解析' };
+            }
+        } catch (e) {
+            ord = { text: stripped.text, reordered: false, reason: '原文未能解析' };
+        }
+        const shown = keysToChinese(ord.text);
         return {
             // 编辑框里显示的中文键版本
             text: shown.text,
@@ -16539,7 +16914,17 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
             // 打开时有没有围栏，保存时照原样包回去
             fenced: stripped.fenced,
             rebuilt: !raw,
+            // 键序是否已按展示大纲整理；未整理时给出原因，界面照实说明
+            reordered: !!ord.reordered,
+            reorderReason: ord.reason || '',
         };
+    }
+
+    /** 取模型一手输出：编辑只改 outlineRaw，不改 outlineRawModel（2026-11-30 需求 §4.40） */
+    function modelRawOf(ev) {
+        const o = ev || {};
+        const v = (o.outlineRawModel != null && o.outlineRawModel !== '') ? o.outlineRawModel : o.outlineRaw;
+        return String(v == null ? '' : v);
     }
 
     /**
@@ -16668,6 +17053,13 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
 
         wrap.appendChild(el('div', 'eo-hint', '可直接修改下方文本。修改后点「保存编辑」，'
             + '仅作用于该待选草稿，不修改世界书。格式有误时拒绝保存，并提示具体位置。'));
+        wrap.appendChild(el('div', 'eo-hint', '键序按展示大纲的章节顺序排列，块内原文不作改动。'
+            + '「展示原文」显示模型一手输出，不随此处编辑变化。'));
+
+        if (!buf.reordered) {
+            wrap.appendChild(el('div', 'eo-warn', '本次未整理键序：' + (buf.reorderReason || '原文结构异常')
+                + '。下方按模型输出的原顺序显示。'));
+        }
 
         if (buf.rebuilt) {
             wrap.appendChild(el('div', 'eo-warn', '该草稿未保存原始输出，下方内容由结构重建，可能与生成时略有差异。'));
@@ -17253,8 +17645,19 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         if (!d) return;
         const chain = d.chain;
 
-        const box = el('div', 'eo-sec eo-chainbox');
-        box.appendChild(el('div', 'eo-sec-title', '链骨架预览'));
+        // 2026-11-30 危晓：链骨架预览加折叠展开，样式沿用本页既存的折叠块（details.eo-nodetrig）。
+        // 开合状态记在 S 上，重绘后保持；首次打开默认展开——刚生成完的骨架先看得见。
+        const box = el('details', 'eo-nodetrig eo-chainbox');
+        box.open = S.chainPreviewOpen !== false;
+        const sum = el('summary', 'eo-nodetrig-sum');
+        sum.appendChild(el('span', 'eo-sec-title', '链骨架预览'));
+        {
+            const cnt = Array.isArray(chain.nodes) ? chain.nodes.length : 0;
+            const nm = String(chain.chain_name || '').trim();
+            sum.appendChild(el('span', 'eo-hint', (nm ? nm + ' · ' : '') + cnt + ' 节'));
+        }
+        box.appendChild(sum);
+        box.addEventListener('toggle', () => { S.chainPreviewOpen = !!box.open; });
 
         // 链名
         const nameRow = el('div', 'eo-row');
@@ -17307,7 +17710,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
             rawRow.appendChild(btnRaw);
             box.appendChild(rawRow);
             if (d.rawOpen) {
-                box.appendChild(el('div', 'eo-hint', '模型原始输出（排查用，含英文字段名）'));
+                box.appendChild(el('div', 'eo-hint', '模型一手输出（排查用，含英文字段名）'));
                 const rawBox = el('div', 'eo-box');
                 rawBox.textContent = d.raw;
                 box.appendChild(rawBox);
@@ -17854,7 +18257,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
                 // 原来要先点「展示大纲」才能在底下看到原文，想看原文还得先展开几百行大纲。
                 // 现在和展示大纲、编辑并排，各管各的。
                 const editingMe = S.editingDraftId === d.id;
-                if (d.outlineRaw && debugEnabled()) {
+                if (modelRawOf(d) && debugEnabled()) {
                     const rawOn = S.previewRawDraftIds.has(d.id);
                     const btnRaw = el('button', 'eo-btn eo-btn-toggle' + (rawOn && !editingMe ? ' eo-on' : ''),
                         rawOn && !editingMe ? '收起原文' : '展示原文');
@@ -17946,12 +18349,12 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
                 // 点了「展示原文」就直接摊开正文，不再套一层折叠块（2026-11-04 危晓反馈：
                 // 按钮写着展示原文、下面还挂一个要点开才知道是什么的折叠块，等于点了两次），
                 // 只在顶上留一行小标题说明这段是什么。
-                if (d.outlineRaw && debugEnabled() && S.previewRawDraftIds.has(d.id)
+                if (modelRawOf(d) && debugEnabled() && S.previewRawDraftIds.has(d.id)
                     && S.editingDraftId !== d.id) {
                     const rawBody = el('div', 'eo-draft-body');
-                    rawBody.appendChild(el('div', 'eo-hint', '模型原始输出（排查用，含英文字段名）'));
+                    rawBody.appendChild(el('div', 'eo-hint', '模型一手输出（排查用，含英文字段名），不随草稿编辑变化。'));
                     const ob = el('div', 'eo-outline-text');
-                    ob.textContent = d.outlineRaw;
+                    ob.textContent = modelRawOf(d);
                     rawBody.appendChild(ob);
                     item.appendChild(rawBody);
                 }
@@ -18024,7 +18427,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
             // 大纲与原文各一个开关，和待选卡那边的「展示大纲 / 展示原文」同一套用法（2026-11-04 危晓要求）。
             // 以前这两块是自动展开的折叠块，原始输出还压在大纲底下，想看原文得先展开几百行大纲。
             const hasOutline = !!renderOutlineText(ev.outline);
-            const canRaw = !!ev.outlineRaw && debugEnabled();
+            const canRaw = !!modelRawOf(ev) && debugEnabled();
             if (hasOutline) {
                 const btnOutline = el('button', 'eo-btn eo-btn-toggle' + (S.currentShowOutline ? ' eo-on' : ''),
                     S.currentShowOutline ? '收起大纲' : '展示大纲');
@@ -18071,9 +18474,9 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
             // 它是排查用的技术细节，平时摆着只会让人误点或误读，关掉后整块不渲染。
             // 和待选卡一致：点了就摊开，不再套一层折叠块（2026-11-04）
             if (canRaw && S.currentShowRaw) {
-                page.appendChild(el('div', 'eo-hint', '模型原始输出（排查用，含英文字段名）'));
+                page.appendChild(el('div', 'eo-hint', '模型一手输出（排查用，含英文字段名），不随草稿编辑变化。'));
                 const ob = el('div', 'eo-box');
-                ob.textContent = ev.outlineRaw;
+                ob.textContent = modelRawOf(ev);
                 page.appendChild(ob);
             }
         }
@@ -20707,6 +21110,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
             ['事件类型', renderSetTypes],
             ['难度等级', renderSetLevels],
             ['参数自定义项', renderSetPrefOptions],
+            // 2026-11-30 需求 §4.39：用词要求跟生成参数归在一处（事件类型 → 难度 → 参数 → 用词）
+            ['生成需求', renderSetWording],
             // M16：事件链的两项设置
             ['事件链', renderSetChain],
             ['历史保留', renderSetRetention],
@@ -23063,6 +23468,10 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
     // 上一次对账的报告（2026-11-27）：设置页重绘会重建 DOM，报告得存在模块里才留得住。
     // 只放到下一次对账或落完状态为止，不落盘——它是「这次扫出来什么」，不是设置。
     let reconcileReport = null;
+    // 世界书条目修复的待修清单（2026-11-28 需求 §4.38）：跟对账一起扫出来，同样只放内存。
+    let repairPlan = null;
+    // 上一次修复的结果那句话：toast 九秒就没了，报告区要留一行结论
+    let repairFlash = null;
     // 调试段「造模拟内容」跑完会整页重画（事件卡下拉要跟着更新），
     // 结果那句话放在这里，下一次渲染时补上再清空——不然刚写进节点就被重画抹掉了。
     let setDebugFlash = null;
@@ -23099,7 +23508,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         const mSec = el('div', 'eo-sec eo-sec-inline');
         mSec.appendChild(el('span', null, '事件维护'));
         attachHelp(mSec, '扫描进行中的事件卡：条目无法找到者标记为「条目已丢失」，被同一条链后续节点接替者标记为「已被后续取代」。'
-            + '先出报告，确认后再改；只改事件卡，不改世界书。');
+            + '先出报告，确认后再改；对账只改事件卡，不改世界书。'
+            + '事件卡与书中条目不一致时，另显示「修复世界书条目」按钮；仅此按钮会改动世界书，执行前列出待删除与待重写的事件名。');
         page.appendChild(mSec);
 
         // 报告区单独一块，动作按钮不参与重画。
@@ -23115,12 +23525,16 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
                 try {
                     reconcileReport = await reconcileEventEntries(false);
                     const r = reconcileReport;
+                    // 2026-11-28 需求 §4.38：对账顺带扫一遍「书与事件卡对不上」的那几类，
+                    // 有就出修复按钮。这一步只读，不写任何东西。
+                    repairPlan = await scanEventEntryRepair();
                     const bits = [`条目已丢失 ${r.lost.length} 项`, `已被后续取代 ${r.superseded.length} 项`];
                     if (r.drifted.length) bits.push(`条目编号漂移 ${r.drifted.length} 项`);
                     if (r.unreadable.length) bits.push(`读不到的世界书 ${r.unreadable.length} 本（已跳过）`);
                     toast(`对账完成：扫描 ${r.scanned} 条事件卡，` + bits.join('，'));
                     log(`对账（只报数）：扫描 ${r.scanned} 条事件卡，` + bits.join('，'));
                 } catch (e) {
+                    repairPlan = null;
                     error('对账失败：', e);
                     toast('对账失败：' + ((e && e.message) || e), { bad: true });
                 } finally {
@@ -23273,6 +23687,106 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
             }
         }
 
+        // --- 世界书条目修复（2026-11-28 需求 §4.38）---
+        // 只在扫到问题时出框出按钮；没有问题连框都不画，避免常年挂一个灰按钮。
+        if (repairPlan) {
+            const todo = repairPlanTodo(repairPlan);
+            const box2 = el('div', 'eo-box');
+            const lines2 = [];
+            if (repairFlash) lines2.push(repairFlash);
+            lines2.push(`待修复项：僵尸条目 ${repairPlan.zombies.length} 项；孤儿条目 ${repairPlan.orphans.length} 项；`
+                + `当前事件条目缺失 ${repairPlan.missing.length} 项；编号漂移 ${repairPlan.drifted.length} 项`);
+            for (const it of repairPlan.zombies) {
+                lines2.push(`  · 待删除：${it.name}（${it.status === 'abandoned' ? '已废弃' : '已完结'}事件的条目仍在书中）`);
+            }
+            for (const it of repairPlan.orphans) lines2.push(`  · 待删除：${it.name}（孤儿条目，事件卡已不存在）`);
+            for (const it of repairPlan.missing) lines2.push(`  · 待重写：${it.name}（当前事件的条目已丢失）`);
+            for (const it of repairPlan.drifted) {
+                lines2.push(`  · 待重写：${it.name}（编号漂移 ${it.from == null ? '未登记' : it.from} → ${it.to}）`);
+            }
+            if (repairPlan.activeOthers && repairPlan.activeOthers.length) {
+                lines2.push('— 其余进行中事件不在本次修复范围（仅重写当前事件）：' + repairPlan.activeOthers.join('、'));
+            }
+            if (repairPlan.unreadable && repairPlan.unreadable.length) {
+                lines2.push('— 无法读取的世界书：' + repairPlan.unreadable.join('、') + '（本次未作判定）');
+            }
+            lines2.push(todo
+                ? `结论：待修复 ${todo} 项，可执行下方按钮一次处理。该操作会改动世界书，删除前逐条复核条目来源。`
+                : '结论：事件卡与书内条目一致，无需修复。');
+            box2.textContent = lines2.join('\n');
+            out.appendChild(box2);
+
+            if (todo) {
+                const row3 = el('div', 'eo-row');
+                const btnFix = el('button', 'eo-btn eo-btn-danger', `修复世界书条目（${todo} 项）`);
+                btnFix.addEventListener('click', async () => {
+                    const plan = repairPlan;
+                    const delList = [...plan.zombies, ...plan.orphans].map(x => '删除 · ' + x.name);
+                    const wrList = [...plan.missing, ...plan.drifted].map(x => '重写 · ' + x.name);
+                    const ok = await askConfirm(
+                        (delList.length ? `将删除 ${delList.length} 条：\n` + delList.join('\n') + '\n\n' : '')
+                        + (wrList.length ? `将重写 ${wrList.length} 条（按事件卡重建正文）：\n` + wrList.join('\n') + '\n\n' : '')
+                        + '本次仅改动当前对话的 ▸事件｜ 条目，其余条目与其它对话的条目不作改动。\n'
+                        + '执行后请关闭其它标签页与设备，重新载入页面再核对一次。',
+                        { okText: '修复' });
+                    if (!ok) return;
+                    btnFix.disabled = true;
+                    try {
+                        const res = await repairEventEntries(plan);
+                        const bits = [`删除 ${res.deleted.length} 条`];
+                        if (res.gone.length) bits.push(`${res.gone.length} 条原本已不存在`);
+                        if (res.written) bits.push(`重写「${res.written.name}」（uid ${res.written.uid}）`);
+                        if (res.failed.length) bits.push(`${res.failed.length} 条失败（见日志）`);
+                        repairFlash = '修复结果：' + bits.join('，') + '。请关闭其它标签页与设备，重新载入页面后核对。';
+                        toast(repairFlash, { ms: 9000, bad: res.failed.length > 0 });
+                        log('条目修复：' + bits.join('，'));
+                        // 修完立刻重扫：报告要反映现状，别让人对着旧结论再点一次
+                        repairPlan = await scanEventEntryRepair();
+                        reconcileReport = await reconcileEventEntries(false);
+                    } catch (e) {
+                        error('条目修复失败：', e);
+                        toast('条目修复失败：' + ((e && e.message) || e), { bad: true });
+                    } finally {
+                        btnFix.disabled = false;
+                        paintMaintReports(out);
+                    }
+                });
+                row3.appendChild(btnFix);
+                out.appendChild(row3);
+            }
+        }
+
+    }
+
+    /**
+     * 设置页「生成需求」一节（2026-11-30 需求 §4.39）。
+     *
+     * 只有一个多行框：用户自己写用词要求，禁止与方向都写在同一处。
+     * 「以世界书为准」那条写死在生成提示里，界面上**不给开关**（需求 §3），所以这里没有勾选框。
+     */
+    function renderSetWording(page, s) {
+        page.appendChild(el('div', 'eo-sec', '生成需求'));
+        const note = el('div', 'eo-box');
+        note.textContent = '该内容将作为生成事件时的提示词，约束模型。一条一行，每条单独生效';
+        page.appendChild(note);
+
+        const ta = elAuto('eo-genreq', String((s && s.genRequirement) || ''),
+            '禁止使用中式词汇：严禁出现皇上/王爷/掌柜/江湖/灵气/丹田/衙门/银两/客栈等…\n'
+            + '强制使用西幻用词：使用陛下/领主/老板/冒险者/魔力/魔法回路/公会/金盾/旅馆。\n'
+            + '强制使用现代时间：绝对禁用“时辰/一炷香/打更”，必须用“小时/分钟/秒”及24小时制。\n'
+            + '语气要求：白话文带西幻翻译腔');
+        markKey(ta, 'set.genRequirement');
+        // 每次输入就落盘（saveSettings 自身是 debounce 的），免得收起面板时丢了最后一段；
+        // 日志只在失焦时写一条，避免逐字刷屏。
+        ta.addEventListener('input', () => {
+            getSettings().genRequirement = String(ta.value || '');
+            saveSettings();
+        });
+        ta.addEventListener('change', () => {
+            const n = String(getSettings().genRequirement || '').trim().length;
+            log('生成需求已更新：' + n + ' 字，' + requirementItems().length + ' 条');
+        });
+        page.appendChild(ta);
     }
 
     /**

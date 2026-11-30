@@ -27,6 +27,10 @@
         // 改这里的同时要改 MAX_DRAFTS_DEFAULT / MAX_CHAIN_DRAFTS_DEFAULT 的注释，两处语义一致。
         draftCapSingle: 5,
         draftCapChain: 5,
+        // 生成需求（2026-11-30 需求 §4.39）：用户自己写的要求，一条一行。
+        // 不限于用词——语体、称谓、结构偏好都可以写（2026-11-30 定，用户的需求都该满足）。
+        // 空串 = 不加额外要求，此时只有生成提示里那条写死的「以世界书为准」在生效。
+        genRequirement: '',
         preset: {
             // 自定义难度档位。空数组 = 用内置默认档（日常琐事/小麻烦/正经事件/重大危机/生死关头）
             difficultyLevels: [],
@@ -3717,6 +3721,35 @@
         const resolved = resolveSkeletonType(t);
         if (resolved === '其他') return OUTLINE_SPEC_OTHER;
         return OUTLINE_SPEC_BY_TYPE[resolved] || null;
+    }
+
+    /**
+     * 大纲编辑框的键序（2026-11-30 需求 §4.40，`02_需求/20261130-1151-赫尔墨斯-大纲编辑与展示顺序统一-需求.md`）。
+     *
+     * 编辑框与展示大纲同序，依据是渲染器的段落顺序（`11-flow.js` 的 `renderOutlineText`）：
+     *   简介 → 事件类型 → 走向 → 核心真相 → 阶段 → 信息节点 → 推理必需 → 参与角色 → 推进路径
+     *   → 该类型 spec.order 声明的字段 → 结构包 → 约定条件 → 时间压力 → 危险 → 禁止事项。
+     *
+     * 内层字段不另立清单：顺序直接取 `specOfType(type).order`，只有渲染器先渲染的那几个
+     * （core_truth / phases / nodes / characters / paths 等）排在它前面。这样新增类型只改 spec 一处。
+     * 表里没有的键（自定义类型、模型多写的字段）排在最后，保持各自原有相对顺序。
+     */
+    const EDIT_OUTER_ORDER = ['event_name', 'event_brief', 'event_type', 'endings',
+        'structure', 'contract', 'time_pressure', 'danger', 'forbidden'];
+
+    /** 渲染器在 structure 里先于 spec.order 渲染的通用内层键，顺序即渲染顺序 */
+    const EDIT_INNER_HEAD = ['core_truth', 'phases', 'nodes', 'min_nodes_for_deduction',
+        'characters', 'suspects', 'paths'];
+
+    /** 取某类型的内层键序（通用键在前，spec.order 续后，结构包收尾） */
+    function editInnerOrder(mainType) {
+        const out = EDIT_INNER_HEAD.slice();
+        const spec = specOfType(mainType);
+        if (spec && Array.isArray(spec.order)) {
+            for (const k of spec.order) if (!out.includes(k)) out.push(k);
+        }
+        if (!out.includes('packs')) out.push('packs');
+        return out;
     }
 
     /**

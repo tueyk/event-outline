@@ -16,6 +16,13 @@
         if (!s.apiProfiles.some(p => p && p.id === 'main')) {
             s.apiProfiles.unshift(structuredClone(DEFAULT_SETTINGS.apiProfiles[0]));
         }
+        // 生成需求（2026-11-30 需求 §4.39）：一律纠正成字符串，升级上来的存档没有就补空串。
+        // 同日从 wording.requirement 改成 genRequirement，旧值一次性搬过来，不静默丢。
+        if (typeof s.genRequirement !== 'string') {
+            const legacy = (s.wording && typeof s.wording === 'object') ? s.wording.requirement : '';
+            s.genRequirement = typeof legacy === 'string' ? legacy : '';
+            if (s.wording && typeof s.wording === 'object') delete s.wording;
+        }
         // 「用酒馆里的连接」这一档已取消（2026-11-02）：留着它也选不出正确的连接源，
         // 所以旧配置直接删掉，只写一条日志说明，不静默处理
         const deadProfiles = s.apiProfiles.filter(p => p && p.mode === 'tavern');
