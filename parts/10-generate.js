@@ -33,6 +33,9 @@
         // 挂死的请求等十分钟也一样，所以不靠调大超时，靠「早点发现、换条连接重发」。
         // 重试只针对超时；接口返回的 4xx/5xx 照旧直接报错，不做无意义的重复请求。
         const limit = 120000;
+        // 2026-12-03 危晓拍板（定稿口径）：会话号只由自定义直连端点的请求头承载，
+        // 不再写进提示词正文；酒馆主连接那条路不再适配 opencode 的会话头。
+        const promptIn = prompt;
         let finished = false;   // 外层已经有结果了，迟到的 attempt 一律作废
         let retried = false;    // 只自动重试一次
         let gen = 0;            // 第几次 attempt；旧 attempt 的 settle 靠它丢掉
@@ -43,7 +46,7 @@
                 if (finished) return;
                 const myGen = ++gen;
                 settleReject = reject;
-                doCallModel(systemPrompt, prompt, overrideProfile, prefill).then(
+                doCallModel(systemPrompt, promptIn, prefill, overrideProfile).then(
                     (v) => { if (!finished && myGen === gen) { finished = true; resolve(v); } },
                     (e) => { if (!finished && myGen === gen) { finished = true; reject(e); } }
                 );
@@ -79,7 +82,7 @@
      * 真正发起请求。第三参 overrideProfile 只在「测试连接」这类场景用：
      * 指定这一次用哪套配置，不读也不改全局 activeProfileId。
      */
-    function doCallModel(systemPrompt, prompt, overrideProfile, prefill) {
+    function doCallModel(systemPrompt, prompt, prefill, overrideProfile) {
         const context = ctx();
         if (!context) {
             error('调用模型失败：取不到酒馆上下文');
@@ -106,9 +109,12 @@
             throw e;
         };
 
+        // 2026-12-02 自审：doCallModel 里在调模型之前抛出的异常（取上下文、拼配置）原来会绕过 failed()，
+        // 日志里只剩调用方那一行、没有「调用模型失败（耗时 …）」的记录，事后追不到是哪一次卡住的。
+        // 下面两处返回都用 Promise.resolve(...) 包了一层，同步抛错也走同一个失败回调。
         // 直连模式：自己发 HTTP，不经过酒馆
         if (profile.mode === 'direct') {
-            return callDirectApi(profile, systemPrompt, prompt).then(finish, failed);
+            return Promise.resolve().then(() => callDirectApi(profile, systemPrompt, prompt)).then(finish, failed);
         }
 
         // 走酒馆 generateRaw 的两种模式
@@ -118,7 +124,12 @@
         }
         // 只剩「跟随酒馆主连接」这一条走 generateRaw 的路：不指定连接源，也不指定模型，
         // 完全用酒馆当前选中的那套（2026-11-02 去掉了可指定连接源的旧档）
-        return Promise.resolve(context.generateRaw({ prompt, systemPrompt, prefill: String(prefill || '') })).then(finish, failed);
+        //
+        // 2026-12-03 第三轮（危晓拍板）：会话头不再写进提示词。会话 ID 只由直连那条路的请求头
+        // 承载（见 callDirectApi → applyOpenCodeHeader），酒馆主连接这条路不再适配 opencode 会话头，
+        // 所以这里直接把 prompt 与 systemPrompt 原样交给 generateRaw，没有任何替换动作。
+        // Promise.resolve().then 包一层：generateRaw 若同步抛错，也走 failed() 记一行失败日志
+        return Promise.resolve().then(() => context.generateRaw({ prompt, systemPrompt, prefill: String(prefill || '') })).then(finish, failed);
     }
 
     /** 直连请求的超时时间：设置里配的优先，没配或配坏就用 3 分钟 */
@@ -211,7 +222,17 @@
         mergeYamlInto(body, profile.includeBody);
         excludeYamlKeys(body, profile.excludeBody);
         mergeYamlInto(extraHeaders, profile.includeHeaders);
+        // 2026-12-04（危晓）：酒馆后端发请求时会自己带上 Authorization: Bearer <custom 密钥>，
+        // 我们在 custom_include_headers 里再写一份，结果变成「Bearer sk-x; Bearer sk-x」（分号拼接），
+        // 服务端读到的密钥就多了尾巴，一律 401 Invalid credential。所以必须在合并完用户自定义头之后
+        // 把同名那个删掉（2026-12-04 审查发现原来写在了合并之前，遍历的是空对象，等于没删）。
+        Object.keys(extraHeaders).forEach((k) => {
+            if (String(k).toLowerCase() === 'authorization') delete extraHeaders[k];
+        });
 
+        // 2026-12-02（危晓）：目标地址是 opencode 时补一个会话头，其余地址一个字节都不改。
+        // 放在用户自定义头之后调：用户自己写了同名头就以他的为准。
+        applyOpenCodeHeader(extraHeaders, url);
         // 以前这里没有任何超时：接口挂住就永远等下去，busy 不会解除，只能刷新页面
         const timeoutMs = directTimeoutMs();
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -226,14 +247,30 @@
         }, timeoutMs);
 
         let resp;
+        // 2026-12-04（危晓）：opencode zen 不返回 CORS 头，浏览器直连一律 Failed to fetch。
+        // 但 /chat/completions 这类路径在酒馆这边是同源的（酒馆自己的代理在同一个域名下），
+        // 所以直连改为走酒馆后端代发：POST /api/backends/chat-completions/generate。
         try {
-            resp = await fetch(url, {
+            resp = await fetch('/api/backends/chat-completions/generate', {
                 method: 'POST',
-                headers: Object.assign({
-                    'Content-Type': 'application/json',
-                    'Authorization': 'Bearer ' + profile.apiKey,
-                }, extraHeaders),
-                body: JSON.stringify(body),
+                // 2026-12-04：酒馆把 X-CSRF-Token 要求写在自己的 getRequestHeaders() 里，
+                // 扩展里没有全局 getCsrfToken（酒馆的 request.js 也只在模块内部用），
+                // 所以这里跟世界书那几处一样借 ctx().getRequestHeaders()。
+                headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
+                body: JSON.stringify({
+                    chat_completion_source: 'custom',
+                    // 2026-12-04：后端 custom 分支自己会补 /chat/completions（chat-completions.js:2751
+                    // `endpointUrl = ${apiUrl}/chat/completions`），这里只能给 base；给了全路径会变成
+                    // .../v1/chat/completions/chat/completions，opencode 回 Not Found。
+                    custom_url: base,
+                    custom_include_headers: Object.entries(extraHeaders).map(([k, v]) => k + ': ' + v).join('\n'),
+                    model: profile.model,
+                    messages: body.messages,
+                    temperature: body.temperature,
+                    stream: false,
+                    ...(body.max_tokens ? { max_tokens: body.max_tokens } : {}),
+                    chat_id: (typeof S !== 'undefined' && S.openCodeSession) || undefined,
+                }),
                 signal: controller ? controller.signal : undefined,
             });
         } catch (e) {
@@ -989,6 +1026,7 @@
         const nodeCount = innerNodesOf(parsed).length;
         const keys = Object.keys(parsed || {});
         const quality = checkOutlineQuality(parsed);
+        // 2026-12-02（危晓）：原先那条只报警的检出也一并删除，提示词里不再提，以后真再犯再想别的办法。
         // 撞名的键进结构检查的 warnings（2026-11-10 批 2 补完）：
         // 详情页那条警示会说清是哪个键被写了两次，而不是只让用户看到「节点少了一半」却不知道原因。
         if (dupKeys.length) {
@@ -1202,10 +1240,35 @@
         // 于是日志里照样写着「完整性检查通过」。这类键读不到、也不该进提示词，报一声让他知道。
         {
             const known = new Set(OUTLINE_OUTER_KEYS.concat(['structure']));
-            const extra = Object.keys(o).filter(k => !known.has(k));
+            // 2026-12-02（危晓）：键名白名单。模型会自造键名顶替该写的键——
+            // 11-30 真机把骨架那行注释抄成了 danger_placeholder_note_discard_… 这种
+            // 一百多字符的 snake_case，写进 danger 段之后就没再往下写，整份大纲缺一半。
+            // 只报警不够（照样存成草稿），所以按形状直接判硬伤：
+            //   · 带 placeholder / note_ / unused / discard / replace 这类脚手架词的；
+            //   · 长度 25 个字符以上、且下划线不少于 3 个的。
+            // 判据从严是为了不误伤 shift_lead 这种正常键名——真误伤了也是判不合格、可以重试，
+            // 比把一份半截大纲当成能用的强。
+            const isStrayKey = k => {
+                const s = String(k || '').trim();
+                if (!s) return false;
+                if (/placeholder|scaffold|unused|discard|mirror_kv/i.test(s)) return true;
+                if (s.length >= 25 && (s.match(/_/g) || []).length >= 3) return true;
+                return false;
+            };
+            const strayKeys = Object.keys(o).filter(isStrayKey);
+            const extra = Object.keys(o).filter(k => !known.has(k) && !isStrayKey(k));
+            // 2026-12-02 危晓：提示语不要口语化，也不能带「多半」这类猜测口气，直说结论。
             if (extra.length) {
                 warnings.push(`大纲里有不认识的顶层键：${extra.map(k => k.replace(/^【|】$/g, '')).join('、')}`
-                    + '（模型自己加的，扩展读不到，等于白写）');
+                    + '（模型自行添加的键，扩展不会读取，内容不会生效）');
+            }
+            if (strayKeys.length) {
+                // 2026-12-02 危晓：提示语不要口语化，也不暴露内部排查用语；本体只给用户看，键名进日志。
+                missing.push('大纲格式不完整：部分字段未写出（疑似生成中途中断），请重新生成');
+                if (typeof warn === 'function') {
+                    warn('大纲里有自造键名：'
+                        + strayKeys.map(k => k.slice(0, 40) + (k.length > 40 ? '…' : '')).join('、'));
+                }
             }
         }
 
@@ -1250,6 +1313,39 @@
             // 后者恒有内层键（innerKeysOf 对「其他」返回 known:true）。保留它仅作防御，
             // 万一将来有类型缺 spec，这里报出来而不是拿别的类型字段硬套。
             warnings.push(`主类型「${mainType}」的内层骨架还没做，本次不校验内层结构`);
+        // ---------- 键名白名单（2026-12-02，危晓）----------
+        // 顶层那一段只防「结构里自造顶层键」，模型在内层同样会自己编键名——
+        // 11-30 真机把骨架那一行说明抄成了 danger_placeholder_note_discard_… 这种
+        // 一百多字符的 snake_case，写完就停，forbidden / structure 全缺。
+        // 判据是与顶层同一套形状：脚手架词，或「长 snake_case」。从严是为了不误伤
+        // shift_lead 这种正常键名——真误伤了也只是判不合格、可以重试，
+        // 比把一份半截大纲当成能用的强。
+        // 位置在「内层」校验之前，mainType 未知也照扫：structure 是任何类型都有的。
+        {
+            const where = [];
+            const walk = (node, path, depth) => {
+                if (!node || typeof node !== 'object' || depth > 3) return;
+                if (Array.isArray(node)) {
+                    node.forEach((el, i) => walk(el, `${path}[${i + 1}]`, depth + 1));
+                    return;
+                }
+                for (const k of Object.keys(node)) {
+                    const s = String(k || '');
+                    if (/placeholder|scaffold|unused|discard/i.test(s)
+                        || (s.length >= 25 && (s.match(/_/g) || []).length >= 3)) {
+                        where.push(`${path}.${k}`.replace(/^\./, ''));
+                        continue;
+                    }
+                    walk(node[k], `${path}.${k}`.replace(/^\./, ''), depth + 1);
+                }
+            };
+            walk(structRaw, 'structure', 1);
+            if (where.length) {
+                missing.push(`structure 里有模型自造的说明性键名：${where.slice(0, 3).map(w => w.slice(0, 40)).join('、')}`
+                    + '（这不是本类型该有的字段，重试一次）');
+            }
+        }
+
         } else {
             for (const k of missingInnerFields(mainType, o, emptyByParam)) {
                 warnings.push(`内层字段 ${k} 缺失或为空（主类型「${mainType}」该有）`);
@@ -1269,7 +1365,24 @@
                         // M6.4（2026-11-07）：map 的子键检查——多余子键、缺必需子键、子键形态不对。
                         // 以前 keys 只是一串名字，写了没人读，于是「该有哪几个子键」全靠提示词，
                         // 模型漏了也没人发现。
-                        for (const p of mapKeyProblems(meta, v, `内层字段 ${k}`)) warnings.push(p);
+                        // 2026-12-03（危晓）：多出来的子键分两种。
+                        // 一种是模型自己编的键名（shift_lead 这种），照旧只提示、不拦——
+                        // 那种多半是无害的补充信息，拦了反而让一份能用的大纲白扔。
+                        // 另一种是把别的块写进了这一块：12-02 真机把 endings 整段塞进了
+                        // structure.terrain，terrain 变成五个子键、顶层 endings 全是空壳，
+                        // 而原来的写法只记一条警告，草稿照样收下。这类是结构被拆坏了，
+                        // 程序按顶层块去读是读不到的，所以提到 missing 里判不合格，让他重试。
+                        const strayBlocks = [];
+                        for (const raw of mapKeyProblems(meta, v, `内层字段 ${k}`)) {
+                            const where = misplacedBlockOf(raw);
+                            if (where) strayBlocks.push(`${k} 里写进了 ${where}`);
+                            else warnings.push(raw);
+                        }
+                        if (strayBlocks.length) {
+                            missing.push(`外层块被写进了 ${strayBlocks.join('、')}`
+                                + '（这一块只该有本类型的字段，别的块要写在外层）');
+                        }
+
                         // 列表元素里的子键也按各自 kind 查（如 nodes[].type 的枚举）
                         if (meta && meta.item && Array.isArray(v)) {
                             v.forEach((el, i) => {
@@ -1337,7 +1450,52 @@
             }
             if (suspect.length) {
                 warnings.push(`敌方编制里「${suspect.join('、')}」的字段填了「不适用」之类，`
-                    + '多半是地形/天气被当成敌人写进来了——那些该写进 terrain，enemy_forces 只放会主动对抗的东西');
+                    + '疑似把地形、天气当成了敌人：这两类应写进 terrain，enemy_forces 只放会主动对抗的东西');
+            }
+
+            // 2026-12-01（骨架合成一套）：其余可选块同样「出现即齐全」。
+            // 第二套示例删掉之后，这些块只剩主套里的一行签名，模型只写一个子键就交上来
+            // 不会有任何提示；整块不写仍不算错（遭遇战没有援军、不撤退都很正常）。
+            const optBlocks = [
+                ['reinforcements', ['wave', 'arrive', 'size'], '援军'],
+                ['retreat', ['condition', 'cost', 'route'], '撤退'],
+                ['casualty', ['note', 'forecast'], '伤亡'],
+            ];
+            for (const [key, subs, blkLabel] of optBlocks) {
+                const raw = innerVal(key);
+                const rows = (Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? [raw] : []))
+                    .filter(x => x && typeof x === 'object');
+                for (const item of rows) {
+                    const lack = subs.filter(k => {
+                        const v = item[k];
+                        return v == null || (typeof v === 'string' && !v.trim());
+                    });
+                    if (lack.length && lack.length < subs.length) {
+                        warnings.push(`${blkLabel}写了 ${subs.length - lack.length} 项，`
+                            + `缺 ${lack.map(k => labelOf(k)).join('、')}；这几项要么都写、要么整块不写`);
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 谈判的中间人（2026-12-01 骨架合成一套）：有第三方递话才写，写了就三项齐全；
+        // 两方直接谈时整段不写，不算错。
+        if (mainType === '谈判交涉') {
+            const im = innerVal('intermediaries');
+            const rows = (Array.isArray(im) ? im : (im && typeof im === 'object' ? [im] : []))
+                .filter(x => x && typeof x === 'object');
+            for (const item of rows) {
+                const subs = ['name', 'stance', 'can_do'];
+                const lack = subs.filter(k => {
+                    const v = item[k];
+                    return v == null || (typeof v === 'string' && !v.trim());
+                });
+                if (lack.length && lack.length < subs.length) {
+                    warnings.push(`中间人写了 ${subs.length - lack.length} 项，`
+                        + `缺 ${lack.map(k => labelOf(k)).join('、')}；三项要么都写、要么整块不写`);
+                    break;
+                }
             }
         }
 
@@ -1422,14 +1580,14 @@
             return null;
         })();
         if (sampleChar && !pick(sampleChar, ['name'])) {
-            drift.push('角色名没用 name');
+            drift.push('角色名未使用 name 字段');
         }
         const sampleNode = nodes && nodes.length ? nodes[0] : null;
-        if (sampleNode && !pick(sampleNode, ['info'])) drift.push('节点内容没用 info');
+        if (sampleNode && !pick(sampleNode, ['info'])) drift.push('节点内容未使用 info 字段');
         const pathsArr = Array.isArray(innerVal('paths')) ? innerVal('paths') : [];
         const samplePath = pathsArr.find(p => p && typeof p === 'object') || null;
-        if (samplePath && !pick(samplePath, ['route'])) drift.push('路径正文没用 route');
-        if (samplePath && !pick(samplePath, ['must'])) drift.push('必经标记没用 must');
+        if (samplePath && !pick(samplePath, ['route'])) drift.push('路径正文未使用 route 字段');
+        if (samplePath && !pick(samplePath, ['must'])) drift.push('必经标记未使用 must 字段');
 
         return { ok: missing.length === 0, missing, warnings, summary, drift, mainType };
     }

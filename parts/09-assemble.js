@@ -245,6 +245,22 @@
             .filter(Boolean).join(' ');
         const userGains = (Array.isArray(prefs && prefs.gains) ? prefs.gains : [])
             .map(x => String(x || '').trim()).filter(Boolean).join(' ');
+        // 2026-12-01（需求 2.11）：委托与链级时间压力进语料。
+        // 委托人、地点、标的、期限是用户亲手写的、专名密度最高的一段；
+        // 不进语料就永远匹配不到对应世界书条目与纪要。
+        const contractText = (() => {
+            const c = (prefs && (prefs.__chainContract || prefs.contract)) || null;
+            const on = !!(prefs && (prefs.__chainContractOn === true || prefs.contractOn === true));
+            if (!on || !c || typeof c !== 'object') return '';
+            if (typeof contractFieldText !== 'function' || typeof CONTRACT_FORM_FIELDS === 'undefined') return '';
+            const parts = [];
+            for (const f of CONTRACT_FORM_FIELDS) {
+                const v = contractFieldText(c[f.key]);
+                if (v) parts.push(v);
+            }
+            return parts.join(' ');
+        })();
+        const chainPressureText = String((prefs && prefs.__chainPressure) || '').trim();
         const corpusParts = {
             recent: '',
             eventName: String((event && event.name) || (prefs && prefs.eventName) || '').trim(),
@@ -252,6 +268,8 @@
             goal: String((prefs && prefs.goal) || '').trim(),
             endings: userEndings,
             gains: userGains,
+            contract: contractText,
+            pressure: chainPressureText,
         };
 
         // 第一层半：世界书设定。generateRaw 不自动带世界书，必须自己拼。
@@ -264,7 +282,8 @@
             const matchChat = await collectRecentFloors(matchFloors);
             corpusParts.recent = matchChat;
             const corpus = [corpusParts.recent, corpusParts.eventName, corpusParts.hint,
-                corpusParts.goal, corpusParts.endings, corpusParts.gains]
+                corpusParts.goal, corpusParts.endings, corpusParts.gains,
+                corpusParts.contract, corpusParts.pressure]
                 .filter(x => x).join('\n\n');
             const wb = await loadWorldBookContext({
                 corpus,

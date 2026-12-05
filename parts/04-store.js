@@ -65,11 +65,33 @@
         if (!m || typeof m !== 'object' || Array.isArray(m)) m = { version: 1, currentEventId: null, events: {} };
         holder[MODULE] = m;
         if (!m.events || typeof m.events !== 'object' || Array.isArray(m.events)) m.events = {};
+        // 2026-12-02：运行日志的存档标记。只有它存在才说明这份存档按新口径整体重写过一遍
+        // （原来只有警告与错误、单条截 500 字），老存档首次触发时整体清空一次再按新口径累积。
+        if (typeof m.logsSchema !== 'number' || m.logsSchema < 2) {
+            m.logsSchema = 2;
+            m.logs = [];
+        }
         return m;
     }
     function saveMeta() {
         const context = ctx();
         if (context && context.saveMetadataDebounced) context.saveMetadataDebounced();
+    }
+
+    /**
+     * 立即存盘的 saveMeta（2026-12-03 危晓：opencode 会话号丢了）。
+     *
+     * saveMetadataDebounced 有一秒防抖，而取会话号要连着改好几个键（链名一把、链 id 一把、
+     * 搬完再存一次）。几次防抖叠成一两次整份重写，重写的内容却是最先派生、最旧的那份元数据，
+     * 后取的号跟着旧快照一起被丢掉——实测骨架的号进了存档，节点的号没了。
+     * 存盘由酒馆的 saveMetadata 负责（整份聊天重写，代价与普通存盘一样），只在取/搬会话号时用，
+     * 不替换其它地方的一秒防抖。拿不到这个入口就退回防抖，晚一点也比不存强。
+     */
+    function saveMetaNow() {
+        const context = ctx();
+        if (!context) return;
+        if (typeof context.saveMetadata === 'function') context.saveMetadata();
+        else if (typeof context.saveMetadataDebounced === 'function') context.saveMetadataDebounced();
     }
 
     /**
@@ -96,6 +118,8 @@
             generated: Array.isArray(d.generated) ? d.generated.map(x => ({
                 id: x && x.id, pos: x && x.pos,
             })) : [],
+            // 2026-12-04 审查修：参数指纹一并存（见 loadChainDraft）
+            prefsFingerprint: String(d.prefsFingerprint || ''),
             savedAt: new Date().toISOString(),
         };
         saveMeta();
@@ -112,6 +136,9 @@
             raw: String(saved.raw || ''),
             rawOpen: false,
             chainId: saved.chainId || ('chain_' + Date.now().toString(36)),
+            // 2026-12-04 审查修：参数指纹要跟着骨架一起存。不存的话刷新后读回来是空串，
+            // carry() 拿空指纹去 sessionForRun，会被当成「参数变了」当场换一个新号。
+            prefsFingerprint: String(saved.prefsFingerprint || ''),
             // generated 里存的只有 id/pos，用的时候按 id 回查事件对象
             generated: Array.isArray(saved.generated) ? saved.generated : [],
             running: false,
@@ -124,6 +151,296 @@
         const m = getMeta();
         if (!m) return;
         delete m.chainDraft;
+        saveMeta();
+    }
+    /** 写一条存档日志（2026-12-02，当日两改）。
+     *
+     * 运行日志默认只在内存里，刷新就没了；11-30 那次解析失败事后翻不到现场，
+     * 所以另存一份进聊天元数据。只写内存那份的 pushRuntimeLog 不动它
+     * （它写完再由 pushRuntimeLog 调这里），两者各存各的。
+     *
+     * 2026-12-02 自审后改了两处：
+     *   1) 记到日期。原来只留 HH:MM:SS，跨天回看分不清是哪个上午的。
+     *   2) 不逐条存盘。一条日志就调一次 saveMeta()，防抖只有 1 秒，而 saveMetadata()
+     *      等价于整份聊天文件重写；生成失败时日志常常成串来，等于连着重写几次。
+     *      改成先进内存缓冲（ARCHIVE_LOG_MAX 条，超出丢最旧的），3 秒内攒成一次再落盘，
+     *      生成收尾时由 settleArchivedLogs() 立即落一次。
+     *
+     * 2026-12-02（危晓）：原先只存警告与错误、单条截 500 字；现在所有等级都存，
+     * 正文不截断，与内存那份同口径。
+     */
+    const ARCHIVE_LOG_MAX = 500;
+    // 正文一律存原文：截断后的日志常常刚好切掉报错末尾那半句，等于存了也没用
+    // 待落盘的存档日志（只在这个模块里用，不进 S）
+    const archivePending = [];
+    // 合并成一次写的等待时长：开发里一次生成可能出好几条日志，1 秒防抖叠上就是连着几次整份重写
+    const ARCHIVE_LOG_FLUSH_MS = 3000;
+    let archiveTimer = null;
+    // settleArchivedLogs() 执行期间置真：这期间再来的日志立即落盘，不再另排定时器
+    let archiveSettling = false;
+
+    /** 把缓冲里的存档日志并进聊天元数据。失败返回 false，缓冲不清空，下次再试 */
+    function flushArchivedLogs() {
+        if (!archivePending.length) return true;
+        const m = getMeta();
+        if (!m) return false;
+        if (!Array.isArray(m.logs)) m.logs = [];
+        for (const e of archivePending) m.logs.push(e);
+        archivePending.length = 0;
+        if (m.logs.length > ARCHIVE_LOG_MAX) m.logs.splice(0, m.logs.length - ARCHIVE_LOG_MAX);
+        // 缓冲本身也留住最近 N 条，落盘失败时不至于无限涨
+        saveMeta();
+        return true;
+    }
+
+    function archiveLog(level, text) {
+        const d = new Date();
+        const two = (v) => String(v).padStart(2, '0');
+        const entry = {
+            at: two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds()),
+            date: d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()),
+            level,
+            text: String(text == null ? '' : text),
+        };
+        archivePending.push(entry);
+        if (archivePending.length > ARCHIVE_LOG_MAX) archivePending.splice(0, archivePending.length - ARCHIVE_LOG_MAX);
+
+        // 落盘节流：同一次生成里成串的警告合并成一次写；标签页切到后台时定时器会被节流，
+        // 那时候立即写一次，免得关页面时最后几条丢在缓冲里。
+        const hidden = (typeof document !== 'undefined') && document.hidden === true;
+        if (archiveSettling) return flushArchivedLogs();
+        if (hidden) return flushArchivedLogs();
+        if (archiveTimer) return true;
+        archiveTimer = setTimeout(() => {
+            archiveTimer = null;
+            try { flushArchivedLogs(); } catch (e) { /* 存盘失败就留在缓冲里，下次写入时再试 */ }
+        }, ARCHIVE_LOG_FLUSH_MS);
+        return true;
+    }
+
+    /** 生成/盘点这类长动作收尾时调用：立刻把攒下的日志写进存档，不等定时器 */
+    function settleArchivedLogs() {
+        if (archiveTimer) { clearTimeout(archiveTimer); archiveTimer = null; }
+        if (!archivePending.length) return true;
+        archiveSettling = true;
+        let ok = true;
+        try { ok = flushArchivedLogs(); } catch (e) { ok = false; }
+        archiveSettling = false;
+        if (!ok) {
+            // 落盘失败留痕迹：否则日志页显示「有存档」，实际什么都没写进去
+            try { warn('存档日志写入失败，暂存在内存里，下次有新的日志时会再试一次'); } catch (e) { /* 日志本身也坏了就不再递归 */ }
+        }
+        return ok;
+    }
+
+    /** 日志页渲染前调用：攒着的日志当场落盘，页面上看到的与存档里的一致 */
+    function flushArchivedLogsOnView() {
+        if (!archivePending.length) return true;
+        if (archiveTimer) { clearTimeout(archiveTimer); archiveTimer = null; }
+        try { return flushArchivedLogs(); } catch (e) { return false; }
+    }
+    function getArchivedLogs() {
+        const m = getMeta();
+        return (m && Array.isArray(m.logs)) ? m.logs : [];
+    }
+
+    /**
+     * opencode 会话 ID 表（2026-12-02 危晓）。
+     *
+     * 为什么要有：opencode 的 Go 订阅把所有会话攒在一个配额池里，同一件事的请求如果每次换一个会话，
+     * 服务端就把它当成若干个新会话，账越记越乱。一件事一个 ID，它才认得出来是一回事。
+     *
+     * 粒度（2026-12-04 危晓定稿）：一件事 = 同一套参数下的同一次生成。
+     *   - 单事件：键是事件名，值里带参数指纹；名字与指纹都没变就复用号，任一变了就换新号。
+     *   - 事件链：键是链名，规则同上。
+     * 于是「参数没变就复用同一个号」在两边是一条规则，不再各写一套。
+     *
+     * 表放在聊天元数据里，跟事件、链骨架、日志并列——跟着对话走，换角色卡不会串。
+     */
+    function sessionTables(m) {
+        if (!m || typeof m !== 'object') return { byChain: {}, byEvent: {} };
+        const fix = (v) => (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
+        // 沿用旧对象：另一处拿到的引用不会因为这里重建而失效
+        if (!m.ocSessions) m.ocSessions = {};
+        m.ocSessions.byChain = fix(m.ocSessions.byChain);
+        m.ocSessions.byEvent = fix(m.ocSessions.byEvent);
+        return m.ocSessions;
+    }
+
+    /** 参数表里只有默认值的项不算「用户改过」，算指纹之前先剔掉 */
+    function isBlankPrefValue(v) {
+        if (v === undefined || v === null || v === '') return true;
+        if (Array.isArray(v)) return v.length === 0;
+        if (typeof v === 'object') return Object.keys(v).length === 0;
+        return false;
+    }
+
+    /**
+     * 参数指纹：把用户真正填过的东西按固定键序排成一行，再算一个短哈希。
+     *
+     * 三条口径（2026-12-04 危晓定）：
+     *   1. 用户能改的参数全算——事件名、类型、期望结局、走向、委托、收获、各类型专属参数；
+     *   2. 空值先剔掉，参数表后来增删一个默认空值的键，不会把已有数据的指纹改掉；
+     *   3. 空对象按空处理，链的 __chainContract 这类占位不会被当成填写。
+     * 键序固定（对象按键名排序）是为了同样的内容永远得到同样的指纹。
+     */
+    function prefsFingerprint(obj) {
+        const norm = (v) => {
+            if (Array.isArray(v)) return v.map(norm);
+            if (v && typeof v === 'object') {
+                const out = {};
+                Object.keys(v).sort().forEach((k) => {
+                    const x = norm(v[k]);
+                    if (!isBlankPrefValue(x)) out[k] = x;
+                });
+                return out;
+            }
+            return v;
+        };
+        const text = JSON.stringify(norm(obj || {}));
+        let h = 0x811c9dc5;
+        for (let i = 0; i < text.length; i++) {
+            h ^= text.charCodeAt(i);
+            h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+        }
+        return ('00000000' + h.toString(16)).slice(-8) + ':' + text.length.toString(16);
+    }
+
+    /**
+     * 按「名字 + 参数指纹」取会话 ID（2026-12-04 危晓定稿）。
+     *
+     * 名字与指纹都和上次一样就返回原来的号，任一不一样就换一个新号并覆盖记录。
+     * 返回 { sid, reused }，reused 表示这一次是不是「同一套参数下的第二次」——
+     * 提示词里那句「这是重做」就挂在这个返回值上，所以它必须由取号这一处给出，
+     * 别的地方再比一遍容易和这里算出两个结论。
+     */
+    function sessionForRun(kind, name, fingerprint) {
+        const k = String(name == null ? '' : name).trim();
+        const fp = String(fingerprint || '');
+        if (!k) return { sid: '', reused: false };
+        const m = getMeta();
+        if (!m) return { sid: '', reused: false };
+        const t = sessionTables(m);
+        const bucket = kind === 'chain' ? t.byChain : t.byEvent;
+        const rec = bucket[k];
+        let cur = '';
+        let oldFp = '';
+        if (rec && typeof rec === 'object') {
+            cur = String(rec.sid || '').trim();
+            oldFp = String(rec.fp || '');
+        } else if (typeof rec === 'string') {
+            // 旧存档里这个位置直接存的是号本身，没有指纹。按「指纹不符」处理：
+            // 宁可多换一次号，也不要把两套不同参数混进同一个会话。
+            cur = String(rec).trim();
+        }
+        if (cur && oldFp && oldFp === fp) return { sid: cur, reused: true };
+        const made = newSessionId();
+        bucket[k] = { sid: made, fp, at: new Date().toISOString() };
+        return { sid: made, reused: false };
+    }
+
+    /** 只查不建：这条链名底下记着的号（给需要搬号的地方用），没有就返回空串 */
+    function peekSessionForRun(kind, name) {
+        const k = String(name == null ? '' : name).trim();
+        if (!k) return '';
+        const m = getMeta();
+        if (!m || !m.ocSessions) return '';
+        const bucket = kind === 'chain' ? m.ocSessions.byChain : m.ocSessions.byEvent;
+        const rec = bucket && bucket[k];
+        if (!rec) return '';
+        return String((rec && typeof rec === 'object') ? (rec.sid || '') : rec).trim();
+    }
+
+    /**
+     * 现造一个会话 ID。
+     * 形状与 opencode 自己的会话 ID 一致（ses_ 加 26 位小写十六进制），
+     * 这样服务端不需要为「外部给的 ID」准备另一套格式。
+     * 没有 crypto.getRandomValues 的老环境退回 Math.random——它只用于区分会话，不用于安全。
+     */
+    function newSessionId() {
+        const bytes = new Uint8Array(13);
+        try {
+            if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(bytes);
+            else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+        } catch (e) {
+            for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+        }
+        let hex = '';
+        for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
+        return 'ses_' + hex.slice(0, 26);
+    }
+
+    /**
+     * 取（没有就建）某个键的会话 ID。
+     *
+     * 2026-12-03 改：原来建完顺手 saveMeta() —— 一秒防抖叠起来时，落盘的是「取号之前」那份
+     * 快照，刚建的号反而被冲掉（实测骨架的号在、节点的号没了）。
+     * 现在只把号写进当前这份元数据，存盘交给调用方：几次改动合成一次 saveMeta，
+     * 谁都知道这一次写完就带上了。只取号不建时，不产生任何写入。
+     */
+    function ensureSessionMap(kind, key) {
+        const k = String(key == null ? '' : key).trim();
+        if (!k) return '';
+        const m = getMeta();
+        if (!m) return '';
+        const t = sessionTables(m);
+        const bucket = kind === 'chain' ? t.byChain : t.byEvent;
+        const cur = String(bucket[k] || '').trim();
+        if (cur) return cur;
+        bucket[k] = newSessionId();
+        return bucket[k];
+    }
+
+    function getSessionMap(kind, key) {
+        const k = String(key == null ? '' : key).trim();
+        if (!k) return '';
+        const m = getMeta();
+        if (!m) return '';
+        const t = sessionTables(m);
+        return String((kind === 'chain' ? t.byChain : t.byEvent)[k] || '');
+    }
+
+    /**
+     * 删掉某个键的会话 ID。事情结束了才调这里：完结、废弃、丢弃、整条链生成完。
+     * 返回是否真的删掉了东西（界面要据此决定要不要存盘）。
+     */
+    function dropSessionMap(kind, key) {
+        const k = String(key == null ? '' : key).trim();
+        if (!k) return false;
+        const m = getMeta();
+        if (!m || !m.ocSessions) return false;
+        const bucket = kind === 'chain' ? m.ocSessions.byChain : m.ocSessions.byEvent;
+        if (!bucket || !Object.prototype.hasOwnProperty.call(bucket, k)) return false;
+        delete bucket[k];
+        saveMeta();
+        return true;
+    }
+
+    /**
+     * 清理残留条目：清掉所有找不到出处的 key。
+     * 正常走销毁路径时不会留下东西；这一层是兜底——历史保留策略、手改存档、
+     * 中途报错都可能让某个条目变成孤儿，不清就会一直留在聊天文件里。
+     * 每次生成开始时调一次。
+     *
+     * 2026-12-04 改（危晓定「参数没变就复用同一个号」）：键从事件 id、chainId 换成了
+     * 事件名与链名，判断孤儿不能再看有没有对应的事件——单事件那一栏的键本来就不是 id 了。
+     * 现在的规则是：这两栏一律保留，因为它们记录的是「上一版是用什么参数做的」，
+     * 参数不变时下次要拿它复用同一个号；清掉就等于把这件事忘掉。
+     * 真正该清的只有一处：链被丢弃时按链名删（见 12-ui.js「丢弃这条链」那段），
+     * 单事件那边的键跟着对话走，数量与用户换过的名字一样多，不会无限长。
+     */
+    function pruneSessionMaps() {
+        // 保留全部条目：这里是兜底入口，只数不删。
+        const m = getMeta();
+        if (!m || !m.ocSessions) return 0;
+        sessionTables(m);
+        return 0;
+    }
+
+    function clearArchivedLogs() {
+        const m = getMeta();
+        if (!m) return;
+        m.logs = [];
         saveMeta();
     }
 
@@ -193,7 +510,8 @@
         // 旧事件卡的偏好字段（commissionLevel 等）迁移到新结构
         if (event.prefs) normalizePrefs(event.prefs);
         // 2026-11-26：casualty 里的 expect（预计伤亡）改名 forecast，老数据在这里搬
-        if (event.outline) migrateCasualtyExpect(event.outline);
+        // 2026-12-04：入口改成 normalizeOutlineFields，顺带抹掉 objectives[].gain 的编号与数值
+        if (event.outline) normalizeOutlineFields(event.outline);
         // 质量判定规则变了（例如模型的节点正文键名是 points_to 而旧规则只认 info），
         // 旧结论可能已经不成立，按当前规则重判一次，避免红色警示一直挂着
         if (event.outline) event.parseQuality = checkOutlineQuality(event.outline);

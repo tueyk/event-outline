@@ -1261,6 +1261,16 @@
     }
 
     // ---------- M16 生成引擎 ----------
+    /**
+     * 这条链当前的会话号（2026-12-04 危晓定稿）。
+     * 骨架与节点用的是同一个号，号按「链名 + 参数指纹」记在链名底下（见 04-store.js sessionForRun）。
+     * 这里只查不建：号是 createChainSkeleton 取好的，查不到说明这条链还没真正生成过。
+     */
+    function chainSessionId(chainName) {
+        try { return peekSessionForRun('chain', String(chainName || '').trim()); } catch (e) { return ''; }
+    }
+
+
 
     /**
      * 第一步：生成链骨架。只出目录，不落事件、不写世界书。
@@ -1286,7 +1296,18 @@
             }
         }
 
-        // 破甲段按主类型拼（2026-11-09 危晓：不管是不是 NSFW 都要挂）。
+        // 2026-12-04（危晓定稿）：骨架与它的节点共用一个号，号按「链名 + 参数指纹」取。
+        // 参数没变就沿用上一轮的号，并把「这是重做」告诉提示词；参数改了就是新一次，换新号。
+        // 取号用的参数表：用户填的东西（含各节点自己的参数表）、条数、压力档——
+        // 都是重建这条链时能原样再填一遍的东西。骨架输出本身不在里面：它还没生成，无法当输入。
+        // 参数表名取 chainFp：下面 return 里要把它交给界面存着重新生成时对比。
+        const chainFp = prefsFingerprint({
+            chainName: chainName,
+            prefs: prefs, nodePrefs: nodePrefs, pressure: pressure,
+        });
+        const chainRun = sessionForRun('chain', chainName, chainFp);
+        S.openCodeSession = chainRun.sid;
+        S.openCodeRedo = !!chainRun.reused;
         // 链骨架这一步还没定节点类型，看节点里有没有 NSFW：有就按 NSFW 加强，
         // 因为整条链里只要出现一次成人向节点，骨架这一步就该按那个基调写。
         const anyNsfw = (Array.isArray(nodePrefs) ? nodePrefs : [])
@@ -1294,10 +1315,21 @@
         const systemPrompt = buildChainSystemPrompt(anyNsfw ? 'NSFW' : '');
         // 生成流程开始：作废上一轮读到的世界书，本次流程内复用（需求 §4.7）
         beginWorldBookSession();
-        const ctxParts = await gatherContext(null, { eventName: chainName, promptHint: prefs && prefs.promptHint, goal: prefs && prefs.goal });
+        const ctxParts = await gatherContext(null, {
+            eventName: chainName,
+            promptHint: prefs && prefs.promptHint,
+            goal: prefs && prefs.goal,
+            __chainContractOn: prefs && prefs.__chainContractOn,
+            __chainContract: prefs && prefs.__chainContract,
+            __chainContractCoverage: Array.isArray(prefs && prefs.__chainContractCoverage)
+                ? prefs.__chainContractCoverage : [],
+            __chainPressure: pressure,
+        });
         const prompt = buildChainSkeletonPrompt(chainName, prefs, ctxParts.worldBook,
             buildOutlineContextText(ctxParts), nodeCount, nodePrefs, pressure);
-        const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL);
+
+        const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL, null);
+        try { settleArchivedLogs(); } catch (e) { /* 日志存档失败不影响本次生成 */ }
         const chain = parseChainSkeleton(raw);
 
         // 2026-11-25 修：节点数按用户要的收敛。原来只有一句 problems 说明，
@@ -1383,7 +1415,7 @@
                     when: String(only.when || '').trim() || '玩家按期望走通',
                     result: String(only.result || '').trim() || g || '这一环按期望收尾',
                     to: toNext,
-                    likelihood: String(only.likelihood || '').trim() || '常见',
+                    likelihood: String(only.likelihood || '').trim() || '宽裕',
                     expect: true,
                 }];
                 return;
@@ -1398,7 +1430,7 @@
                         when: '玩家按期望走通',
                         result: g || '这一环按期望收尾',
                         to: gt,
-                        likelihood: '常见',
+                        likelihood: '宽裕',
                         expect: true,
                     });
                 }
@@ -1408,7 +1440,7 @@
             }
             nd.endings = ends;
         });
-        return { chain: fixed, raw, problems };
+        return { "chain": fixed, raw, problems, run: { sid: chainRun.sid, reused: chainRun.reused, fp: chainFp } };
     }
 
 
@@ -1430,16 +1462,48 @@
         const nodes = Array.isArray(chain.nodes) ? chain.nodes : [];
         const node = nodes[pos - 1] || {};
 
+        // 2026-12-04（危晓定稿）：链的号按「链名 + 参数指纹」记在链名底下，骨架先取好存在元数据里，
+        // 节点直接拿同一个号（骨架与节点是同一件事）。取号用的是建链时那份参数，节点自己的一点点参数
+        // 不参与——否则只会把同一条链拆成好几个会话号。
+        const chainName = String((chain && chain.chain_name) || '').trim();
+        // 一个有链级参数时用的指纹（只有元数据里缺号时才会用到）
+        const chainFp = prefsFingerprint({ chainName: chainName, prefs: prefs });
+        let sid = peekSessionForRun('chain', chainName);
+        if (!sid) sid = sessionForRun('chain', chainName, chainFp).sid;
+        S.openCodeSession = sid;
+        S.openCodeRedo = false;
+        // 注意：这里算出的指纹只作为「这条链用的是什么参数」被记下，不用于与骨架那边比对——
+        // 两边传进来的 prefs 不完全一样，比对只会误伤。拿号只看键（链名）。
+        // 所以这里不用 sessionForRun：它发现指纹不同会当场换号，把骨架那一步刚取好的号顶掉。
+        // 只在元数据里还没有这个链名时才现取一个。
         // 破甲段按本节点的主类型拼（2026-11-09 危晓：不管是不是 NSFW 都要挂）
         const systemPrompt = buildOutlineSystemPrompt(node.primary);
-        const ctxParts = await gatherContext(null, { eventName: String((node && node.brief) || '').slice(0, 40), promptHint: prefs && prefs.promptHint, goal: prefs && prefs.goal });
+        const ctxParts = await gatherContext(null, {
+            eventName: String((node && node.brief) || '').slice(0, 40),
+            promptHint: prefs && prefs.promptHint,
+            goal: prefs && prefs.goal,
+            __chainContractOn: prefs && prefs.__chainContractOn,
+            __chainContract: prefs && prefs.__chainContract,
+            // 2026-12-04 审查修：界面上勾的「这份委托覆盖哪几节」到不了这里，
+            // 于是 contractCoversNode 永远把所有节都当成被覆盖，委托块段白写。
+            // 只透传，不改形状；缺省就让 chainContractViewOf 按「空清单＝全覆盖」处理。
+            __chainContractCoverage: Array.isArray(prefs && prefs.__chainContractCoverage)
+                ? prefs.__chainContractCoverage : [],
+            __chainPressure: String((chain && chain.pressure) || ''),
+        });
         const prompt = buildChainNodePrompt(chain, nodeIdx, prefs,
             ctxParts.worldBook, buildOutlineContextText(ctxParts), prevExit);
-        const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL);
+        const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL, null);
         // 2026-11-26：生成结果才允许剥委托（关着时），读旧档与编辑原文不走这条；
         // 链节点按链级开关判，不看单事件那个开关
         const { parsed, raw: rawText, quality } = parseOutline(raw,
             { stripContract: true, contractOn: !!(prefs && prefs.__chainContractOn) });
+
+        // 2026-12-02 自查：走向兜底原先只挂在单事件那条路上，链节点这一侧一直没有，
+        // 模型在节点里漏标 expect 时照样被判结构不完整。两处都要兜，这里补上。
+        if (ensureExpectEnding(parsed)) {
+            warn('节点走向：模型未标记任何一条 expect，已将第一条按「期望结局」补标。');
+        }
 
         // 2026-11-09 真机：两个节点全都被模型返回了空内容，扩展照样造出事件、写进存档，
         // 用户在列表里看到两条名字正常、内容全空的东西，直到展开才看见「结构不完整」。
@@ -1558,7 +1622,11 @@
     async function runChain(chain, chainId, prefs, mode, hooks) {
         const h = hooks || {};
         const nodes = Array.isArray(chain.nodes) ? chain.nodes : [];
-        const order = nodes.map((n, i) => (n && n.idx != null) ? parseInt(n.idx, 10) : (i + 1));
+        // 2026-12-04 危晓：只缺几节时不整条重来。hooks.only 给出要跑的那几节编号，
+        // 没给就跑整条（老行为）。
+        const want = (h.only && h.only.length) ? h.only.map(x => parseInt(x, 10)) : null;
+        const order = nodes.map((n, i) => (n && n.idx != null) ? parseInt(n.idx, 10) : (i + 1))
+            .filter(idx => !want || want.indexOf(idx) >= 0);
         const made = [];
         let prevExit = null;
         // 整条链算一次生成流程：节点之间复用同一份世界书读取，不再每个节点重读全书（需求 §4.7）
@@ -1595,7 +1663,7 @@
         const out = [];
         const goal = String((prefs && prefs.goal) || '').trim();
         if (goal) {
-            out.push({ when: '玩家按期望走通', result: goal, expect: true, likelihood: '常见' });
+            out.push({ when: '玩家按期望走通', result: goal, expect: true, likelihood: '宽裕' });
         }
         userEnds.forEach(e => {
             out.push({
@@ -1618,6 +1686,15 @@
         if (!pick.book) throw new Error(pick.reason);
         const book = pick.book;
 
+        // 2026-12-04（危晓定稿）：单事件的号按「事件名 + 参数指纹」取，在发请求之前就取好。
+        // 参数没变（用户只是重新点了一次生成）就沿用上一轮的号，这一次会带「这是重做」；
+        // 参数改了就是新一次，换新号。
+        const run = sessionForRun('event', eventName, prefsFingerprint({
+            eventName: eventName, prefs: prefs,
+        }));
+        S.openCodeSession = run.sid;
+        S.openCodeRedo = !!run.reused;
+        try { pruneSessionMaps(); } catch (e) { /* 清理失败不影响生成 */ }
         setBusy(true, false, '正在生成大纲，请稍候…', 'gen');
         try {
             startProgress('正在生成事件大纲');
@@ -1629,18 +1706,26 @@
             const ctxParts = await gatherContext(null, { eventName, promptHint: prefs && prefs.promptHint, goal: prefs && prefs.goal });
             step('组装最终 prompt');
             const prompt = buildOutlinePrompt(eventName, prefs, ctxParts.worldBook, buildOutlineContextText(ctxParts));
-            const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL);
+            const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL, null);
+            try { settleArchivedLogs(); } catch (e) { /* 日志存档失败不影响本次生成 */ }
             step('解析模型返回的大纲');
             const { parsed, raw: rawText, quality } = parseOutline(raw,
                 { stripContract: true, contractOn: !!(prefs && prefs.contractOn) });
-            // 2026-11-26：链节点生成也有同样的问题，兜底一次。
-            if (ensureExpectEnding(parsed)) {
-                warn('走向：模型未标记任何一条 expect，已将第一条按「期望结局」补标。');
-            }
             // 2026-11-26 真机（桦木沟林缘猎崽）：模型写了 3 条走向，一条都没标 expect，
             // 校验判「结构不完整」，事件用不了。提示词管不住，这里代码兜底。
             if (ensureExpectEnding(parsed)) {
                 warn('走向：模型未标记任何一条 expect，已将第一条按「期望结局」补标。');
+            }
+            // （2026-12-02 自查：这段兜底原先连写了两份，同一条警告被记两次；重复那份已删。）
+            // 2026-12-02（危晓）：真正的元凶往往是上游 502 那一下——模型限流或超时，返回的是错误页
+            // 而不是大纲，于是下面每一步都报一次错，日志看上去像我们自己出毛病了。
+            // 在这里拦断：错误原文照实记，后续步骤不再跑。
+            const upstreamErr = String(raw || '').match(/Got response status (4\d\d|5\d\d)[^\n]*/);
+            if (!String(raw || '').trim() || upstreamErr) {
+                const why = upstreamErr ? upstreamErr[0].split(' at ')[0].trim() : '模型返回了空内容';
+                error('模型这次没有返回大纲：' + why);
+                throw new Error('模型这次没有返回大纲：' + why
+                    + '。这是上游接口的错误（多为限流、超时或余额不足），不是格式问题，稍后重试即可。');
             }
             // 节点收获（2026-11-23 需求 `20261123-2004`）：内容只能是用户写的，
             // 模型只决定埋在哪一步。四条校验见 checkGainsFor。
@@ -1752,6 +1837,8 @@
             // 2026-11-09 危晓指出：一条 4 节点的链会占掉 4 个待选名额，把别的待选挤掉。
             // 所以链节点与单事件分开计数：链节点不算进 MAX_DRAFTS，
             // 它们归各自那条链管，链级上限见 MAX_CHAIN_DRAFTS。
+            // 2026-12-04 改：号在发请求前已经按事件名取好了（见函数开头），这里不再按事件 id 登记。
+            // 事件 id 每次生成都是新的，按它登记等于每次换号——正是这次要治的问题。
             enforceDraftLimits(meta, id);
             meta.events[id] = event;
             saveMeta();
@@ -2150,7 +2237,7 @@
             let hasProgress = false;
             try { hasProgress = progressItemsOf(r.parsed).items.length > 0; } catch (e) { hasProgress = false; }
             if (!outerOk && !hasProgress) {
-                fatal.push('内容结构不完整，多半是缩进或破折号被改坏了');
+                fatal.push('内容结构不完整，疑似缩进或破折号被改坏')
             }
         }
         if (fatal.length) {
@@ -2559,11 +2646,23 @@
             const cleared = clearSiblingEntryRefs(meta, event, deletedUid);
             if (cleared) log(`收尾时清掉 ${cleared} 条指向已删除条目的旧记录（同一链或同书同对话的历史卡片）`);
             await applyRetention(meta);
+            // 2026-12-04 改：键换成了事件名，这里不能按事件 id 删（删不到东西，白忙）。
+            // 事件完结/废弃后它的号留在表里也没事——以后再开同名事件、参数一样的话，
+            // 按「参数没变就复用」的规则本来就该接着用这个号。只清掉内存里这份。
+            S.openCodeSession = '';
             saveMeta();
             log(`事件「${event.name}」已${abandoned ? '废弃' : '完结'}，世界书条目已清理，事件卡转历史`);
             // 2026-11-27 需求 4.34：完结即接续——找同链 pos + 1 的节点，写它的条目并设为当前。
             // 没有下一节就把当前事件留空，这条链到此结束。
             const next = chainNextNode(meta, event);
+            // 2026-12-04（危晓定稿）：链的号记在链名底下，链名可以从事件身上取。
+            // 接上下一节就继续用这条链的号；没有下一节时不再销毁——参数不变的以后重做还要用它。
+            try {
+                const nm = String((event.chain && event.chain.name) || (next && next.chain && next.chain.name) || '').trim();
+                S.openCodeSession = nm ? peekSessionForRun('chain', nm) : '';
+            } catch (e) {
+                S.openCodeSession = '';
+            }
             if (next) {
                 if (String(next.status) === 'queued') {
                     try {
@@ -2582,10 +2681,10 @@
                             + '\n到「盘点」页点「接续下一节」可以重试', { bad: true, ms: 9000 });
                     }
                 } else if (String(next.status) === 'active' && next.entryUid == null) {
-                    // 2026-11-27 复查补：老数据里偶见「进行中但没记条目」的节点。
-                    // 原来这里谁都不匹配，静默停在当前为空，用户看不出发生了什么。按排队节点处理。
                     try {
                         await startQueuedEvent(next, meta);
+                    // 2026-11-27 复查补：老数据里偶见「进行中但没记条目」的节点。
+                    // 原来这里谁都不匹配，静默停在当前为空，用户看不出发生了什么。按排队节点处理。
                         toast(`已接续到第 ${next.chain.pos} 节「${next.name}」`);
                     } catch (e) {
                         meta.chainResume = {
@@ -2625,13 +2724,13 @@
         const done = pick('completed');
         const limitDone = Math.max(1, Number(s.retention.completed) || 20);
         const dropDone = done.slice(limitDone);
-        for (const e of dropDone) delete meta.events[e.id];
+        for (const e of dropDone) { delete meta.events[e.id]; }
         if (dropDone.length) log(`历史保留：完结事件超上限 ${limitDone}，清理了 ${dropDone.length} 条最旧的：${dropDone.map(e => e.name).join('、')}`);
 
         const ab = pick('abandoned');
         const limitAb = Math.max(1, Number(s.retention.abandoned) || 3);
         const dropAb = ab.slice(limitAb);
-        for (const e of dropAb) delete meta.events[e.id];
+        for (const e of dropAb) { delete meta.events[e.id]; }
         if (dropAb.length) log(`历史保留：废弃事件超上限 ${limitAb}，清理了 ${dropAb.length} 条最旧的：${dropAb.map(e => e.name).join('、')}`);
 
         // 条目已丢失（2026-11-27 需求 §4.33 / P12①）：与废弃同档，用同一个上限。
@@ -2641,8 +2740,10 @@
             .sort((a, b) => String(b.reconciledAt || b.closedAt || '').localeCompare(String(a.reconciledAt || a.closedAt || '')));
         const limitOrph = Math.max(1, Number(s.retention.abandoned) || 3);
         const dropOrph = orph.slice(limitOrph);
-        for (const e of dropOrph) delete meta.events[e.id];
+        for (const e of dropOrph) { delete meta.events[e.id]; }
         if (dropOrph.length) log(`历史保留：条目已丢失超上限 ${limitOrph}，清理了 ${dropOrph.length} 条最旧的：${dropOrph.map(e => e.name).join('、')}`);
+        // 2026-12-04 改：会话号现在按事件名记，删卡片不再连带删号（上面三处已不再调）。
+        // 保留 pruneSessionMaps 这一声是为了将来换回按存档对象清孤儿时的单一入口，目前它不删东西。
     }
 
     /**
@@ -3701,8 +3802,11 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
 .eo-prefgroup{margin:6px 0;border:1px solid #e8dbb3;border-radius:8px;background:var(--eo-bg);}
 /* M16 事件链 */
 .eo-chainmode{margin:6px 0 8px;}
-.eo-chainbox{margin:8px 0;border:1px solid #d9c48a;border-radius:8px;background:#fdfaf0;padding:8px 10px;}
+/* 2026-12-02 危晓：按钮不随折叠收起。box 与 bar 是同一张卡的上中下三段：
+   box 只去掉上边框，bar 只留底边框，并靠 margin-top:-9px 把两段合成一块看起来的卡。 */
+.eo-chainbox{margin:8px 0 0;border:1px solid #d9c48a;border-bottom:none;border-radius:8px 8px 0 0;background:#fdfaf0;padding:8px 10px;}
 .eo-chainbox .eo-sec-title{font-weight:600;color:var(--eo-text-2);font-size:13px;margin-bottom:6px;}
+.eo-chainbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:-9px 0 8px;padding:6px 10px;border:1px solid #d9c48a;border-top:none;border-radius:0 0 8px 8px;background:#fdfaf0;}
 .eo-chainlist{margin:6px 0;}
 /* M16 链模式：每个节点一个折叠块 */
 .eo-chainnodes{display:flex;flex-direction:column;gap:8px;margin:6px 0 10px;}

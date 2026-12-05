@@ -784,7 +784,7 @@
                 for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
                 return hex.slice(0, WB_HASH_LEN);
             } catch (e) {
-                debug(`世界书：sha256 计算失败，改用简易哈希：${e.message}`);
+                warn(`世界书：sha256 计算失败，改用简易哈希：${e.message}`);
             }
         }
         const pad = '0'.repeat(WB_HASH_LEN);
@@ -1286,9 +1286,10 @@
                 const v = String(corpus[k] || '');
                 return `${label} ${v.length} 字${v ? '' : '（未填，已跳过）'}`;
             }).join('、');
-        log(`世界书带入名单（共 ${pieces.length} 条，合计 ${used} 字，约 ${result.tokens} token，`
-            + `已用 ${pct}%，预算 ${resolved.budget} 字）：`
-            + pieces.map(e => `\n  · ${e.name} ${e.length} 字${e.sources ? `（${e.sources.join('/')}）` : ''}`).join(''));
+        // 2026-12-04 危晓：带入名单只报条数与字数，条目逐条摊开会把日志页刷成十几行，
+        // 真要看是哪几条，去世界书页面看蓝绿灯状态，日志不重复它。
+        log(`世界书带入名单：共 ${pieces.length} 条（常驻 ${constantsLeft.length} 条），合计 ${used} 字，约 ${result.tokens} token，`
+            + `已用 ${pct}%，预算 ${resolved.budget} 字`);
         log(`世界书扫描语料：${corpusLine}；扫描楼数 ${resolved.matchFloors || 0} 楼（不进提示词）`);
         if (pct >= 80) {
             // 需求 §8：预算使用率超 80% 用 warn——快到上限时得让人看见，不然下一次就静默丢条目了
@@ -1303,8 +1304,8 @@
             // 混在一起报就分不清该调哪个参数（需求 §4.5.1 点名要这样分）
             const blockedChars = blockedOut.reduce((n, e) => n + e.length, 0);
             const blockedConst = blockedOut.filter(e => e.order != null && e.isConstant).length;
-            log(`世界书屏蔽 ${blockedOut.length} 条 / ${blockedChars} 字（其中常驻 ${blockedConst} 条）`
-                + blockedOut.map(e => `\n  · ${e.name} ${e.length} 字`).join(''));
+            // 2026-12-04 危晓：同带入名单，只报条数字数，不逐条列（条目看世界书页面的屏蔽状态）
+            log(`世界书屏蔽 ${blockedOut.length} 条 / ${blockedChars} 字（其中常驻 ${blockedConst} 条）`);
         }
         if (overLimitCount) {
             warn(`世界书单条超限：${overLimitCount} 条超过 ${resolved.maxEntryChars} 字未载入`

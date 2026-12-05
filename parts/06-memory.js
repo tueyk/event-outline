@@ -189,7 +189,7 @@
                 .map(x => String(x || '').replace(/[`"']/g, ''))
                 .filter(Boolean);
         } catch (e) {
-            debug('DDL 解析失败，跳过第三层兜底', e);
+            warn('DDL 解析失败，跳过第三层兜底：' + ((e && e.message) || e));
             return [];
         }
     }
@@ -389,6 +389,9 @@
             corpusParts && corpusParts.goal,
             corpusParts && corpusParts.endings,
             corpusParts && corpusParts.gains,
+            // 2026-12-01（需求 2.11）：委托与链级压力也进纪要匹配语料
+            corpusParts && corpusParts.contract,
+            corpusParts && corpusParts.pressure,
         ].filter(Boolean).join('\n');
         const clean = raw.replace(/\s+/g, '');
         const out = new Set();

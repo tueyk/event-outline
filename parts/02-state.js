@@ -46,5 +46,9 @@
         // 想单独看原文也得先把大纲点开。默认都收着，避免一进生成页就是几百行。
         currentShowOutline: false,
         currentShowRaw: false,
+        // 2026-12-02（危晓）：这次请求要带的 opencode 会话 ID，由调用方在发起生成前置好。
+        // 为什么放在这里而不是逐层传参：链路是 createEvent → callModel → doCallModel → 直连/generateRaw，
+        // 中间隔着八个片段，参数一路加下去每个签名都要改；而它是一次生成的上下文，不是某个函数的入参。
+        // 用完不自动清——同一件事的一个 ID 会连续用于重试与后续节点，清早了反而会换成一个没见过的 ID。
     };
 

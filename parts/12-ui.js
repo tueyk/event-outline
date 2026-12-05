@@ -552,7 +552,7 @@
         if (!outerOkRaw && !hasProgressRaw) {
             return {
                 ok: false,
-                fatal: ['内容结构不完整，多半是缩进、冒号或破折号被改坏了'],
+                fatal: ['内容结构不完整，疑似缩进、冒号或破折号被改坏'],
                 issues: [],
             };
         }
@@ -584,7 +584,7 @@
             try { error('渲染' + label + '页失败：', e); } catch (e2) { /* 日志本身出错也不影响下面的兜底 */ }
             const box = el('div', 'eo-warn');
             box.textContent = '「' + label + '」页渲染失败：' + (e && e.message || e)
-                + '\n这多半是代码 bug，请把这一行连同页面截图一起反馈。';
+                + '\n疑似代码缺陷，请把这一行连同页面截图一起反馈。';
             page.appendChild(box);
         }
     }
@@ -810,8 +810,11 @@
      * 每个节点的主类型给下拉可改：模型判断的类型不一定对，
      * 尤其节点 2 到底是战斗冲突还是生存危机，用户可能一眼就知道。
      */
-    function openChainPreview(chain, problems, raw) {
+    // 第四个参数 run 是本次取号的结论（{sid, reused, fp}），号在 gen 按钮那一步已经写进 S 了。
+    function openChainPreview(chain, problems, raw, run) {
         S.chainDraft = {
+            // 这次这条链是按哪套参数取的号（存着，重做时用）
+            prefsFingerprint: String((run && run.fp) || ''),
             chain,
             problems: problems || [],
             // 2026-11-09 危晓：调试模式下要能看链骨架的模型输出原文。
@@ -825,8 +828,24 @@
         };
         // 2026-11-10 危晓要：新生成的骨架立刻存进对话，刷新页面不会丢。
         // 再次生成会覆盖上一个——只保存当前这一个，不留历史。
-        saveChainDraft(S.chainDraft);
+        //
+        // 2026-12-04（危晓定稿）：链的号不再搬到 chainId 名下，就记在链名底下。
+        // 骨架生成时 createChainSkeleton 已经按「链名 + 参数指纹」取好号并写进元数据，
+        // 这里只需把它拿出来放进 S.openCodeSession，后面的节点共用这一个。
+        // 取号必须与存盘在同一个函数里、且在存盘之前完成：一个号分两处写，
+        // 防抖存盘会把先落的那份快照盖回去（2026-12-03 实测骨架的号在、节点的号没了）。
+        const carry = () => {
+            const nm = String((S.chainDraft.chain && S.chainDraft.chain.chain_name) || '').trim();
+            // 只查不建：号是骨架那一步建的，这里再 sessionForRun 一次会因指纹对不上又建一个新号。
+            try { S.openCodeSession = String(peekSessionForRun('chain', nm) || sessionForRun('chain', nm, String(S.chainDraft.prefsFingerprint || '')).sid || ''); }
+            catch (e) { S.openCodeSession = ''; }
+        };
+        // 2026-11-10 危晓要：新生成的骨架立刻存进对话，刷新页面不会丢。
+        // 再次生成会覆盖上一个——只保存当前这一个，不留历史。
+        carry();
         S.activeTab = 'gen';
+        // 取号（carry）必须在存盘前：防抖存盘会把先落的那份快照盖回去。
+        saveChainDraft(S.chainDraft);
         renderPanel();
     }
 
@@ -963,13 +982,13 @@
         box.open = S.chainPreviewOpen !== false;
         const sum = el('summary', 'eo-nodetrig-sum');
         sum.appendChild(el('span', 'eo-sec-title', '链骨架预览'));
-        {
-            const cnt = Array.isArray(chain.nodes) ? chain.nodes.length : 0;
-            const nm = String(chain.chain_name || '').trim();
-            sum.appendChild(el('span', 'eo-hint', (nm ? nm + ' · ' : '') + cnt + ' 节'));
-        }
+        // 2026-12-02 危晓：标题右边不再显示链名与节点数，框内已有链名输入框，重复。
         box.appendChild(sum);
         box.addEventListener('toggle', () => { S.chainPreviewOpen = !!box.open; });
+
+        // 2026-12-02 危晓：按钮不归折叠管——折叠后也要能直接点「开始生成节点事件」与「放弃这条链」。
+        // 做法：按钮包在 eo-chainbar 里，放 <details> 同级、紧贴其下，样式上与卡片连成一块。
+        const bar = el('div', 'eo-chainbar');
 
         // 链名
         const nameRow = el('div', 'eo-row');
@@ -1130,10 +1149,11 @@
                     selTo.addEventListener('change', () => { ed.to = selTo.value; });
                     toLine.appendChild(selTo);
 
-                    // 常见程度：定性档，不是概率（需求 §3.6）
+                    // 条件宽紧：定性档，不是概率（需求 §3.6）
+                    // 2026-12-04 危晓定：字面改成「宽裕 / 紧迫 / 苛刻」——旧字面是概率口吻，模型会当概率写
                     const lk = el('select', 'eo-sel');
-                    // 2026-11-23 危晓：发生概率不是必填，默认不选（以前默认「常见」等于替他做了决定）
-                    [['', '（不填）'], ['常见', '常见'], ['少见', '少见'], ['罕见', '罕见']].forEach(([v, lab]) => {
+                    // 2026-11-23 危晓：这一档不是必填，默认不选（默认填一个等于替他做了决定）
+                    [['', '（不填）'], ['宽裕', '宽裕'], ['紧迫', '紧迫'], ['苛刻', '苛刻']].forEach(([v, lab]) => {
                         const o = el('option', null, lab);
                         o.value = v;
                         if (String(ed.likelihood || '') === v) o.selected = true;
@@ -1177,32 +1197,42 @@
         box.appendChild(list);
 
         // 生成结果
-        if (d.generated.length) {
+        // 2026-12-03（危晓报的 bug）：这里原来只数内存里的 d.generated，刷新后它回到空，
+        // 明明存档里已有第 1 节的稿子，界面还写着「开始生成节点事件」，点下去又从第 1 节跑一遍。
+        // 现在和 startChainRun 用同一份判定：记账写盘的那份 + 存档里这条链的稿子（pos 与 idx 都算）。
+        const savedState = chainNodeStateOf(getMeta(), d.chainId, chain);
+        // 界面上的「已生成 N / 总数」也只数真正的节点：done 里同时存了节序与节点编号，
+        // 直接数 done.size 会把同一节算两遍（2026-12-04）。
+        const savedPos = (chain.nodes || []).map((n, i) => (n && n.idx != null) ? parseInt(n.idx, 10) : (i + 1));
+        // done 里同时存了节序与节点编号：只数这个数组里认可的才算「已生成几节」，不能直接数 done.size
+        const doneCount = savedPos.filter(pos => savedState.done.has(pos)).length;
+        if (doneCount) {
             const gBox = el('div', 'eo-chaingen');
-            gBox.appendChild(el('div', 'eo-hint', `已生成 ${d.generated.length} / ${nodes.length} 个节点：`));
+            gBox.appendChild(el('div', 'eo-hint', `已生成 ${Math.min(doneCount, nodes.length)} / ${nodes.length} 个节点：`));
             // 链节点也有世界书取用结论，取最后一个节点的：同一轮里参数没变，结论一致
             const chainWbNote = describeWorldBookOutcome(
                 d.generated[d.generated.length - 1] && d.generated[d.generated.length - 1].worldBookInfo);
             if (chainWbNote) gBox.appendChild(el('div', 'eo-hint', `设定：${chainWbNote}`));
-            for (const ev of d.generated) {
-                const line = el('div', 'eo-hint',
-                    `  第 ${ev.chain.pos} 个：${ev.name}（${(ev.outline && ev.outline.event_type && ev.outline.event_type.primary) || ''}）`);
-                gBox.appendChild(line);
-            }
+            // 逐节列出来：内存里还在的就用它的名字，刷新后只认存档里那份
+            savedPos.forEach((pos, i) => {
+                if (!savedState.done.has(pos)) return;
+                const mem = d.generated.find(e => e && e.chain && parseInt(e.chain.pos, 10) === pos);
+                const node = (chain.nodes || [])[i] || {};
+                const name = (mem && mem.name) || node.name || '';
+                const type = (mem && mem.outline && mem.outline.event_type && mem.outline.event_type.primary) || '';
+                gBox.appendChild(el('div', 'eo-hint', `  第 ${pos} 个：${name}${type ? `（${type}）` : ''}`));
+            });
             box.appendChild(gBox);
         }
 
         // 按钮
-        const btnRow = el('div', 'eo-row');
+        // 2026-12-02 危晓：按钮直接放进 tab 里，不经过 btnRow（叠行会留空白）。
         // 2026-11-09 真机：原来只看「有没有生成过」，全部生成完了还写着
         // 「继续生成剩下的」，点了什么也不发生。现在按剩余节点数分三种说法。
-        const doneIdx = new Set(d.generated.map(e => e.chain.idx));
-        const allIdx = (chain.nodes || []).map((n, i) => (n && n.idx != null) ? parseInt(n.idx, 10) : (i + 1));
-        const leftCount = allIdx.filter(i => !doneIdx.has(i)).length;
+        const leftCount = savedPos.filter(pos => !savedState.done.has(pos)).length;
         const btnGen = el('button', 'eo-btn eo-btn-primary',
             leftCount === 0 ? '全部节点已生成'
-                : (d.generated.length ? `继续生成剩下的 ${leftCount} 个` : '开始生成节点事件'));
-        btnGen.type = 'button';
+                : (doneCount ? `继续生成剩下的 ${leftCount} 个` : '开始生成节点事件'));
         btnGen.disabled = !!d.running || leftCount === 0;
         btnGen.addEventListener('click', async () => {
             btnGen.disabled = true;
@@ -1210,37 +1240,61 @@
             btnGen.disabled = false;
             repaintPage();
         });
-        btnRow.appendChild(btnGen);
-
-        // 重新生成：把已经生成过的节点全部丢掉，按当前骨架重跑一遍。
-        // 不重做骨架本身——骨架里你手改过的类型和那句「这一环要做什么」都保留。
+        // 重做（2026-12-04 危晓：重做出来的也是一份待选，旧稿不删、也不标作废，照样留在待选里）：
+        //   「全部重做一遍」：旧稿原样留着，重新生成的一整份是新的待选。
+        //   「重做缺的节」：已经生成好的留着不动，只补缺的与中断残留的。
+        // 不重做骨架本身——骨架里的链名、时间压力、基调、节点的类型与「这一环要做什么」都保留。
         if (d.generated.length) {
-            const btnRedo = el('button', 'eo-btn', '重新生成全部节点');
+            const btnRedo = el('button', 'eo-btn', '全部重做一遍');
             btnRedo.type = 'button';
             btnRedo.disabled = !!d.running;
-            btnRedo.title = '按现在的链骨架把每个节点的事件重新生成一遍，已经生成的会被替换掉';
+            // 2026-12-04 危晓：重做出来的也是一份待选，不是要你去归档里找、也不作废旧的。
+            //   「全部重做一遍」：旧稿原样留在待选，生成全新一份并列放着。
+            //   「重做缺的节」：已经生成好的留着，只补缺的与中断残留的。
+            const stNow = chainNodeStateOf(getMeta(), d.chainId, chain);
+            const allIdx = (chain.nodes || []).map((n, i) => (n && n.idx != null) ? parseInt(n.idx, 10) : (i + 1));
+            const todoNow = allIdx.filter(i => !stNow.done.has(i));
+            const btnRedoMiss = (d.generated.length && todoNow.length && todoNow.length < allIdx.length)
+                ? el('button', 'eo-btn', '重做缺的节') : null;
+            if (btnRedoMiss) {
+                btnRedoMiss.type = 'button';
+                btnRedoMiss.disabled = !!d.running;
+                btnRedoMiss.title = '已经生成好的节点留着不动，只把没生成成功的节补一份；旧残壳原样留着';
+                btnRedoMiss.addEventListener('click', async () => {
+                    if (!(await askConfirm('第 ' + todoNow.join('、') + ' 节还没做成，会只重做这几节（已经生成的留在待选里不动）。继续？'))) return;
+                    await regenChainNodes(d, true);
+                    repaintPage();
+                });
+            }
+            btnRedo.title = '按现在的链骨架把整条链重新生成成新的一份待选；已经生成的旧稿原样保留在待选里';
             btnRedo.addEventListener('click', async () => {
-                if (!(await askConfirm('会把已经生成的 ' + d.generated.length
-                    + ' 个节点事件全部丢掉重做（链骨架不动）。继续？'))) return;
-                await regenChainNodes(d);
+                if (!(await askConfirm('会按骨架重新生成一整份待选（链骨架不动）。'
+                    + '已经生成的 ' + d.generated.length + ' 个节点事件不删、不改状态，照样留在待选里。继续？'))) return;
+                await regenChainNodes(d, false);
                 repaintPage();
             });
-            btnRow.appendChild(btnRedo);
+            bar.appendChild(btnRedo);
+            if (btnRedoMiss) bar.appendChild(btnRedoMiss);
         }
 
         const btnDrop = el('button', 'eo-btn', '放弃这条链');
         btnDrop.type = 'button';
         btnDrop.addEventListener('click', () => {
+            // 号现在记在链名底下，丢弃时要取链名（2026-12-04）
+            const chainNameOfDropped = S.chainDraft && S.chainDraft.chain ? String(S.chainDraft.chain.chain_name || '') : '';
             S.chainDraft = null;
             // 存着的骨架也一起删掉，否则刷新一下它又冒出来
             clearChainDraft();
+            // 2026-12-02（危晓）：这条链被丢弃了，它那个 opencode 会话也不该留着。
+            try { dropSessionMap('chain', chainNameOfDropped); } catch (e) { /* 清理失败不影响丢弃骨架 */ }
             repaintPage();
         });
 
-        btnRow.appendChild(btnDrop);
-        box.appendChild(btnRow);
+        bar.appendChild(btnGen);
+        bar.appendChild(btnDrop);
 
         page.appendChild(box);
+        page.appendChild(bar);
     }
 
     /**
@@ -1249,19 +1303,32 @@
      * 只重做节点事件，不重做骨架——骨架里的链名、时间压力、基调、
      * 每个节点的类型与「这一环要做什么」都是用户看过、可能手改过的，不能动。
      *
-     * 已经生成过的节点事件会被删掉（不是留在待选里占位），
-     * 否则重跑一遍就变成两条同名事件，用户分不清哪条是新的。
+     * 2026-12-04 危晓：重做出来的也是一份待选，旧稿不删、也不标作废，原样留在待选里。
+     *   skipDone=true：已经生成好的留着不动（不清记账），只把缺的与中断残留的节重做一份。
+     *   skipDone=false：整条重做，旧稿原样留着，新生成的是并列的另一份待选。
+     * 这个函数只处理「要不要重新生成」，重做完毕马上 startChainRun，
+     * 所以不能在这里就把 d.generated 清单的坐标弄乱。
+     * （以前那版把旧稿挪进 meta.archive，反而要求用户去归档里找，已弃用这个做法。）
      */
-    async function regenChainNodes(d) {
+    async function regenChainNodes(d, skipDone) {
         if (!d || d.running) return;
         const meta = getMeta();
-        for (const ev of d.generated) {
-            if (ev && ev.id && meta.events[ev.id]) delete meta.events[ev.id];
-            if (ev && ev.id) S.previewDraftIds.delete(ev.id);
-        }
+        const regenId = String(d.chainId || '').trim();
+        // 2026-12-04 危晓：重做出来的也是一份待选，旧稿一律不动——不删、不作废、不挪走。
+        //   两个按钮的差别只在扫不扫记账（2026-12-04 审查修：原来 skipDone 没被用到，两个按钮实际一样）。
+        //   skipDone=false：清记账（chainNodeStateOf 不再认为做过），整条重新生成，
+        //     旧稿因为记账没了会变成残留，与新的并列留在待选里。
+        //   skipDone=true：记账不动，已经生成好的节照样算做过，startChainRun 只跑缺的；
+        //     旧稿一个字不动，也不变成残留（所以也不会重新生成它们）。
+        if (!skipDone && regenId && meta && meta.chain) delete meta.chain[regenId];
+        // 重做只重排内存里的本轮清单；存档里的旧稿一个字不改。
+        // 两个按钮都清空它：下面 startChainRun 会按记账重算 todo，清单只用来接住本批生成的。
         d.generated = [];
+        d.running = false;
         saveMeta();
-        log(`链「${(d.chain && d.chain.chain_name) || ''}」的全部节点事件已清空，准备重做`);
+        log(`链「${(d.chain && d.chain.chain_name) || ''}」` + (skipDone ? '的缺节准备重做（旧稿原样留在待选里）' : '整条重做（旧稿原样留在待选里，新的一份另放）'));
+        // 2026-12-04：不再丢号——节点重做时参数多半一模一样，按「参数没变就复用」的规则
+        // 正是该接着用原来那个会话。号由 sessionForRun 按「链名 + 参数指纹」重新判断。
         await startChainRun(d);
     }
 
@@ -1270,28 +1337,54 @@
         if (!d || d.running) return;
         d.running = true;
         const chain = d.chain;
-        // 已经生成过的节点不再重复生成
-        const done = new Set(d.generated.map(e => e.chain.idx));
+        // 已经生成过的节点不再重复生成。
+        // 2026-12-03（危晓报的 bug）：原来只认内存里的 d.generated，而它只在本轮生成时涨过、
+        // 从没写回存档。链条中途失败（真机是上游 502）后刷新，这个数组就回到空，下一轮又从第 1 节
+        // 跑起，第 1 节于是有了两份——待选里看着就像「又重复生成了两个节点」。
+        // 现在以存档里的事件为准：同一条 chainId 下已有合格稿的节点一律跳过，接着上次中断的位置走。
+        const state = chainNodeStateOf(getMeta(), d.chainId, chain);
+        const done = new Set(state.done);
         const all = (chain.nodes || []).map((n, i) => (n && n.idx != null) ? parseInt(n.idx, 10) : (i + 1));
         const todo = all.filter(i => !done.has(i));
 
+        // 2026-12-04 危晓：只缺几节时不必整条重来——待选里已经有一批了，就只补缺的（「重做缺的节」）。
+        // 一节都没成（刚发生「全部重做一遍」或本来就是新的）才从头把整条生一遍。
+        const partial = !!todo.length && todo.length < all.length;
+        // 中断时留下的残壳与重复稿：删或留都该用户自己决定，程序静默删掉他看过的草稿不行。
+        // 2026-12-04 改：不再弹框劝删。残壳原样留在待选里，只把它的节重新补一份。
+        if (state.stranded.length) {
+            log(`链「${(chain && chain.chain_name) || ''}」里有 ${state.stranded.length} 份中断残留的草稿，新生成的那份会跟它们并列在待选里`);
+        }
+        if (!todo.length) { d.running = false; return; }
+
         const mode = getSettings().chain && getSettings().chain.manual ? 'manual' : 'auto';
+
         const prefs = Object.assign({}, getDraftPrefs());
         // 链里每个节点各选各的类型，顶层这个主类型不往下传。
         // 必须真的删掉：留着它的话 pickPackFor 会拿顶层类型去挑结构包，
         // 结果「探险探索→战斗冲突→谈判交涉」三段都挂了同一个包。
         delete prefs.eventMainType;
-        let prevExit = d.generated.length
-            ? d.generated[d.generated.length - 1].exitState
-            : null;
 
+        // 续接点：同一批里刚生成的优先，没有就用存档里最后一节合格稿的收尾状态。
+        // 否则中断续跑时 prevExit 是 null，下一节就丢了「上一节怎么收的」这个上下文。
+        let prevExit = state.last ? state.last.exitState : null;
         setBusy(true, false, '正在逐条生成事件', 'gen-chain');
         try {
             startProgress('正在生成事件链');
+            // 2026-12-04 危晓：只缺几节时不整条重来——partial 时 runChain 只跑缺的节，
+            // 已经生成好的留在待选里不动，生成出来的就是补上的那份。
             const made = await runChain(chain, d.chainId, prefs, mode, {
                 onNode: async (ev, i, total) => {
+                    prevExit = ev.exitState;
                     d.generated.push(ev);
                     S.previewDraftIds.add(ev.id);
+                    // 每生成一条就写回存档（2026-12-03）：下一节失败时，这一条不能只活在内存里，
+                    // 否则刷新后“继续生成剩下的”会从第 1 节重来，生成出第二份。
+                    try { saveChainDraft(d); } catch (e) { /* 存盘失败不影响继续生成 */ }
+                    // 2026-12-04：另外把「这一节做完了」记进 meta.chain[chainId]——上面那次 saveChainDraft
+                    // 存的是链草稿，换设备或草稿被丢弃后就不在了；记账单独一份，才不会又从第 1 节重跑。
+                    try { markChainNodeDone(d.chainId, ev && ev.chain && ev.chain.idx, ev && ev.chain && ev.chain.pos); }
+                    catch (e) { /* 记账失败不影响继续生成 */ }
                     log(`链节点 ${ev.chain.pos}/${total} 生成完成：${ev.name}`);
                     repaintPage();
                 },
@@ -1316,8 +1409,13 @@
                         document.body.appendChild(mask);
                     });
                 },
-            });
+            }, partial ? { only: todo } : undefined);
+            // 这一批里最后生成的那节就是新的续接点
+            prevExit = made.length ? made[made.length - 1].exitState : prevExit;
             toast(`事件链生成完成：${made.length} 个事件已放入待选`);
+            // 2026-12-02（危晓）：这一批节点都生成完了，这条链的生成工作到此结束，
+            // 2026-12-04 改：原来这里把链的号销毁了。现在链名底下留着号与参数指纹，
+            // 参数不变的再次生成会复用它，并且那一轮会在提示词里带上「这是重做」。
         } catch (e) {
             error('生成事件链失败：', e);
             toast('生成事件链失败：' + (e && e.message || e));
@@ -2516,7 +2614,7 @@
             opOut.textContent = '正在设计这条链由哪几个事件串成，请稍候…';
             try {
                 startProgress('正在生成链骨架');
-                const { chain, raw, problems } = await createChainSkeleton(
+                const gen = await createChainSkeleton(
                     String(prefs.__chainName || '').trim(), prefs, prefs.__chainNodes,
                     // 2026-11-10 危晓报的两件事，根因都是这一行：
                     // (1) 节点里填的衔接条件不生效——原来只映射 primary/brief，triggers 被丢掉，
@@ -2530,12 +2628,17 @@
                         prefs: x.prefs || null,
                     })),
                     String(prefs.__chainPressure || '').trim());
+                // run 是本次取得（或复用）的会话号与参数指纹，交给预览存下来
+                const chain = gen.chain;
+                const raw = gen.raw;
+                const problems = gen.problems;
+                const run = gen.run || null;
                 if (problems.length) warn('链骨架有问题：' + problems.join('；'));
                 opOut.className = problems.length ? 'eo-bad' : 'eo-ok';
                 opOut.textContent = problems.length
                     ? '骨架已生成，以下数处需确认：' + problems.join('；')
                     : '骨架已生成，确认无误就可以逐条生成。';
-                openChainPreview(chain, problems, raw);
+                openChainPreview(chain, problems, raw, run);
             } catch (e) {
                 error('生成链骨架失败：', e);
                 opOut.className = 'eo-bad';
@@ -2861,7 +2964,7 @@
                 l3.style.gap = '12px';   // 2026-11-23：概率与删除按钮之间留开距离
                 const lk = el('select', 'eo-sel');
                 // 2026-11-23：默认不选
-                [['', '（不填）'], ['常见', '常见'], ['少见', '少见'], ['罕见', '罕见']].forEach(([v, lab]) => {
+                [['', '（不填）'], ['宽裕', '宽裕'], ['紧迫', '紧迫'], ['苛刻', '苛刻']].forEach(([v, lab]) => {
                     const o = el('option', null, lab);
                     o.value = v;
                     if (String(ed.likelihood || '') === v) o.selected = true;
@@ -3151,7 +3254,7 @@
         add.addEventListener('click', () => {
             const nxt = others.includes(from + 1) ? String(from + 1)
                 : (others.length ? String(others[0]) : 'end');
-            cur.endings.push({ when: '', result: '', to: nxt, likelihood: '常见' });
+            cur.endings.push({ when: '', result: '', to: nxt, likelihood: '宽裕' });
             sync();
             paint();
         });
@@ -4147,17 +4250,67 @@
     // 关键词过滤（2026-11-02 4.5）：远程排障时经常要捞某个节点号或某段报错
     let logKeyword = S.logKeyword; // 引用指向 S，值统一存 S
 
+    // 2026-12-02（危晓）：日志页要显示两份来源——内存那份（含信息级，刷新即清）与聊天存档里
+    // 另存的警告与错误（刷新不丢）。合并与去重提前到 renderRuntimeLogSection 开头算，
+    // 去重口径：级别 + 正文前 40 字 + 日期（有日期时）+ 完整时刻。内存那条刚存完存档里也有一份，
+    // 靠这个口径认成同一条；跨天的两条只有时分相同不会被吞。
+    // 页头与筛选按钮都要用它的计数，不能等到后面才声明。
+    // 2026-12-03（危晓）：时刻比到秒。原来只比到时分，同一分钟里的两条信息级日志
+    // （「已订阅请求参数就绪事件」「v0.2.2 已加载」）被判成同一条，页面上只剩后到的那条。
+    function mergedRuntimeLog() {
+        // 2026-12-04 危晓：两份合并后必须重新按时间排，不能先存档后内存地硬接。
+        //   存档里的只到内存被切掉之前，内存里的是本次打开后新攒的，硬接会变成「旧的反而在前、
+        //   新的旧各占一段；同一条在两边各有一份时，用级别和原文当第二三键也不影响先后」。
+        //   排序键 = 日期 + 时刻（到秒）+ 级别 + 原文；同一次记录的拆项一致，排序稳定。
+        const lvKey = { error: 0, warn: 1, info: 2, debug: 3 };
+        const keyOf = (l) => [
+            String(l.date || ''),
+            String(l.at || ''),
+            (lvKey[l.level] != null ? lvKey[l.level] : 9),
+            String(l.text || ''),
+        ].join('|');
+        const seen = new Set();
+        const out = [];
+        for (const l of getArchivedLogs()) {
+            if (!l || typeof l !== 'object') continue;
+            const k = keyOf(l);
+            if (seen.has(k)) continue;
+            seen.add(k);
+            out.push(l);
+        }
+        for (const l of S.runtimeLog) {
+            const k = keyOf(l);
+            if (seen.has(k)) continue;
+            seen.add(k);
+            out.push(l);
+        }
+        // 按时间正序重排（sort 稳定，同一时刻保持来源先后）；没有日期的旧记录排最前。
+        out.sort((a, b) => {
+            const ka = keyOf(a), kb = keyOf(b);
+            return ka < kb ? -1 : (ka > kb ? 1 : 0);
+        });
+        // 两份各自最多 500 条，合并后按两端之和截，不丢任何一份的最近记录
+        const cap = RUNTIME_LOG_MAX + ARCHIVE_LOG_MAX;
+        return out.slice(-cap);
+    }
+
     function renderRuntimeLogSection(page) {
         const head = el('div', 'eo-sec eo-sec-inline');
+        // 2026-12-02 自审补：日志页打开时把攒着还没落盘的日志当场写下去，页面上看到的与存档里的一致。
+        try { flushArchivedLogsOnView(); } catch (e) { /* 存档没就绪就看内存那份 */ }
+        const mergedLog = mergedRuntimeLog();
         head.appendChild(el('span', null, '扩展运行日志'));
-        head.appendChild(el('span', 'eo-hint', `（${S.runtimeLog.length} 条，最多保留 ${RUNTIME_LOG_MAX}）`));
+        // 2026-12-04 危晓：界面只认「一份日志」。内存那份只是最近缓存的算数，不单独露出来。
+        head.appendChild(el('span', 'eo-hint', `（共 ${mergedLog.length} 条）`));
         page.appendChild(head);
+        // 2026-12-04 危晓：界面只有一份日志；底下存了两份（页面缓存 + 本对话存档），对用户不展开。
         page.appendChild(el('div', 'eo-hint',
-            '这里记录扩展自己做过的事：挂载、读写世界书、记忆适配器判定、生成与解析、进度变更、报错。只存在内存里，刷新页面就清空，不会写进聊天记录。'));
+            `刷新不丢，每条都在本对话里留一份，最多 ${ARCHIVE_LOG_MAX} 条。`));
 
         // 级别筛选
         const cnt = { debug: 0, info: 0, warn: 0, error: 0 };
-        for (const l of S.runtimeLog) if (cnt[l.level] != null) cnt[l.level]++;
+        // 2026-12-02：计数改用合并后的那份，否则历史存档里的警告在筛选按钮上看不到
+        for (const l of mergedLog) if (cnt[l.level] != null) cnt[l.level]++;
         const fRow = el('div', 'eo-row eo-logfilter');
         const mkBtn = (key, label) => {
             const b = el('button', 'eo-btn eo-filterbtn' + (S.logFilter === key ? ' eo-filterbtn-on' : ''), label);
@@ -4170,7 +4323,7 @@
             });
             fRow.appendChild(b);
         };
-        mkBtn('all', `全部 ${S.runtimeLog.length}`);
+        mkBtn('all', `全部 ${mergedLog.length}`);
         for (const lv of LOG_LEVELS) mkBtn(lv, `${LOG_LEVEL_LABEL[lv]} ${cnt[lv]}`);
         page.appendChild(fRow);
 
@@ -4179,7 +4332,7 @@
         kwRow.appendChild(el('label', null, '筛选'));
         const kwIn = el('input', 'eo-input');
         kwIn.type = 'search';
-        kwIn.placeholder = '输入关键词，回车生效（例如节点编号、报错片段）';
+        kwIn.placeholder = '关键词，回车生效';
         kwIn.value = S.logKeyword || '';
         kwIn.style.flex = '1';
         const applyKw = () => {
@@ -4202,14 +4355,14 @@
         page.appendChild(kwRow);
 
         if (!debugEnabled()) {
-            const tip = el('div', 'eo-hint');
-            tip.textContent = '调试级日志默认不收集。需要看细节时到「设置」页打开「调试模式」，再回来就能看到。';
-            page.appendChild(tip);
+            page.appendChild(el('div', 'eo-hint', '调试级日志默认不收，到「设置」页打开调试模式才有。'));
         }
+        // 2026-12-04 危晓：不再拆「多少条来自存档」——对用户来说就只有一份日志，拆开反而像两份。
+        // 计数在页头已经报过，这里什么也不挂。
 
         // 只收调试级却一条都没有，说明这不只是筛选问题
         const kw = S.logKeyword ? S.logKeyword.toLowerCase() : '';
-        const shown = S.runtimeLog
+        const shown = mergedLog
             .filter(l => S.logFilter === 'all' || l.level === S.logFilter)
             .filter(l => {
                 if (!kw) return true;
@@ -4218,7 +4371,7 @@
             });
         if (!shown.length) {
             page.appendChild(el('div', 'eo-hint',
-                !S.runtimeLog.length
+                !mergedLog.length
                     ? '还没有记录。'
                     : (kw
                         ? `没有匹配「${S.logKeyword}」的记录，按 Esc 清掉筛选。`
@@ -4228,7 +4381,7 @@
         }
         const box = el('div', 'eo-box eo-logbox');
         box.textContent = shown.map(l =>
-            `${l.at} ${LOG_LEVEL_LABEL[l.level] || l.level}｜${l.text}`
+            `${l.date ? l.date + ' ' : ''}${l.at} ${LOG_LEVEL_LABEL[l.level] || l.level}｜${l.text}`
         ).join(String.fromCharCode(10));
         page.appendChild(box);
         // 日志按时间正序排，最新一条在最下面（2026-11-14 危晓要求：自动展示最新的）。
@@ -4250,9 +4403,11 @@
 
         const btn = el('button', 'eo-btn', '清空运行日志');
         btn.type = 'button';
-        btn.disabled = !S.runtimeLog.length;
+        btn.disabled = !mergedLog.length;
         btn.addEventListener('click', () => {
             S.runtimeLog.length = 0;
+            // 2026-12-02：存档那份一并清，否则按钮点了看起来没动静
+            try { clearArchivedLogs(); } catch (e) { /* 存档没就绪就只清内存那份 */ }
             S.unreadErrors = 0;
             repaintPage();
         });
@@ -4260,7 +4415,7 @@
 
         // 导出跟着当前筛选走：排障时往往只想给一段，不想把五百条全发出去
         const scopeNote = (S.logFilter === 'all' && !kw) ? '' : '（当前筛选结果）';
-        const lineOf = (l) => `[${l.at || ''}] ${String(l.level || 'info').toUpperCase()} ${l.text}`;
+        const lineOf = (l) => `[${l.date ? l.date + ' ' : ''}${l.at || ''}] ${String(l.level || 'info').toUpperCase()} ${l.text}`;
 
         const noRows = !shown.length;
 
@@ -4322,6 +4477,7 @@
             }
             return;
         }
+        // 日志页要显示两份来源——内存那份（刷新即清）与聊天存档里另存的那份
 
         const t = ev.tracker || {};
         const lines = [];
@@ -5610,10 +5766,10 @@
                                     const hit = pullBlockedText(b, all);
                                     body.textContent = hit
                                         ? (hit.content || '（空正文）')
-                                        : '这条屏蔽项在现在的世界书里找不到对应条目，多半是条目改名或删掉了。它不会起任何作用，可以点「取消屏蔽」清掉。';
+                                        : '这条屏蔽项在当前世界书中找不到对应条目，疑为条目改名或删除。此条目不会生效，可点「取消屏蔽」清除。';
                                 } catch (e) {
                                     body.textContent = `读取正文失败：${(e && e.message) || e}`;
-                                    debug(`读取屏蔽项正文失败：${(e && e.message) || e}`);
+                                    warn(`读取屏蔽项正文失败：${(e && e.message) || e}`);
                                 }
                             })();
                         }
@@ -5642,7 +5798,7 @@
                             lab.textContent = `${m.block.name || m.entry.name} · ${m.entry.length} 字`;
                         }
                     } catch (e) {
-                        debug(`补全屏蔽项信息失败：${(e && e.message) || e}`);
+                        warn(`补全屏蔽项信息失败：${(e && e.message) || e}`);
                     }
                 })();
             }
@@ -5667,7 +5823,7 @@
                 const { unmatched, ambiguous } = src;
                 const parts = [];
                 if (unmatched && unmatched.length) {
-                    parts.push(`有 ${unmatched.length} 条屏蔽项在现在的世界书里找不到对应条目（多半是条目改名或删掉了），它们不会起任何作用：`
+                    parts.push(`有 ${unmatched.length} 条屏蔽项在当前世界书中找不到对应条目（疑为条目改名或删除），均不会生效：`
                         + unmatched.map(b => `「${b.name || b.uid}」`).join(''));
                 }
                 if (ambiguous && ambiguous.length) {
@@ -5677,7 +5833,7 @@
                 unmatchedRow.textContent = parts.join('；');
             } catch (e) {
                 unmatchedRow.textContent = `核对屏蔽项失败：${(e && e.message) || e}`;
-                debug(`核对屏蔽项失败：${(e && e.message) || e}`);
+                warn(`核对屏蔽项失败：${(e && e.message) || e}`);
             }
         };
 
@@ -5825,7 +5981,10 @@
                 if (seq !== pickLoadSeq) return;
                 pickState.phase = 'error';
                 pickState.err = (e && e.message) || String(e);
-                debug(`统计可屏蔽条目数失败：${pickState.err}`);
+                // 2026-12-02 自审：原来是 debug()——调试模式默认关着，这条根本不会入日志，
+                // 界面上只看到「读取失败」而日志里一个字没有，再点一次又因为设置缓存已经就绪而直接成功。
+                // 改成 warn：它是可重试的降级，不拦主流程。
+                warn(`统计可屏蔽条目数失败：${pickState.err}`);
             }
             renderPick();
         }
@@ -6052,7 +6211,7 @@
             worldBookReload();
             return true;
         } catch (e) {
-            debug(`重读世界书失败（${reason || '未说明'}）：${(e && e.message) || e}`);
+            warn(`重读世界书失败（${reason || '未说明'}）：${(e && e.message) || e}`);
             worldBookReload = null;
             return false;
         }
@@ -6168,7 +6327,7 @@
             try {
                 return { name, data: await readWorldBook(name) };
             } catch (e) {
-                debug('设置页读取世界书「' + name + '」失败，跳过：' + ((e && e.message) || e));
+                warn('设置页读取世界书「' + name + '」失败，跳过：' + ((e && e.message) || e));
                 return null;
             }
         })()));
