@@ -82,12 +82,23 @@
         const narration = !!(s.memory && s.memory.narrationMode);
         const msgs = getChatMessages();
         const out = [];
+        // 2026-12-08 危晓：这个循环里原来没有任何中断点。
+        // 它是同步循环，JS 单线程跑起来以后外部改不了它，只能自己每若干轮醒一次看信号。
+        // 每轮都查会拖慢大存档（几万条消息时开销可观），所以每 64 轮查一次——
+        // 中断的粒度是「最多再多处理 64 条」，相对于整段扫描可以忽略。
+        let tick = 0;
         for (let i = msgs.length - 1; i >= 0 && out.length < limit; i--) {
+            // 2026-12-08：带上已取到几条，读者能看出停在哪一段
+            if ((++tick & 63) === 0 && typeof checkAbort === 'function') {
+                checkAbort(`读取最近楼层（已取 ${out.length}/${limit} 条）`);
+            }
             const m = msgs[i];
             if (narration && m.is_user) continue;
             const name = m.name || (m.is_user ? '玩家' : '角色');
             out.unshift(`${name}：\n${String(m.mes || '').trim()}`);
         }
+        // 循环走完再看一眼：刚好在最后一轮点了放弃，也要能停住，不至于带回半份上下文继续跑
+        if (typeof checkAbort === 'function') checkAbort(`读取最近楼层（已取 ${out.length}/${limit} 条）`);
         return out.join('\n\n');
     }
 
@@ -195,11 +206,36 @@
             lines.push(`阶段（共 ${stagesCard.length} 段，当前演到第 ${curIdx < 0 ? stagesCard.length : curIdx + 1} 段）：`);
             stagesCard.forEach((st, i) => {
                 const goal = (st && typeof st === 'object')
-                    ? String(st.goal || st['目标'] || '').trim() || `第 ${i + 1} 段`
+                    ? String(st.goal || st.name || st['目标'] || st['名称'] || '').trim() || `第 ${i + 1} 段`
                     : String(st || '').trim() || `第 ${i + 1} 段`;
-                const exit = (st && typeof st === 'object') ? String(st.exit || '').trim() : '';
                 const mark = doneProg.has('stage:' + i) ? '已走完' : '未走完';
-                lines.push(` ${i + 1}. ${goal} —— ${mark}${exit ? `（退场条件：${exit}）` : ''}`);
+                // 2026-12-08 危晓：状态卡原只取退场条件，入场、可跳过、这一段里的东西全丢，
+                // 模型看不出每段怎么进、什么情况能跳过。补齐成与展示大纲一致的读法。
+                const bits = [];
+                if (st && typeof st === 'object') {
+                    if (st.entry) bits.push(`从：${String(st.entry).trim()}`);
+                    const exit = String(st.exit || '').trim();
+                    if (exit) bits.push(`退场条件：${exit}`);
+                    const opt = (st.optional === true || String(st.optional).toLowerCase() === 'true'
+                        || st.optional === '是' || st.optional === '可跳过');
+                    if (opt) {
+                        bits.push('可跳过');
+                        if (st.avoid_condition) bits.push(`跳过条件：${String(st.avoid_condition).trim()}`);
+                    }
+                    if (st.fields && typeof st.fields === 'object' && !Array.isArray(st.fields)) {
+                        const sub = [];
+                        for (const [k, v] of Object.entries(st.fields)) {
+                            if (v == null || v === '') continue;
+                            const s2 = (typeof v === 'object') ? JSON.stringify(v) : String(v).trim();
+                            if (s2) sub.push(`${labelOf(k)}：${s2}`);
+                        }
+                        if (sub.length) bits.push(`这一段：${sub.join('；')}`);
+                    } else if (Array.isArray(st.fields)) {
+                        const sub = st.fields.filter(x => x != null && x !== '').map(x => String(x).trim());
+                        if (sub.length) bits.push(`这一段：${sub.join('；')}`);
+                    }
+                }
+                lines.push(` ${i + 1}. ${goal} —— ${mark}${bits.length ? `（${bits.join('；')}）` : ''}`);
             });
         }
         const refuted = (event.tracker && event.tracker.refutedMisleads) || [];
@@ -277,6 +313,8 @@
         // 读楼层用的是 worldbook.matchFloors（只用于匹配、不进提示词），
         // 与 memory.recentFloors（进提示词）是两个独立参数，不能互相顶替。
         step('读取世界书');
+        // 2026-12-08 危晓：读世界书与读楼层是最耗时的两步，读之前先看一眼有没有被放弃。
+        if (typeof checkAbort === 'function') checkAbort('读取世界书之前');
         try {
             const matchFloors = clampFloors(wbCfg.matchFloors);
             const matchChat = await collectRecentFloors(matchFloors);
@@ -285,6 +323,8 @@
                 corpusParts.goal, corpusParts.endings, corpusParts.gains,
                 corpusParts.contract, corpusParts.pressure]
                 .filter(x => x).join('\n\n');
+            // 读完楼层再查一次：这一步在前面，用户多半在这儿点的放弃
+            if (typeof checkAbort === 'function') checkAbort('读完最近楼层，准备读世界书');
             const wb = await loadWorldBookContext({
                 corpus,
                 corpusParts,
@@ -313,6 +353,10 @@
             // 设置页要能显示"上次取用怎么了"（需求 §9.2 三处提示里的设置页那一处）
             rememberWorldBookResult(out.worldBookInfo);
         } catch (e) {
+            // 2026-12-08：放弃等待不是「世界书读取失败」。这里原来会把检查点抛出的
+            // 「已放弃等待模型返回」当成读取失败吞掉，然后接着读记忆、接着发请求——
+            // 点了放弃却还在跑，就是这个原因。放行它，交给外层收尾。
+            if (e && /已放弃等待/.test(String(e.message || ''))) throw e;
             warn('世界书带入失败，本次不带设定', e);
             step('世界书读取失败，已跳过');
             out.worldBookInfo = { ok: false, emptyKind: 'read-fail', message: `世界书读取失败：${e.message}` };
@@ -382,6 +426,8 @@
                 }
                 step(`记忆已载入：状态表 ${state.tables.length} 张、纪要 ${jy.meta.kept} 条`);
             } catch (e) {
+                // 2026-12-08：放弃等待不是「记忆读取失败」，放行，别吞掉接着往下跑。
+                if (e && /已放弃等待/.test(String(e.message || ''))) throw e;
                 warn('记忆读取失败，本次不带纪要', e);
                 step('记忆读取失败，已跳过');
             }
@@ -392,6 +438,8 @@
         const floors = clampFloors(s.memory.recentFloors);
         const narration = !!(s.memory && s.memory.narrationMode);
         step(narration ? `读取最近 ${floors} 楼（转述模式，只取 AI 楼）` : `读取最近 ${floors} 楼`);
+        // 2026-12-08：读层之前先看信号，这是最后一段耗时步骤
+        if (typeof checkAbort === 'function') checkAbort('读取最近楼层之前');
         out.recentChat = await collectRecentFloors(floors);
         step(`最近剧情已载入：${out.recentChat.length} 字`);
         if (!out.recentChat.length) {

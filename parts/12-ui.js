@@ -912,7 +912,7 @@
                 // 2026-11-26 晚 危晓：必填项标红色星号
                 if (f.required === true) {
                     const star = el('span', null, '*');
-                    star.style.color = '#d9534f';
+                    star.style.color = 'var(--eo-danger)';
                     star.style.marginLeft = '1px';
                     lab.appendChild(star);
                     lab.title = '必填';
@@ -1118,7 +1118,7 @@
                     const resLine = el('div', 'eo-trig-line');
                     const rLab2 = el('span', 'eo-hint', '结果');
                     const rStar2 = el('span', null, '*');
-                    rStar2.style.color = '#d9534f';
+                    rStar2.style.color = 'var(--eo-danger)';
                     rStar2.style.marginLeft = '1px';
                     rLab2.appendChild(rStar2);
                     rLab2.title = '必填';
@@ -1153,7 +1153,8 @@
                     // 2026-12-07 危晓定（乙）：三档改成「顺理成章 / 须费周章 / 条件苛刻」，
                     // 描述的是走到这条要凑多紧的条件，不是发生概率、也不是操作技巧的难易。
                     // 用户能选的是固定三档加「＋ 自定义…」；模型写了什么不参与这个选项集。
-                    const lkPick = buildLikelihoodPicker('（不填）', ed.likelihood, (v) => { ed.likelihood = v; });
+                    // 2026-12-08 危晓：空档的说法统一成「（由剧情定）」，单事件与链节点一致。
+                    const lkPick = buildLikelihoodPicker('（由剧情定）', ed.likelihood, (v) => { ed.likelihood = v; });
                     // 2026-11-23 危晓：左边的「（不填）」看不出在选什么，加个词
                     toLine.appendChild(el('span', 'eo-hint', '难易'));
                     toLine.appendChild(lkPick.sel);
@@ -1290,6 +1291,12 @@
 
         page.appendChild(box);
         page.appendChild(bar);
+        // 2026-12-08 危晓：逐条生成事件链的进度条也要挂在这一页按钮下方，
+        // 不然它同样会退回面板顶部，与单事件的位置对不上。
+        const chainPh = el('div');
+        chainPh.id = 'eo_progress_host';
+        page.appendChild(chainPh);
+        if (S.progress.steps.length) renderProgress();
     }
 
     /**
@@ -1413,7 +1420,10 @@
             // 参数不变的再次生成会复用它，并且那一轮会在提示词里带上「这是重做」。
         } catch (e) {
             error('生成事件链失败：', e);
-            toast('生成事件链失败：' + (e && e.message || e));
+            // 2026-12-08 危晓：同链骨架——放弃不是失败，别把它写进「生成事件链失败：」后面。
+            const msg = String((e && e.message) || e || '').trim();
+            toast(/^已放弃等待/.test(msg) ? msg : ('生成事件链失败：' + msg),
+                /^已放弃等待/.test(msg) ? undefined : { bad: true });
         } finally {
             d.running = false;
             setBusy(false, null, null, 'gen-chain');
@@ -1597,7 +1607,7 @@
                 const isTempStruct = !!(draftMain && !skeletonForType(draftMain));
                 if (isTempStruct) {
                     const tag = el('span', 'eo-draft-meta', '（临时结构）');
-                    tag.style.color = 'var(--eo-warn, #b8860b)';
+                    tag.style.color = 'var(--eo-accent)';
                     tag.title = '该类型暂无专用骨架，字段是模型按通用结构自己组织的';
                     head.appendChild(tag);
                 }
@@ -2118,7 +2128,7 @@
      *
      * 自定义是自由文本，用户写什么就存什么，生成时原样进提示词。
      *
-     * @param {string} emptyLabel 不填那一项的文字（链节点与单事件的说法不同）
+     * @param {string} emptyLabel 空档那一项的文字，单事件与链节点统一用「（由剧情定）」
      * @param {string} cur 当前值
      * @param {(v:string)=>void} onPick 选中或输入时的回调
      * @returns {{sel:HTMLElement, wrap:HTMLElement}} 下拉与自定义输入区，调用方自己摆位置
@@ -2298,7 +2308,7 @@
         const lab = makeSectionLabel('期望结局', null);
         if (cfg.hintTitle) lab.classList.add('eo-hint');
         const star = el('span', null, '*');
-        star.style.color = '#d9534f';
+        star.style.color = 'var(--eo-danger)';
         star.style.marginLeft = '2px';
         lab.appendChild(star);
         if (cfg.title) lab.title = cfg.title;
@@ -2348,7 +2358,7 @@
         // 2026-11-23 危晓：必填项标星号——「结果」是走向里唯一必填的
         const rLab = el('span', 'eo-hint', '结果');
         const rStar = el('span', null, '*');
-        rStar.style.color = '#d9534f';
+        rStar.style.color = 'var(--eo-danger)';
         rStar.style.marginLeft = '1px';
         rLab.appendChild(rStar);
         rLab.title = '必填';
@@ -2394,7 +2404,8 @@
         // 2026-11-23 危晓：左边的「（不填）」看不出在选什么，加个词
         l3.appendChild(el('span', 'eo-hint', '难易'));
         {
-            const pk = buildLikelihoodPicker('（不填）', ed.likelihood, (v) => {
+            // 2026-12-08 危晓：空档的说法统一成「（由剧情定）」，单事件与链节点一致。
+            const pk = buildLikelihoodPicker('（由剧情定）', ed.likelihood, (v) => {
                 ed.likelihood = v;
                 if (cfg.onChange) cfg.onChange();
             });
@@ -2416,7 +2427,7 @@
         // 界面上要标出来，否则用户以为它算一条。链节点那侧原本没有这条提醒，用开关保持原样。
         if (cfg.warnNoResult && !String(ed.result || '').trim() && String(ed.when || '').trim()) {
             const warn = el('div', 'eo-hint', '此条未填写结果；结果属必填项，生成时按不存在处理');
-            warn.style.color = '#d9534f';
+            warn.style.color = 'var(--eo-danger)';
             row.appendChild(warn);
         }
         return row;
@@ -2478,19 +2489,10 @@
                     + '点「重置为默认」才会清掉。已经在用上次那套时这个按钮不会亮。';
                 page.appendChild(prefSec);
 
-                // 2026-11-27 需求 4.37：参数块只写改过的项以后，界面看到的选项与模型拿到的不一致。
-                // 用一行只读灰字把差距摆出来，不加任何可点元素。
-                if (typeof changedPrefCount === 'function') {
-                    const nChanged = changedPrefCount(prefs);
-                    const nTotal = prefsForType(prefs && prefs.eventMainType).length;
-                    page.appendChild(el('div', 'eo-hint', nChanged
-                        ? `本次生效参数：${nChanged} 项（共 ${nTotal} 项，其余按剧情自行判断）`
-                        : `本次没有单独指定参数（共 ${nTotal} 项），全部按剧情自行判断`));
-                }
+                // 2026-12-08 危晓：原先这里有一行只读灰字报「本次生效参数：N 项」，已整块删除。
+                // 依赖它的 changedPrefCount（08-ooc.js）一并删掉，不留无人调用的函数。
 
-        
                 // 单项下拉（大致模式下的档位、详细模式下的子项都用它）
-        
                 /**
                  * 带「自定义」的偏好下拉（2026-11-04 危晓要求：让用户直接手动输入内容）。
                  * 不做成「再新增一个档位」——档位是设置页里预先编好的成套取值，
@@ -2927,8 +2929,11 @@
             }
             btnGo.disabled = true;
             btnGo.textContent = '正在生成链骨架…';
+            // 2026-12-08 危晓：有了进度条之后，这一行「正在设计这条链由哪几个事件串成，请稍候…」
+            // 与进度条里的标题与步骤重复，删掉。清空而不是留着旧内容——
+            // 面板重画时它会原样显示，看起来像还停在上一轮的结果上。
             opOut.className = 'eo-hint';
-            opOut.textContent = '正在设计这条链由哪几个事件串成，请稍候…';
+            opOut.textContent = '';
             try {
                 startProgress('正在生成链骨架');
                 const gen = await createChainSkeleton(
@@ -2959,7 +2964,11 @@
             } catch (e) {
                 error('生成链骨架失败：', e);
                 opOut.className = 'eo-bad';
-                opOut.textContent = '生成链骨架失败：' + (e && e.message || e);
+                // 2026-12-08 危晓：放弃等待不是失败。这里原来一律写「生成链骨架失败：…」，
+                // 用户点了放弃会看到「生成链骨架失败：已放弃等待模型返回」，把人主动结束说成了出错，
+                // 而且同一件事说两遍。放弃就照原文显示，其余错误才补前缀。
+                const msg = String((e && e.message) || e || '').trim();
+                opOut.textContent = /^已放弃等待/.test(msg) ? msg : ('生成链骨架失败：' + msg);
             } finally {
                 btnGo.disabled = false;
                 btnGo.textContent = '生成链骨架';
@@ -2971,6 +2980,13 @@
         goRow.appendChild(btnGo);
         page.appendChild(goRow);
         page.appendChild(opOut);
+        // 2026-12-08 危晓：进度条要跟单事件一样挂在按钮下方。
+        // 之前这一页没有锚点，renderProgress 只好退回面板顶部，于是进度条跑到标题下面去了。
+        // 这里与生成页、盘点页同一个写法：紧跟按钮行放一个空 div 当锚点。
+        const ph = el('div');
+        ph.id = 'eo_progress_host';
+        page.appendChild(ph);
+        if (S.progress.steps.length) renderProgress();
 
         // 已经生成过骨架的，把预览挂出来
         if (S.chainDraft) renderChainPreview(page);
@@ -3036,7 +3052,7 @@
                 // 2026-11-26 晚 危晓：必填项标红色星号
                 if (f.required === true) {
                     const star = el('span', null, '*');
-                    star.style.color = '#d9534f';
+                    star.style.color = 'var(--eo-danger)';
                     star.style.marginLeft = '1px';
                     lab.appendChild(star);
                     lab.title = '必填';
@@ -3502,7 +3518,7 @@
         // 2026-11-22 危晓：节点的主类型也标星号（与单事件页一致；这里留空是「模型自定」，但用户填了才更准）
         const tyLab = el('span', null, '主类型');
         const tyStar = el('span', null, '*');
-        tyStar.style.color = '#d9534f';
+        tyStar.style.color = 'var(--eo-danger)';
         tyStar.style.marginLeft = '2px';
         tyLab.appendChild(tyStar);
         tyLab.title = '建议填，留空则由模型自定';
@@ -3604,7 +3620,8 @@
         {
             const gLkRow = el('div', 'eo-trig-line');
             gLkRow.appendChild(el('span', 'eo-hint', '期望结局的难易'));
-            const gp = buildLikelihoodPicker('（不填，由剧情定）', cur.prefs.goalLikelihood,
+            // 2026-12-08 危晓：空档的说法统一成「（由剧情定）」，单事件与链节点一致。
+            const gp = buildLikelihoodPicker('（由剧情定）', cur.prefs.goalLikelihood,
                 (v) => { cur.prefs.goalLikelihood = v; persistGenForm(); });
             gLkRow.appendChild(gp.sel);
             // 2026-12-08：wrap 是自定义输入框，必须和下拉挂在同一个行容器里。
@@ -3762,9 +3779,6 @@
         // 生成模式：单事件 / 事件链。切到链就整页换一套界面。
         // --- 事件类型：主类型单选，次类型最多三个 ---
         page.appendChild(el('div', 'eo-sec', '事件类型'));
-        page.appendChild(el('div', 'eo-hint',
-            `主类型必选，次类型最多 ${MAX_SUB_TYPES} 个（可不选）。`
-            + '列表末尾的「自定义」可选可手打，打了会记住。'));
 
         // 自定义类型（2026-11-04）：选「＋自定义」就地弹输入框，输入的名字存进设置，
         // 写回 mainTypes / subTypes，之后和内置类型一样出现在列表里
@@ -3799,7 +3813,7 @@
         // 2026-11-22 危晓：必选字段标星号，别让人点了「开始生成」才发现没选
         const mainLab = el('label', null, '主类型');
         const mainStar = el('span', null, '*');
-        mainStar.style.color = '#d9534f';
+        mainStar.style.color = 'var(--eo-danger)';
         mainStar.style.marginLeft = '2px';
         mainLab.appendChild(mainStar);
         mainLab.title = '必选';
@@ -3932,7 +3946,8 @@
         {
             const goalLkRow = el('div', 'eo-trig-line');
             goalLkRow.appendChild(el('span', 'eo-hint', '期望结局的难易'));
-            const gpk = buildLikelihoodPicker('（不填，由剧情定）', prefs.goalLikelihood,
+            // 2026-12-08 危晓：空档的说法统一成「（由剧情定）」，单事件与链节点一致。
+            const gpk = buildLikelihoodPicker('（由剧情定）', prefs.goalLikelihood,
                 (v) => { prefs.goalLikelihood = v; persistGenForm(); });
             goalLkRow.appendChild(gpk.sel);
             // 2026-12-08：wrap 与下拉同挂一行，理由同上。
@@ -4104,8 +4119,10 @@
             }
             btnGo.disabled = true;
             btnGo.textContent = '正在生成…';
+            // 2026-12-08 危晓：进度条已经有了完整的步骤与耗时，这一行「正在生成大纲，请稍候…」
+            // 与它重复，删掉。清空而不是留着旧内容，免得面板重画时看起来像还停在上一轮。
             opOut.className = 'eo-hint';
-            opOut.textContent = '正在生成大纲，请稍候…';
+            opOut.textContent = '';
             try {
                 const event = await createEvent(name, prefs);
                 // 2026-11-05 M2 复核：节点在 structure 里，按顶层读会显示「（0 个节点）」
@@ -4126,7 +4143,11 @@
             } catch (e) {
                 error('生成大纲失败：', e);
                 opOut.className = 'eo-bad';
-                opOut.textContent = '生成失败：' + (e && e.message || e);
+                // 2026-12-08 危晓：错误原文本身已经是一句完整的话（如「已放弃等待模型返回」），
+                // 前面再缀「生成失败：」就成了「生成失败：已放弃等待模型返回」，读着重复。
+                // 有原文就直接用它，没有才补前缀。
+                const msg = String((e && e.message) || e || '').trim();
+                opOut.textContent = msg || '生成失败';
             } finally {
                 btnGo.disabled = false;
                 btnGo.textContent = '开始生成大纲';
@@ -4511,9 +4532,8 @@
         kwRow.appendChild(kwIn);
         page.appendChild(kwRow);
 
-        if (!debugEnabled()) {
-            page.appendChild(el('div', 'eo-hint', '调试级日志默认不收，到「设置」页打开调试模式才有。'));
-        }
+        // 2026-12-08 危晓：原先这里挂一句「调试级日志默认不收，到设置页打开调试模式才有」，
+        // 现已删掉，日志页不再说明调试级日志的开关在哪。
         // 2026-12-04 危晓：不再拆「多少条来自存档」——对用户来说就只有一份日志，拆开反而像两份。
         // 计数在页头已经报过，这里什么也不挂。
 
@@ -5491,12 +5511,9 @@
         // 自动模式退到仅最近楼层 → 不显示（那时体检没有意义）
         if (resolved.adapter.id === 'shujuku-jiyao') {
             const sub = el('div', 'eo-sub');
-            sub.appendChild(el('div', 'eo-sub-title', '└ shujuku 接入诊断'));
-            sub.appendChild(el('div', 'eo-hint',
-                s.memory.source === 'auto'
-                    ? '自动模式下检测到 shujuku 正在使用，所以这里显示它的体检项：确认它当前用哪种填表模式、纪要表在哪、能不能解析出纪要。哪天自动模式不再命中 shujuku，这一项会自动消失。'
-                    : '此项为 shujuku 专用检查：确认其填表模式、纪要表位置与纪要解析结果。仅在「记忆来源」选择 shujuku 时显示。'));
-            const diagBtn = el('button', 'eo-btn', '体检');
+            // 2026-12-08 危晓：去掉「└ shujuku 接入诊断」小标题与两段说明文字，
+            // 说明直接落在按钮上，界面只留一个可点的按钮。
+            const diagBtn = el('button', 'eo-btn', 'shujuku 接入诊断');
             const diagOut = el('div', 'eo-box');
             diagOut.style.display = 'none';
             diagBtn.addEventListener('click', () => {

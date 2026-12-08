@@ -9,6 +9,12 @@
         writeChain: Promise.resolve(),
         lastAdapterSig: null,
         pendingRequest: null,
+        // 2026-12-08：流程中断信号。用户点「放弃等待」时置真，
+        // 各耗时步骤的检查点（checkAbort）看到它就抛错退出，
+        // 不光能停模型请求，也能停读世界书、读楼层这些不带请求的步骤。
+        abortFlow: false,
+        // abort 的来源（'user' / 'timeout'），决定界面提示怎么写
+        abortReason: '',
         pendingConfirm: null,
         draftPrefs: null,
         draftGroupModes: null,

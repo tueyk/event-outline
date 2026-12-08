@@ -286,20 +286,21 @@
         '    - wave: ""                       # 第几波',
         '      arrive: ""                     # 什么条件下到场',
         '      size: ""                       # 人数与编制',
+        // 2026-12-08 危晓：撤退只留「往哪撤」。撤不撤、撤要付什么代价由玩家临场决定，
+        // 预先把「什么情况下撤」写进大纲，等于替玩家拿主意。
         '  retreat:                            # 仅当存在撤退可能时填写，死战不写',
-        '    condition: ""                    # 什么情况下撤',
-        '    cost: ""                         # 撤要付出什么',
-        '    route: ""                        # 往哪撤',
+        '    route: ""                        # 往哪撤——只写地理去向，撤退时机与代价由玩家临场决定',
         '  casualty:',
         '    note: ""                         # 伤亡怎么算',
-        '    forecast: ""                     # 预计伤到什么程度',
+        // 2026-12-08 危晓：删掉「预计伤到什么程度」。开打前就预告伤情，
+        // 会把结果提前定调，并与已有的「致死性」「失败」两栏重复。
         // 2026-12-03（危晓）：endings 是外层键，不能挂在 structure.terrain 下。
         // 12-02 真机把这一行写成了 4 格缩进，模型照着骨架就把它塞进了 terrain，
         // 顶层 endings 成了空壳，那一仗的走向整段丢失。
         'endings:                             # 这一仗可能收在哪几种局面，2-4 条；条数与 when / result 的写法见下方走向规则',
         '  - when: ""                         # 什么局面下走这条',
         '    result: ""                       # 这种局面下最后怎么收',
-        '    likelihood: ""                   # 必写：顺理成章、须费周章或条件苛刻三档之一',
+        '    likelihood: ""                   # 模型产出必写：顺理成章、须费周章或条件苛刻三档之一（用户留空时由模型判定；留空≠省略这一项）',
     ].join('\n');
 
     // ---- 二期 M9（2026-11-09）：谈判交涉 ----
@@ -493,9 +494,9 @@
         "  rumours:                           # 场上正在传的话，几条写几条；这一场靠闲话推进的，这里就是主要手段，传得越广写越细",
         "    - source: \"\"                     # 从谁嘴里出来的",
         "      spread: \"\"                     # 传到了谁耳朵里、被改成什么样",
-        "  reputation:                        # 名声怎么涨落",
-        "    gain: \"\"                         # 做什么会让人觉得你好",
-        "    lose: \"\"                         # 做什么会让人觉得你不可信",
+        "  reputation:                        # 这一带的风气：当地人认可什么、鄙薄什么",
+        "    value: \"\"                        # 这一带看重什么",
+        "    disdain: \"\"                      # 这一带看轻什么",
     ].join('\n');
 
 
@@ -530,8 +531,7 @@
         "      done_when: \"\"                  # 本步完成条件，写可当场判定的结果",
         "      time_limit: \"\"                 # 本步的时间约束，写世界给出的时间与这件事的截止；不受约束则写「无」",
         "  complications:                     # 半路会碰上的岔子，几个写几条",
-        "    - what: \"\"                       # 出了什么事",
-        "      how: \"\"                        # 怎么处理，或者不处理会怎样",
+        "    - what: \"\"                       # 出了什么事，写到能当场认出这一岔为止",
 
     ].join('\n');
 
@@ -1519,13 +1519,17 @@
                         size: { kind: 'text', note: '只写人数与编制；战术不写在这，写敌方编制的 tactic' },
                     },
                 },
+                // 2026-12-08 危晓：撤退只留 route。撤不撤、撤要付什么代价由玩家临场决定，
+                // condition 与 cost 一并从校验里撤掉，否则照新骨架写出的数据会被判错。
                 retreat: {
                     kind: 'map',
-                    keys: ['condition', 'cost', 'route'],
+                    keys: ['route'],
                 },
                 // 2026-11-26：伤亡这一格原先叫 expect，与走向的 expect（期望结局）同名不同义，
                 // 看代码容易串。改叫 forecast（预计伤亡）；老数据由 migrateCasualtyExpect 搬过来。
-                casualty: { kind: 'map', keys: ['note', 'forecast'] },
+                // 2026-12-08 危晓：forecast 删除——开打前预告伤情会把结果提前定调，
+                // 并与「致死性」「失败」两栏重复。老数据里已有的 forecast 由迁移函数清掉。
+                casualty: { kind: 'map', keys: ['note'] },
 
             },
             // 类型级的规则说明（不属于某个字段的约束写在这里）。
@@ -1803,14 +1807,17 @@
                     },
                     when: '仅当有传言在场时填写',
                 },
+                // 2026-12-08 危晓：名声改成「这一带的风气」。原来写「做什么会让人觉得你好」，
+                // 是把玩家的行为与后果预先绑死；改为描述当地人认可什么、鄙薄什么，
+                // 玩家做了什么、换来什么反应，由当时的处境决定。
                 reputation: {
                     kind: 'map',
-                    keys: ['gain', 'lose'],
+                    keys: ['value', 'disdain'],
                     sub: {
-                        gain: { kind: 'text', note: '做什么会让人觉得你好' },
-                        lose: { kind: 'text', note: '做什么会让人看轻你' },
+                        value: { kind: 'text', note: '这一带看重什么' },
+                        disdain: { kind: 'text', note: '这一带看轻什么' },
                     },
-                    when: '仅当观感会随行为变化时填写',
+                    when: '仅当这一带有明确风气时填写',
                 },
             },
             rules: [
@@ -1847,8 +1854,9 @@
                 complications: {
                     kind: 'list',
                     item: {
+                        // 2026-12-08 危晓：变数只写「出了什么岔子」，不再写「怎么处理」。
+                        // 处置办法属于玩家临场决断，生成时就固定下来会把发挥空间写死。
                         what: { kind: 'text', note: '出了什么岔子' },
-                        how: { kind: 'text', note: '怎么收拾、要花多少工夫' },
                     },
                     when: '仅当会出小岔子时填写；不填即表示此事顺利',
                 },
@@ -2850,11 +2858,13 @@
             const gt = String(p.goalTo || '').trim();
             const target = (gt && gt !== 'end') ? gt : String(i + 2);
             // 2026-12-07 危晓：expect 字段撤掉，期望结局就是第一条；这里补的那条放最前面即可。
+            // 2026-12-08 危晓：难易只认用户选的与模型判的两个来源。这里补的这条是程序构造的，
+            // 用户没选就留空，由展示层写「由剧情定」，不再兜一个固定档假装是判定结果。
             const expectOne = {
                 when: '玩家按期望走通',
                 result: goal || '这一环按期望收尾',
                 to: target,
-                likelihood: '顺理成章',
+                likelihood: String(p.goalLikelihood || '').trim(),
             };
             nd.endings = nd.endings.length ? [expectOne].concat(nd.endings) : [expectOne];
             changes.push(`节点 ${i + 1} 没有通向后续节点的走向，已按期望结局补一条接到节点 ${target}`);
@@ -3267,8 +3277,8 @@
                 + '天气、地形、路况都写进 terrain，不要塞进 enemy_forces——那里只放会主动对抗的东西',
 
             reinforcements: '写波次与到达时间',
-            retreat: '写条件与代价',
-            casualty: '伤亡与俘虏',
+            retreat: '只写往哪撤这一处地理去向。撤退的时机与代价留给玩家临场判断',
+            casualty: '伤亡怎么算：谁计进去、按什么口径判定。这一栏写规则，不写预估值',
         },
         '谈判交涉': {
             parties: '至少两方，否则不叫谈判',
@@ -3297,12 +3307,12 @@
             occasions: '写宴会/庭审/葬礼这类具体场合。场合决定了谁能出场、能说什么话',
             favours: '写谁欠谁、欠什么。人情要是能被兑现或被赖掉的，不能只是背景设定',
             rumours: '源如果要指向某个阵营，用 factions 里的编号',
-            reputation: '写观感如何变化——做什么会升、做什么会降',
+            reputation: '写这一带的风气：当地人看重什么、鄙薄什么。写世风的判断标准，不写玩家的行为会换来什么评价',
         },
         '日常杂务': {
             steps: '这类是低结构、低风险，步骤控制在 1-3 步，不要写成大冒险。每步写 done_when（做到什么算完，当场能判定）与 time_limit（这一步的时间约束）：说清先后与完成条件。time_limit 只写世界给出的时间与这件事的截止，例如某人或某处几点收工、关门，或什么条件一过就来不及；主角几时动身、先做哪一步由玩家自己定，框架只说明来不及会怎样',
 
-            complications: '写可能出岔子的小事，应该有幽默感或生活气息，不是致命威胁',
+            complications: '写可能出岔子的小事，应该有幽默感或生活气息，不是致命威胁。只写「出了什么岔子」，处置办法留给玩家临场决定',
         },
         '禁忌秘辛': {
             taboo: '一句话说清「什么不能说、不能做」。必须是具体的，不能是「有些事不能说」这种空话',
@@ -4040,13 +4050,13 @@
         const st = o.structure || o;
         const c = st && st.casualty;
         if (!c || typeof c !== 'object' || Array.isArray(c)) return false;
-        if (c.forecast == null && c.expect != null) {
-            c.forecast = c.expect;
-            delete c.expect;
-            return true;
-        }
-        if (c.expect != null) delete c.expect;   // 两个都有：以新的为准
-        return false;
+        // 2026-12-08 危晓：forecast 这一栏整个取消（开打前预告伤情会把结果提前定调），
+        // 于是这个函数从「把 expect 搬成 forecast」改成「把这两样都清掉」。
+        // 老事件卡里残留的 expect / forecast 不再有去处，留着只会被当成未知键。
+        let changed = false;
+        if (c.expect != null) { delete c.expect; changed = true; }
+        if (c.forecast != null) { delete c.forecast; changed = true; }
+        return changed;
     }
 
     /**

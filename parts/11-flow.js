@@ -70,11 +70,17 @@
                     giveUp.addEventListener('click', (ev) => {
                         ev.preventDefault();
                         ev.stopPropagation();
-                        if (!abortPendingRequest()) {
-                            // 走到这里说明以为能打断却没有请求在等（比如恰好落在两次请求之间），只提示不假装
-                            toast('当前步骤没有可中断的请求，请稍候，流程会自动结束');
-                        } else {
+                        // 2026-12-08 危晓：现在连非模型步骤也能停（abortPendingRequest 会立中断信号），
+                        // 所以「返回 false」只说明当前没有请求在等，不代表流程不会停——
+                        // 只有确实没有任何流程在跑时才提示「没有可中断的东西」。
+                        const hadRequest = abortPendingRequest();
+                        if (hadRequest) {
                             log('已放弃等待模型返回');
+                        } else if (S.busy) {
+                            // 有流程在跑、只是这一刻没在等模型：信号已立，下一个检查点会停
+                            log('已放弃等待，当前步骤结束后停止');
+                        } else {
+                            toast('当前没有正在进行的操作');
                         }
                     });
                     b.appendChild(giveUp);
@@ -200,6 +206,10 @@
         // 「做什么会升」只说了怎么拿、没说拿到什么，跟「收获」这条需求对不上。
         gain: '收获',
         lose: '贬损项',
+        // 2026-12-08 危晓：社交的名声改成「这一带的风气」，子键由 gain/lose 换成 value/disdain。
+        // 这里不补的话，展示大纲与编辑框会直接露出英文键名。
+        value: '看重',
+        disdain: '看轻',
         // ---- 二期 M13（2026-11-09）：日常杂务 ----
         steps: '步骤',
         complications: '变数',
@@ -692,10 +702,10 @@
                     lines.push(`  ${i + 1}. ${String(e)}`);
                     return;
                 }
-                const lk = String(e.likelihood || '').trim();
-                const tags = [];
-                if (lk) tags.push(lk);
-                lines.push(`  ${i + 1}. ${tags.length ? '〔' + tags.join('·') + '〕' : ''}`);
+                // 2026-12-08 危晓：难易留空即由剧情定，展示层写成「由剧情定」，
+                // 用户与模型都没给值时不显示空括弧。
+                const lk = String(e.likelihood || '').trim() || '由剧情定';
+                lines.push(`  ${i + 1}. 〔${lk}〕`);
                 const when = String(e.when || e.condition || e.trigger || '').trim();
                 const result = String(e.result || '').trim();
                 if (when) lines.push(`     触发：${when}`);
@@ -1117,7 +1127,20 @@
         if (last && !last.done && !last.failed) {
             last.failed = true;
             last.ms = Date.now() - last.at;
-            if (reason) last.text = last.text + '：' + reason;
+            // 2026-12-08 危晓：原来无条件在末尾缀「：原因」。放弃等待与超时这两种，
+            // 原因本身就是一句完整的话，而上一步的文本也可能是同一句——
+            // 拼出来就成了「已放弃等待模型返回：已放弃等待模型返回」。
+            // 原因与上一步文本相同时不重复写；两者是同一件事时只保留原因。
+            if (reason) {
+                const r = String(reason).trim();
+                const t = String(last.text || '').trim();
+                if (!r) { /* 没有原因，保持原样 */ }
+                else if (!t) last.text = r;
+                else if (t === r) { /* 完全相同，保留一份 */ }
+                else if (t.indexOf(r) >= 0) { /* 上一步已经包含了这句，不再追加 */ }
+                else if (r.indexOf(t) >= 0) last.text = r;
+                else last.text = t + '：' + r;
+            }
         }
         renderProgress();
     }
@@ -1134,9 +1157,18 @@
         }
         if (host) {
             if (box.parentNode !== host) host.appendChild(box);
-        } else if (box.parentNode !== S.panelEl.querySelector('#eo_body')) {
+        } else {
+            // 2026-12-08 危晓报：生成链骨架时没有进度条。
+            // 根因是这里取了 busyEl 却判断 S.busyEl——后者全仓从来没被赋值过，
+            // 所以只要当前页没有 #eo_progress_host 锚点，进度条就插不进 DOM，
+            // 一步一步都写了却永远不显示。单事件页有锚点，一直没暴露。
+            const bodyEl = S.panelEl.querySelector('#eo_body');
             const busyEl = S.panelEl.querySelector('#eo_busy');
-            if (S.busyEl && S.busyEl.parentNode) S.busyEl.parentNode.insertBefore(box, S.busyEl);
+            if (busyEl && busyEl.parentNode) {
+                if (box.parentNode !== busyEl.parentNode) busyEl.parentNode.insertBefore(box, busyEl);
+            } else if (bodyEl && box.parentNode !== bodyEl) {
+                bodyEl.appendChild(box);
+            }
         }
         box.innerHTML = buildProgressHtml();
         box.style.display = S.progress.steps.length ? 'block' : 'none';
@@ -1177,7 +1209,9 @@
     function buildEntryContent(event, round, statusOverride) {
         const context = ctx();
         const lines = [];
-        lines.push(`〔事件大纲｜chatId=${context.chatId || ''}｜v${event.entryVersion || 1}｜更新于 ${new Date().toLocaleString('zh-CN')}〕`);
+        // 2026-12-08 危晓：原来这里写一行「〔事件大纲｜chatId=…｜v1｜更新于 …〕」。
+        // 全仓没有一处代码回读它做判断（版本号存在事件卡对象里，认领条目靠备注名前缀），
+        // 它对模型只有噪声，那个时间戳还可能让它误判当前时刻。整行删除。
         lines.push(buildStateCard(event, statusOverride));
         if (round) lines.push(`盘点轮次：${round}`);
         const o = event.outline || {};
@@ -1185,6 +1219,42 @@
         // 最需要遵守的约束，放后面会被整条 1500 字硬截吃掉。超预算只截这一段自己（200 字）。
         const contractLine = contractEntryLine(o.contract, 200);
         if (contractLine) lines.push(contractLine);
+        // 2026-12-08 危晓：时间压力与危险程度必须进条目。
+        // 它们原来一个字都没进去（这是外层字段，下面的内层摘要只处理 structure 里面的东西），
+        // 于是模型看不到「没有硬期限」，自己给委托编了一个限期；也看不到致死性是「低」，
+        // 容易把威胁写重。这两块是模型每一楼都要照办的基调，漏了就会各自发挥。
+        {
+            const groupLine = (obj, title) => {
+                if (!obj || typeof obj !== 'object') return '';
+                const bits = [];
+                for (const [k, v] of Object.entries(obj)) {
+                    if (v == null || !String(v).trim()) continue;
+                    bits.push(`${keyText(k)}：${Array.isArray(v) ? v.join('、') : String(v).trim()}`);
+                }
+                return bits.length ? `${title}：${bits.join('；')}` : '';
+            };
+            const tp = groupLine(o.time_pressure, '时间压力');
+            if (tp) lines.push(tp);
+            const dg = groupLine(o.danger, '危险程度');
+            if (dg) lines.push(dg);
+        }
+        // 2026-12-08 危晓：走向全部进条目，模型要知道这件事可能收在哪几处。
+        {
+            const ends = Array.isArray(o.endings) ? o.endings : [];
+            const rows = [];
+            ends.forEach((e, i) => {
+                if (!e || typeof e !== 'object') return;
+                const when = String(e.when || '').trim();
+                const result = String(e.result || '').trim();
+                if (!when && !result) return;
+                const lk = String(e.likelihood || '').trim() || '由剧情定';
+                rows.push(`  ${i + 1}. 〔${lk}〕当 ${when || '（情形由你判断）'} 时 → ${result || '（结果由你补）'}`);
+            });
+            if (rows.length) {
+                lines.push('走向：');
+                lines.push(...rows);
+            }
+        }
         // forbidden 在外层，直接读；characters 属于内层（2026-11-05 M2 评审 4.3）：
         // M2 之后它在 structure.characters，按顶层读恒为 undefined，世界书条目会缺一整块。
         if (o.forbidden) lines.push(`禁止事项：${typeof o.forbidden === 'string' ? o.forbidden : JSON.stringify(o.forbidden)}`);
@@ -1210,26 +1280,52 @@
         // 地形、准备全靠这段落地——不写的话战斗事件在世界书里是个空条目。
         // core_truth 是剧透，绝不进世界书（模型知道真相就会在正文里说漏）。
         // phases 单独写一段处理，这里跳过免得被压成一行数组。
+        // 2026-12-08：steps 也加进跳过表——下面单独渲染它，带上完成条件与时间约束，
+        // 不再走这里「只取做什么」的压缩路径。
         const summary = innerSummaryText(o, ['nodes', 'characters', 'core_truth', 'paths',
-            'min_nodes_for_deduction', 'phases'], 600);
+            'min_nodes_for_deduction', 'phases', 'steps'], 600);
         if (summary) lines.push(summary);
+
+        // 2026-12-08 危晓：步骤要带完成条件与每步的时间约束。
+        // 上面那段摘要里的数组分支只取每项的「做什么」，完成条件、地点、时间约束全被丢掉；
+        // 而没有完成条件，模型就判断不了这一步到底做完没有，也不知道这一步受什么时限约束。
+        // 这里单独渲染一遍，并把 steps 从上面的摘要里排除，免得同样的内容写两遍。
+        {
+            const stepsRaw = innerField(o, 'steps');
+            const steps = Array.isArray(stepsRaw) ? stepsRaw : [];
+            const rows = [];
+            steps.forEach((s, i) => {
+                if (!s || typeof s !== 'object') return;
+                const what = String(s.what || '').trim();
+                const where = String(s.where || '').trim();
+                const done = String(s.done_when || '').trim();
+                const tlim = String(s.time_limit || '').trim();
+                if (!what && !done) return;
+                const bits = [`${i + 1}. 做什么：${what || '（由你判断）'}`];
+                if (where) bits.push(`地点：${where}`);
+                if (done) bits.push(`完成条件：${done}`);
+                if (tlim) bits.push(`时间约束：${tlim}`);
+                rows.push('  ' + bits.join('；'));
+            });
+            if (rows.length) {
+                lines.push('步骤：');
+                lines.push(...rows);
+            }
+        }
 
         // 2026-11-05 M4：阶段数组进展世界书。
         // 为什么必须进：多段事件的「现在演到第几段」是模型每楼都要判断的事，
         // 不写进去它就只能从最近的对话里猜，很容易还在上一段里打转。
-        const stagesRaw = innerField(o, 'phases');
-        const stages = Array.isArray(stagesRaw) ? stagesRaw : [];
-        if (stages.length) {
-            const segs = stages.map((st, i) => {
-                if (!st || typeof st !== 'object') return `${i + 1}.${String(st)}`;
-                const g = String(st.goal || st.name || `第 ${i + 1} 段`).trim();
-                return `${i + 1}.${g}`;
-            }).filter(Boolean);
-            if (segs.length) lines.push(`阶段：${segs.join(' → ')}`);
-        }
-        let text = lines.filter(Boolean).join('\n');
-        if (text.length > 1500) text = text.slice(0, 1490) + '…';
-        return text;
+        // 2026-12-08 危晓：阶段不在条目里再渲染一遍。
+        // 状态卡（buildStateCard，09-assemble.js）已经输出「阶段（共 N 段，当前演到第 M 段）」
+        // 并带进度状态，这里再写一份就是同一件事说两遍。
+        // 原先这段只取 goal、压成一行箭头串——那才是和展示大纲差距的来源；
+        // 现在由状态卡补全入场、退场、可跳过、这一段里的东西，两处口径一致。
+        // 2026-12-08 危晓：取消 1500 字上限。
+        // 原来是拼完统一截到 1490 字加省略号，截断只按顺序、不分轻重，排在后面的段先被砍掉，
+        // 于是危险程度、阶段这些最容易被切。补进时间压力、危险程度、步骤完成条件、走向之后，
+        // 条目本来就装不下，与其截不如让内容完整，由世界书的预算去管总量。
+        return lines.filter(Boolean).join('\n');
     }
 
     /**
@@ -1252,37 +1348,65 @@
      */
     function innerSummaryText(outline, skip, budget) {
         const inner = outlineInner(outline);
-        const parts = [];
-        for (const [k, v] of Object.entries(inner)) {
-            if (skip.indexOf(k) >= 0) continue;
-            if (v == null || v === '') continue;
-            const label = labelOf(k);
-            if (Array.isArray(v)) {
-                // 数组：每一项取名字，取不到就用第一行文本
-                const items = v.map(x => {
-                    if (x && typeof x === 'object') {
-                        return String(x.name || x['名称'] || x.title || x.what || '').trim();
-                    }
-                    return String(x || '').trim();
-                }).filter(Boolean);
-                if (items.length) parts.push(`${label}：${items.join('、')}`);
-            } else if (typeof v === 'object') {
-                // 对象：列子项，键名同样翻中文；太长的值截断
-                const subs = [];
-                for (const [sk, sv] of Object.entries(v)) {
-                    if (sv == null || sv === '') continue;
-                    const s = (typeof sv === 'object') ? JSON.stringify(sv) : String(sv).trim();
-                    if (!s) continue;
-                    subs.push(`${labelOf(sk)} ${s.length > 40 ? s.slice(0, 38) + '…' : s}`);
-                }
-                if (subs.length) parts.push(`${label}：${subs.join('；')}`);
-            } else {
-                parts.push(`${label}：${String(v).trim()}`);
-            }
-            // 到预算就停，别把 1500 字上限吃光，后面还有别的段要写
-            if (parts.join('\n').length >= (budget || 600)) break;
+        const out = [];
+        // 2026-12-08 危晓：这一段原来自己压平——数组只取名字、对象只取子键、长值截 40 字，
+        // 于是「生存危机的资源清单」被压成「resources：water 开局为零…」，
+        // 追捕的搜索分区、灾难的救援窗口这类分层结构全丢。
+        // 改成复用展示大纲那套按字段表渲染的公共单位（renderFieldBySpec），
+        // 两边对同一字段的显示从此一致，不会再出现「展示大纲有、条目没有」。
+        //
+        // 渲染单位在 11-flow.js 上半部分（scalarText / isBlankValue / renderItem /
+        // renderFieldBySpec / labelOfType），是一套自足的组，不依赖外面进来的东西。
+        const mainType = mainTypeOfOutline(outline);
+        const spec = specOfType(mainType);
+        const groups = spec ? [spec.required, spec.optional] : [];
+        const all = {};
+        for (const g of groups) {
+            if (!g || typeof g !== 'object') continue;
+            for (const [k, meta] of Object.entries(g)) if (!(k in all)) all[k] = meta;
         }
-        return parts.join('\n');
+        // 字段表里有 order 就按它排，没有就按 declaration 顺序，再补上表外字段
+        const declared = Object.keys(all);
+        const order = (spec && Array.isArray(spec.order) && spec.order.length)
+            ? [...spec.order.filter(k => k in all), ...declared.filter(k => !spec.order.includes(k))]
+            : declared;
+        // 表里没声明的字段（模型自造的键）也要露出来，排在最后
+        const extras = Object.keys(inner).filter(k => !(k in all) && skip.indexOf(k) < 0);
+
+        const emit = (k) => {
+            if (skip.indexOf(k) >= 0) return;
+            if (out.join('\n').length >= (budget || 600)) return;
+            const v = inner[k];
+            if (v == null || v === '') return;
+            const meta = all[k];
+            if (meta) {
+                const lines2 = renderFieldBySpec(k, meta, v, { typeKey: mainType });
+                if (lines2 && lines2.length) out.push(...lines2);
+            } else {
+                // 没有字段表定义的键：沿用原来的朴素写法，至少让人看得见
+                const label = labelOf(k);
+                if (isBlankValue(v)) return;
+                if (Array.isArray(v)) {
+                    const items = v.map(x => (x && typeof x === 'object')
+                        ? String(x.name || x['名称'] || x.title || x.what || '').trim()
+                        : String(x || '').trim()).filter(Boolean);
+                    if (items.length) out.push(`${label}：${items.join('、')}`);
+                } else if (typeof v === 'object') {
+                    const subs = [];
+                    for (const [sk, sv] of Object.entries(v)) {
+                        if (sv == null || sv === '') continue;
+                        const s = (typeof sv === 'object') ? JSON.stringify(sv) : String(sv).trim();
+                        if (s) subs.push(`${labelOf(sk)}：${s}`);
+                    }
+                    if (subs.length) out.push(`${label}：${subs.join('；')}`);
+                } else {
+                    out.push(`${label}：${String(v).trim()}`);
+                }
+            }
+        };
+        order.forEach(emit);
+        extras.forEach(emit);
+        return out.join('\n');
     }
 
     // ---------- M16 生成引擎 ----------
@@ -1340,22 +1464,48 @@
         const systemPrompt = buildChainSystemPrompt(anyNsfw ? 'NSFW' : '');
         // 生成流程开始：作废上一轮读到的世界书，本次流程内复用（需求 §4.7）
         beginWorldBookSession();
-        const ctxParts = await gatherContext(null, {
-            eventName: chainName,
-            promptHint: prefs && prefs.promptHint,
-            goal: prefs && prefs.goal,
-            __chainContractOn: prefs && prefs.__chainContractOn,
-            __chainContract: prefs && prefs.__chainContract,
-            __chainContractCoverage: Array.isArray(prefs && prefs.__chainContractCoverage)
-                ? prefs.__chainContractCoverage : [],
-            __chainPressure: pressure,
-        });
-        const prompt = buildChainSkeletonPrompt(chainName, prefs, ctxParts.worldBook,
-            buildOutlineContextText(ctxParts), nodeCount, nodePrefs, pressure);
+        // 2026-12-08 危晓：链骨架这一条原来不设 busy、也不打步骤，
+        // 所以界面既没有进度条也没有「放弃等待」按钮——只有一句「正在设计…」。
+        // 现在跟单事件同一套：开 busy、开进度、各步之间带检查点。
+        setBusy(true, false, '生成中', 'chain-skeleton');
+        beginAbortableFlow();
+        try {
+            step('准备提示词');
+            checkAbort('准备提示词');
+            const ctxParts = await gatherContext(null, {
+                eventName: chainName,
+                promptHint: prefs && prefs.promptHint,
+                goal: prefs && prefs.goal,
+                __chainContractOn: prefs && prefs.__chainContractOn,
+                __chainContract: prefs && prefs.__chainContract,
+                __chainContractCoverage: Array.isArray(prefs && prefs.__chainContractCoverage)
+                    ? prefs.__chainContractCoverage : [],
+                __chainPressure: pressure,
+            });
+            checkAbort('读取完世界书与楼层');
+            step('组装最终 prompt');
+            const prompt = buildChainSkeletonPrompt(chainName, prefs, ctxParts.worldBook,
+                buildOutlineContextText(ctxParts), nodeCount, nodePrefs, pressure);
+            const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL, null);
+            try { settleArchivedLogs(); } catch (e) { /* 日志存档失败不影响本次生成 */ }
+            checkAbort('模型返回之后');
+            step('解析模型返回的骨架');
+            const chain = parseChainSkeleton(raw);
+            return buildChainSkeletonResult(chain, nodeCount, nodePrefs, prefs, chainName, raw, chainRun, chainFp);
+        } finally {
+            setBusy(false, true, null, 'chain-skeleton');
+        }
+    }
 
-        const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL, null);
-        try { settleArchivedLogs(); } catch (e) { /* 日志存档失败不影响本次生成 */ }
-        const chain = parseChainSkeleton(raw);
+    /**
+     * 链骨架的收尾加工（从 createChainSkeleton 拆出来，让主体只关心流程与中断）。
+     *
+     * 2026-12-08 拆的。注意 chainRun 与 chainFp：它们都是 createChainSkeleton 里的局部变量
+     * （会话号、参数指纹），拆出来之后不会再跟着过来——这就是「拆函数必查局部变量」那条踩过的坑，
+     * 所以两个都显式作为参数传入。**只补了 chainRun 漏了 chainFp，返回处会抛 chainFp is not defined**，
+     * 而这条路径要真的跑完一次骨架生成才走到，静态检查与测试都没抓到，是完工自查时扫出来的。
+     */
+    function buildChainSkeletonResult(chain, nodeCount, nodePrefs, prefs, chainName, raw, chainRun, chainFp) {
 
         // 2026-11-25 修：节点数按用户要的收敛。原来只有一句 problems 说明，
         // 多出来的节点照样落进预览（真机「要 2 个生成出很多个」就是这么来的）。
@@ -1390,11 +1540,17 @@
                 ? usableUserEndings(w)
                 : [];
             if (!mine.length) return;   // 这个节点没填过，模型给它留的照旧
-            nd.endings = mine.map(e => ({
+            // 2026-12-08 危晓：难易只认两个来源——用户选的、模型判的。
+            // 用户填了就用用户的；留空则保留模型在对应位置给出的原话。
+            // 这里按下标配对是为了让模型的原话不至于丢失，但用户填了就以用户为准。
+            const modelEnds = Array.isArray(nd.endings) ? nd.endings : [];
+            nd.endings = mine.map((e, k) => ({
                 when: String(e.when || '').trim(),
                 result: String(e.result || '').trim(),
                 to: (e.to == null || String(e.to).trim() === '') ? 'end' : String(e.to).trim(),
-                likelihood: String(e.likelihood || '').trim(),
+                likelihood: String(e.likelihood || '').trim()
+                    || String((modelEnds[k] && modelEnds[k].likelihood) || '').trim()
+                    || '',
             }));
         });
 
@@ -1436,11 +1592,14 @@
             const planned = mined.length + 1 + (autoOn ? Math.max(0, target - (mined.length + 1)) : 0);
             if (planned <= 1) {
                 const only = ends[0] || {};
+                // 2026-12-08 危晓：难易只认用户选的与模型判的两个来源。
+                // 原先末尾兜一个固定的「顺理成章」，用户留空时产出里就成了程序编的档，
+                // 看着像判定结果。改成留空，展示层按「由剧情定」处理。
                 nd.endings = [{
                     when: String(only.when || '').trim() || '玩家按期望走通',
                     result: String(only.result || '').trim() || g || '这一环按期望收尾',
                     to: toNext,
-                    likelihood: String(only.likelihood || '').trim() || String(p.goalLikelihood || '').trim() || '顺理成章',
+                    likelihood: String(p.goalLikelihood || '').trim() || String(only.likelihood || '').trim(),
                 }];
                 return;
             }
@@ -1451,7 +1610,7 @@
                         when: '玩家按期望走通',
                         result: g || '这一环按期望收尾',
                         to: gt,
-                        likelihood: String(p.goalLikelihood || '').trim() || '顺理成章',
+                        likelihood: String(p.goalLikelihood || '').trim(),
                     });
                 }
                 // 2026-12-07 危晓：expect 撤掉，原先这段「把 to 等于收尾去向的那条标成 expect」
@@ -1647,11 +1806,21 @@
         let prevExit = null;
         // 整条链算一次生成流程：节点之间复用同一份世界书读取，不再每个节点重读全书（需求 §4.7）
         beginWorldBookSession();
+        // 2026-12-08 完工自查补上：这条流程原来没有清上一轮的放弃信号。
+        // 上一轮在事件链里点过「放弃等待」，信号留在 S.abortFlow 上没清，
+        // 下一次进来第一个检查点就立刻抛错，看起来像「刚点生成就失败」。
+        beginAbortableFlow();
         for (let i = 0; i < order.length; i++) {
+            // 2026-12-08 危晓：每生成一节之前看一眼有没有被放弃。
+            // 链是一节一节生成的，节点之间天然是检查点；不查的话，
+            // 用户在第 2 节点完时点了放弃，第 3 节照样会起跑。
+            checkAbort(`第 ${i + 1}/${order.length} 个节点开跑之前`);
             step(`生成第 ${i + 1}/${order.length} 个节点`);
             const ev = await createChainNode(chain, order[i], chainId, prefs, prevExit);
             made.push(ev);
             prevExit = ev.exitState;
+            // 这一节生成完也查一次：放弃发生在「刚跑完、还没进下一节」这个空当里也能停住
+            checkAbort(`第 ${i + 1}/${order.length} 个节点生成完之后`);
             const done = h.onNode ? await h.onNode(ev, i, order.length) : undefined;
             if (done === 'stop') break;
             if (mode === 'manual' && i < order.length - 1 && typeof h.waitNext === 'function') {
@@ -1679,7 +1848,9 @@
         const out = [];
         const goal = String((prefs && prefs.goal) || '').trim();
         if (goal) {
-            out.push({ when: '玩家按期望走通', result: goal, likelihood: String((prefs && prefs.goalLikelihood) || '').trim() || '顺理成章' });
+            // 2026-12-08 危晓：难易只认用户选的与模型判的两个来源，这里模型没给走向，只剩用户这一路；
+            // 用户留空即由剧情定，留空交给展示层，不再兜一个固定档。
+            out.push({ when: '玩家按期望走通', result: goal, likelihood: String((prefs && prefs.goalLikelihood) || '').trim() });
         }
         userEnds.forEach(e => {
             out.push({
@@ -1690,6 +1861,26 @@
         });
         // 2026-12-07 危晓：expect 撤掉，不再补标；第一条就是期望结局。
         o.endings = out;
+        return o;
+    }
+
+    /**
+     * 单事件的期望结局难易兜底（2026-12-08 危晓）。
+     *
+     * 用户给期望结局选了难易时，第一条走向的难易以用户为准：模型照提示词写了就用它写的那一档，
+     * 模型写成别的档则改回用户选的。只动第一条，其余走向一律保留原样。
+     * 用户留空时整个函数不改任何东西——留空即由剧情定，交给模型。
+     *
+     * 为什么要有它：提示词已经把这一档交代出去了，但本项目反复验证过光靠提示词不可靠，
+     * 判据要留在用户手里，不能落在模型手里。
+     */
+    function applyGoalLikelihood(outline, prefs) {
+        const o = outline;
+        const want = String((prefs && prefs.goalLikelihood) || '').trim();
+        if (!want || !o || !Array.isArray(o.endings) || !o.endings.length) return o;
+        const first = o.endings[0];
+        if (!first || typeof first !== 'object') return o;
+        o.endings[0] = Object.assign({}, first, { likelihood: want });
         return o;
     }
 
@@ -1710,19 +1901,30 @@
         S.openCodeSession = run.sid;
         S.openCodeRedo = !!run.reused;
         try { pruneSessionMaps(); } catch (e) { /* 清理失败不影响生成 */ }
-        setBusy(true, false, '正在生成大纲，请稍候…', 'gen');
+        // 2026-12-08 危晓：忙碌条只留一个短词。原来写「正在生成大纲，请稍候…」，
+        // 而进度条标题、按钮文字都已经说明了在做什么，这一句是第三遍；
+        // 忙碌条本身要留着——它是「放弃等待」按钮的容器。
+        setBusy(true, false, '生成中', 'gen');
+        // 2026-12-08：开跑前清掉上一轮残留的放弃信号，否则上一轮点了放弃之后，
+        // 这一轮的第一个检查点就会立刻抛错，看起来像「刚点生成就失败」。
+        beginAbortableFlow();
         try {
             startProgress('正在生成事件大纲');
             step('准备提示词');
+            checkAbort('准备提示词');
             // 破甲段按本次选择的主类型拼（2026-11-09 危晓：不管是不是 NSFW 都要挂）
             const systemPrompt = buildOutlineSystemPrompt(prefs && prefs.eventMainType);
             // 生成大纲同样需要剧情上下文与世界设定：楼层 + 纪要 + 世界书
             beginWorldBookSession();
             const ctxParts = await gatherContext(null, { eventName, promptHint: prefs && prefs.promptHint, goal: prefs && prefs.goal });
+            // 2026-12-08：读完上下文先看一眼有没有被放弃——读取世界书与楼层是最耗时的两步，
+            // 用户多半是在这两步里点的放弃，此时不该再往下发请求。
+            checkAbort('读取完世界书与楼层');
             step('组装最终 prompt');
             const prompt = buildOutlinePrompt(eventName, prefs, ctxParts.worldBook, buildOutlineContextText(ctxParts));
             const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL, null);
             try { settleArchivedLogs(); } catch (e) { /* 日志存档失败不影响本次生成 */ }
+            checkAbort('模型返回之后');
             step('解析模型返回的大纲');
             const { parsed, raw: rawText, quality } = parseOutline(raw,
                 { stripContract: true, contractOn: !!(prefs && prefs.contractOn) });
@@ -1821,7 +2023,7 @@
                     return o;
                 })(),
                 // 2026-11-23：用户手填过走向、模型却没写时，用手填的兜底
-                outline: withUserEndings(parsed, prefs),
+                outline: applyGoalLikelihood(withUserEndings(parsed, prefs), prefs),
                 outlineRaw: rawText,
                 // 一手原文：链节点同单事件一致，留一份不可编辑的原样输出
                 outlineRawModel: rawText,
@@ -1852,9 +2054,6 @@
             // 2026-12-04 改：号在发请求前已经按事件名取好了（见函数开头），这里不再按事件 id 登记。
             // 事件 id 每次生成都是新的，按它登记等于每次换号——正是这次要治的问题。
             enforceDraftLimits(meta, id);
-            meta.events[id] = event;
-            saveMeta();
-            return event;
             meta.events[id] = event;
             saveMeta();
             return event;
@@ -2465,7 +2664,11 @@
         const inventoryOwner = owner || 'inv';
 
 
-        setBusy(true, false, '正在盘点事件状态，请稍候…', inventoryOwner);
+        setBusy(true, false, '生成中', inventoryOwner);
+        // 2026-12-08 完工自查补上：盘点本身没有检查点，但它调 gatherContext，
+        // 而那里有「读取世界书之前」等三处检查点。上一轮点过放弃、信号没清，
+        // 盘点走到 gatherContext 就会抛「已放弃等待：读取世界书之前」——看起来像盘点自己坏了。
+        beginAbortableFlow();
         try {
             startProgress('正在盘点事件状态');
             step('准备提示词');
@@ -3445,39 +3648,72 @@
     let fabEl = S.fabEl; // 引用指向 S，值统一存 S
     let backdropEl = S.backdropEl; // 引用指向 S，值统一存 S
 
+    /**
+     * 主题色板（2026-12-08 抽出独立函数，原先是 injectStyle 里的一段 :root）。
+     *
+     * 为什么要单独一个函数：改配色只该看这一处。以前它埋在几十行 CSS 中间，
+     * 要改一个颜色得先找到 injectStyle、再往下翻。现在配色就是一个返回值。
+     * 别处一律用主题变量（形如 var(--eo-名称)），不要在规则里写死色值——
+     * 2026-12-08 之前有 119 处写死的色值，进度条的冷灰就是其中之一，
+     * 与整体的暖棕调完全脱节。
+     *
+     * 色板结构（档位 → 用途）：
+     *   背景四档   --eo-bg / -soft / -warm / -busy   由白到暖
+     *   主色四档   --eo-accent / -soft / -deep / -2 边框、图标、强调
+     *   强调底两档 --eo-hl-1 / --eo-hl-2            按钮悬停、选中底（新补）
+     *   线条三档   --eo-line / -strong / -soft
+     *   文字七档   --eo-text … --eo-text-7          由深到浅
+     *   深色两档   --eo-dark / -2
+     *   遮罩四档   --eo-mask-1 / -2 / -3 / -warm    阴影与弹层（新补）
+     *   白色三档   --eo-white / -1 / -2             浮层按钮底（新补）
+     *   状态色     ok / ok-2 / bad / danger 系列
+     *
+     * @returns {string} CSS 变量声明块，拼进 <style> 用
+     */
+    function buildThemeStyle() {
+        return `:root{
+  /* 主题色板：改配色只改这里，别处一律用 var() */
+  --eo-bg:#fffdf7;--eo-bg-soft:#fffaf0;--eo-bg-warm:#fff6e0;--eo-bg-busy:#fff3d6;
+  --eo-accent:#b8860b;--eo-accent-soft:#f5d080;--eo-accent-deep:#8a5b00;--eo-accent-2:#c9961a;
+  /* 2026-12-08：hover 底、选中底、副标题底色原来各有各的写死值（#fdeec4 / #f5e0a8 / #fff8e2 …），
+     语义是同一类「比页面底色更亮的强调底」，收成两档。 */
+  --eo-hl-1:#fdeec4;--eo-hl-2:#f5e0a8;
+  --eo-line:rgba(184,134,11,.35);--eo-line-strong:rgba(184,134,11,.55);
+  /* 2026-12-08：细线原来散着 .18~.6 十一档透明度，肉眼分辨不出，归进 line 两档；
+     只剩最淡的分隔线另给一档。 */
+  --eo-line-soft:rgba(184,134,11,.22);
+  --eo-text:#3c2f14;--eo-text-1:#4a3a1a;--eo-text-2:#6b5424;--eo-text-3:#8a7333;--eo-text-4:#9b8a5e;
+  --eo-text-5:#7a6438;--eo-text-6:#a3946a;--eo-text-7:#a35c00;
+  --eo-dark:#4a3200;--eo-dark-2:#5a3e0b;
+  /* 2026-12-08：阴影与弹层遮罩。原来直接写 rgba(0,0,0,.16~.35) 与 rgba(30,22,8,.55)，
+     色板里没有任何半透明黑；硬塞进棕色线条会让阴影发棕，所以单开一组。 */
+  --eo-mask-1:rgba(0,0,0,.16);--eo-mask-2:rgba(0,0,0,.28);--eo-mask-3:rgba(0,0,0,.35);
+  --eo-mask-warm:rgba(30,22,8,.55);
+  /* 浮层上的按钮底（关闭、放弃等待），原来写 rgba(255,255,255,.55/.6/.85) 三档 */
+  --eo-white:#fff;--eo-white-1:rgba(255,255,255,.6);--eo-white-2:rgba(255,255,255,.85);
+  --eo-ok:#2c6e2c;--eo-ok-2:#3d8f3d;
+  --eo-bad:#a11;--eo-bad-bg:#fdecea;--eo-bad-line:#e7a9a3;--eo-bad-text:#8b0000;
+  --eo-danger:#c0392b;--eo-danger-deep:#a0301f;
+}`;
+    }
+
+    /** 把主题色板与全部样式注入页面（2026-12-08：色板改由 buildThemeStyle 提供） */
     function injectStyle() {
         if (document.getElementById('eo_style')) return;
         const style = document.createElement('style');
         style.id = 'eo_style';
-        style.textContent = `
-:root{
-  /* 主题色板（2026-11-02）：以前这些颜色散在各条规则里、同一色值重复十几遍，
-     改一次配色要全文找替换。现在统一在这里改，别处只用变量。 */
-  --eo-bg:#fffdf7;--eo-bg-soft:#fffaf0;--eo-bg-warm:#fff6e0;--eo-bg-busy:#fff3d6;
-  --eo-accent:#b8860b;--eo-accent-soft:#f5d080;--eo-accent-deep:#8a5b00;
-  --eo-line:rgba(184,134,11,.35);--eo-line-strong:rgba(184,134,11,.55);
-  --eo-text:#3c2f14;--eo-text-2:#6b5424;--eo-text-3:#8a7333;--eo-text-4:#9b8a5e;
-  --eo-dark:#4a3200;--eo-dark-2:#5a3e0b;
-  --eo-ok:#2c6e2c;--eo-bad:#a11;--eo-bad-bg:#fdecea;--eo-bad-line:#e7a9a3;--eo-bad-text:#8b0000;
-  --eo-danger:#c0392b;--eo-danger-deep:#a0301f;--eo-white:#fff;
-  /* 2026-11-09 修：下面四个原来写成 var(--自己)，CSS 里属循环引用、按无效值处理，
-     用到它们的十来处文字和按钮底色会退化成继承色或浏览器默认色。
-     按现有色阶补上具体值：文字由深到浅 3c2f14 → 6b5424 → 8a7333 → 9b8a5e 已有四档，
-     text-5/6 接在后面继续往浅走；ok-2 比 --eo-ok 亮一档；accent-2 取 accent 与 soft 之间。 */
-  --eo-text-5:#7a6438;--eo-text-6:#a3946a;--eo-ok-2:#3d8f3d;--eo-accent-2:#c9961a;
-
-}
+        style.textContent = buildThemeStyle() + `
 #eo_fab{position:fixed;z-index:30001;display:flex;align-items:center;justify-content:center;
   width:44px;height:44px;border-radius:12px;cursor:grab;box-sizing:border-box;
   user-select:none;-webkit-user-select:none;touch-action:none;
   -webkit-tap-highlight-color:transparent;outline:none;
   background:linear-gradient(160deg,var(--eo-bg-busy),var(--eo-accent-soft));border:1px solid var(--eo-line-strong);
-  box-shadow:0 2px 10px rgba(0,0,0,.25);color:var(--eo-dark-2);font-size:15px;font-weight:700;
+  box-shadow:0 2px 10px var(--eo-mask-2);color:var(--eo-dark-2);font-size:15px;font-weight:700;
   transition:width .16s ease,height .16s ease,left .16s ease,top .16s ease,filter .16s ease;}
 #eo_fab:hover{filter:brightness(1.06);}
 #eo_fab:active{cursor:grabbing;}
 #eo_fab.eo-dragging{transition:none!important;cursor:grabbing;filter:brightness(1.08);
-  box-shadow:0 6px 20px rgba(0,0,0,.35);}
+  box-shadow:0 6px 20px var(--eo-mask-3);}
 .eo-fab-label{line-height:1;pointer-events:none;}
 
 /* 吸附竖条：尺寸由 JS 通过内联 width/height 控制，这里只管外观 */
@@ -3492,14 +3728,14 @@
 
 /* 悬停时把竖条撑开成完整图标 */
 #eo_fab.eo-collapsed.eo-hover{background:linear-gradient(160deg,var(--eo-bg-busy),var(--eo-accent-soft));
-  border:1px solid var(--eo-line-strong);box-shadow:0 2px 10px rgba(0,0,0,.25);}
+  border:1px solid var(--eo-line-strong);box-shadow:0 2px 10px var(--eo-mask-2);}
 #eo_fab.eo-collapsed.eo-hover .eo-fab-label{display:inline;}
 #eo_fab.eo-collapsed.eo-hover::after{display:none;}
 #eo_fab.eo-collapsed.eo-hover.eo-dock-left{border-radius:0 12px 12px 0;border-left:0;}
 #eo_fab.eo-collapsed.eo-hover.eo-dock-right{border-radius:12px 0 0 12px;border-right:0;}
 .eo-fab-label{line-height:1;}
 #eo_backdrop{position:fixed;inset:0;z-index:30000;display:none;
-  background:rgba(30,22,8,.55);backdrop-filter:blur(2px);}
+  background:var(--eo-mask-warm);backdrop-filter:blur(2px);}
 #eo_backdrop.eo-open{display:block;}
 #eo_panel.eo-open{display:flex;}
 /* 面板铺满整个视口，正文区自己滚（2026-11-02 第二次修）。
@@ -3533,39 +3769,40 @@
   #eo_panel .eo-textarea,
   #eo_panel .eo-yaml-field>textarea{font-size:16px;}
 }
-.eo-busy{display:none;padding:8px 12px;background:var(--eo-bg-busy);border-bottom:1px solid rgba(184,134,11,.3);
+.eo-busy{display:none;padding:8px 12px;background:var(--eo-bg-busy);border-bottom:1px solid var(--eo-line);
   color:var(--eo-accent-deep);font-size:12px;text-align:center;}
-.eo-giveup{margin-left:10px;padding:1px 8px;border:1px solid rgba(184,134,11,.6);border-radius:6px;
-  background:rgba(255,255,255,.6);cursor:pointer;font-size:12px;white-space:nowrap;}
-.eo-giveup:hover{background:#fff;}
-.eo-progress{display:none;padding:8px 12px;background:#f6f8fa;border-bottom:1px solid rgba(0,0,0,.08);
+.eo-giveup{margin-left:10px;padding:1px 8px;border:1px solid var(--eo-line-strong);border-radius:6px;
+  background:var(--eo-white-1);cursor:pointer;font-size:12px;white-space:nowrap;}
+.eo-giveup:hover{background:var(--eo-white);}
+.eo-progress{display:none;padding:8px 12px;background:var(--eo-bg-soft);border-bottom:1px solid var(--eo-line);
   font-size:12px;transition:opacity .6s;}
-.eo-progress-head{color:#333;font-weight:600;margin-bottom:4px;}
-.eo-progress-timer{color:#888;font-weight:400;}
-.eo-progress-row{color:#666;line-height:1.7;padding-left:2px;}
+/* 2026-12-08 危晓：进度条的文字原先是冷灰（#333 / #666 那两档），与整体的暖棕色系不搭，统一改用主题变量 */
+.eo-progress-head{color:var(--eo-text);font-weight:600;margin-bottom:4px;}
+.eo-progress-timer{color:var(--eo-text-4);font-weight:400;}
+.eo-progress-row{color:var(--eo-text-3);line-height:1.7;padding-left:2px;}
 .eo-progress-mark{display:inline-block;width:14px;color:var(--eo-accent);}
-.eo-progress-done{color:var(--eo-ok-2);}
+.eo-progress-done{color:var(--eo-text-2);}
 .eo-progress-done .eo-progress-mark{color:var(--eo-ok-2);}
 .eo-head{display:flex;align-items:center;gap:8px;padding:12px 20px;user-select:none;
   /* 页面交给浏览器窗口滚，标题栏和标签栏跟着吸在窗口顶上，往下翻也能关面板、切页签 */
   position:sticky;top:0;z-index:50;
-  background:linear-gradient(160deg,var(--eo-bg-busy),var(--eo-accent-soft));border-bottom:1px solid rgba(184,134,11,.4);}
+  background:linear-gradient(160deg,var(--eo-bg-busy),var(--eo-accent-soft));border-bottom:1px solid var(--eo-line-strong);}
 .eo-title{font-weight:700;flex:1;}
-.eo-close{cursor:pointer;padding:4px 12px;border-radius:8px;background:rgba(255,255,255,.55);font-size:15px;}
-.eo-close:hover{background:rgba(255,255,255,.85);}
+.eo-close{cursor:pointer;padding:4px 12px;border-radius:8px;background:var(--eo-white-1);font-size:15px;}
+.eo-close:hover{background:var(--eo-white-2);}
 .eo-body{padding:12px;overflow:visible;flex:1;}
 .eo-row{display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap;}
 .eo-row>label{min-width:78px;color:var(--eo-text-2);}
-.eo-btn{padding:5px 12px;border-radius:8px;border:1px solid rgba(184,134,11,.5);
+.eo-btn{padding:5px 12px;border-radius:8px;border:1px solid var(--eo-line-strong);
   background:var(--eo-bg-warm);cursor:pointer;color:var(--eo-dark-2);font-size:13px;}
-.eo-btn:hover{background:#fdeec4;}
+.eo-btn:hover{background:var(--eo-hl-1);}
 .eo-btn:disabled{opacity:.5;cursor:not-allowed;}
 .eo-btn.eo-primary{background:var(--eo-accent-2);border-color:var(--eo-accent);font-weight:600;}
 /* 2026-11-10 危晓：土黄实心块在面板里显得突兀，改成跟悬浮球、激活标签同一套渐变。
    保留「主要操作」的分量（加粗、深一点的边框），但颜色归到面板色系里。 */
 .eo-btn.eo-grad{background:linear-gradient(160deg,var(--eo-bg-busy),var(--eo-accent-soft));
   border-color:var(--eo-line-strong);color:var(--eo-dark-2);font-weight:600;
-  box-shadow:0 1px 3px rgba(184,134,11,.18);}
+  box-shadow:0 1px 3px var(--eo-line-soft);}
 .eo-btn.eo-grad:hover{filter:brightness(1.04);background:linear-gradient(160deg,var(--eo-bg-busy),var(--eo-accent-soft));}
 /* 待选事件的操作按钮（采用/丢弃）：默认不高亮，只有按住的那一下亮，松开就灭。
    采用不再用 eo-primary 常亮——列表里好几个草稿时，常亮的按钮容易让人以为是当前选中 */
@@ -3575,7 +3812,7 @@
    那条现在废弃——一条几百行的日志或大纲会把整页拉得极长，找按钮要翻半天。
    改成各框自己限高、自己滚，整页长度因此可控。52dvh 而不是 52vh：手机地址栏收放时 vh 不变，
    用 vh 会让框比可视区高、底部被挡住。 */
-.eo-box{border:1px solid rgba(184,134,11,.32);border-radius:9px;padding:9px 10px;
+.eo-box{border:1px solid var(--eo-line);border-radius:9px;padding:9px 10px;
   background:var(--eo-bg-soft);margin-bottom:9px;white-space:pre-wrap;word-break:break-word;
   max-height:52dvh;overflow-y:auto;overflow-x:auto;
   overscroll-behavior:contain;-webkit-overflow-scrolling:touch;line-height:1.55;}
@@ -3584,50 +3821,50 @@
 .eo-map-list{margin:4px 0 6px;}
 .eo-map-from{font-weight:600;}
 .eo-map-to{color:var(--eo-text-2);}
-.eo-err{color:#c62828;font-size:12px;line-height:1.5;}
+.eo-err{color:var(--eo-danger);font-size:12px;line-height:1.5;}
 /* 行内提醒（2026-11-04）：跟着输入框走，不带边框和背景，只把字染色，免得撑开行高 */
-.eo-hint-note{color:#a35c00;font-weight:600;}
+.eo-hint-note{color:var(--eo-text-7);font-weight:600;}
 /* 大纲正文：保留换行与缩进，不加高度上限（大纲本来就有几百行，截断反而看不到全貌） */
 .eo-outline-text{white-space:pre-wrap;word-break:break-word;line-height:1.7;
-  font-size:13px;color:var(--eo-text);background:var(--eo-bg);border:1px solid rgba(184,134,11,.28);
+  font-size:13px;color:var(--eo-text);background:var(--eo-bg);border:1px solid var(--eo-line);
   border-radius:9px;padding:10px 12px;margin-bottom:10px;}
 /* 子项语义说明：紧跟在对应下拉框下面，小一号、更淡 */
 .eo-subdesc{font-size:11px;color:var(--eo-text-4);margin:-2px 0 6px 8px;}
-.eo-warn{color:#a35c00;background:var(--eo-bg-busy);border:1px solid #e6c37a;
+.eo-warn{color:var(--eo-text-7);background:var(--eo-bg-busy);border:1px solid var(--eo-line-strong);
   border-radius:8px;padding:7px 9px;margin-bottom:9px;font-size:12px;}
 .eo-ok{color:var(--eo-ok);}
 /* 面板内确认条（2026-11-02：替代原生 confirm，原生框在手机上阻塞且与本面板样式脱节） */
 .eo-confirmbar{display:none;align-items:center;gap:10px;padding:10px 20px;
-  background:var(--eo-bg-busy);border-bottom:1px solid rgba(184,134,11,.45);font-size:13px;color:#6b4a00;}
+  background:var(--eo-bg-busy);border-bottom:1px solid var(--eo-line-strong);font-size:13px;color:var(--eo-text);}
 .eo-confirmbar.eo-confirmbar-open{display:flex;}
 .eo-confirmbar .eo-confirm-text{flex:1;line-height:1.5;}
 .eo-confirmbar .eo-btn{flex:none;}
-.eo-btn-danger{background:var(--eo-danger);border-color:var(--eo-danger-deep);color:#fff;}
+.eo-btn-danger{background:var(--eo-danger);border-color:var(--eo-danger-deep);color:var(--eo-white);}
 .eo-btn-danger:hover{background:var(--eo-danger-deep);}
 /* 右下角轻提示（替代 alert）：3 秒自走，失败的留 6 秒 */
 .eo-toasts{position:fixed;right:16px;bottom:16px;z-index:30005;display:flex;
   flex-direction:column;align-items:flex-end;gap:8px;pointer-events:none;}
 .eo-toast{max-width:min(420px,80vw);padding:9px 14px;border-radius:8px;font-size:13px;line-height:1.5;
-  background:var(--eo-bg);border:1px solid rgba(184,134,11,.5);color:var(--eo-text);
-  box-shadow:0 4px 14px rgba(0,0,0,.16);pointer-events:auto;opacity:0;transform:translateY(6px);
+  background:var(--eo-bg);border:1px solid var(--eo-line-strong);color:var(--eo-text);
+  box-shadow:0 4px 14px var(--eo-mask-1);pointer-events:auto;opacity:0;transform:translateY(6px);
   transition:opacity .18s,transform .18s;}
 .eo-toast.eo-toast-in{opacity:1;transform:none;}
 .eo-toast.eo-toast-bad{background:var(--eo-bad-bg);border-color:var(--eo-bad-line);color:var(--eo-bad-text);}
-.eo-bad{color:#a11;font-size:12px;}
+.eo-bad{color:var(--eo-bad);font-size:12px;}
 .eo-bad-box{color:var(--eo-bad-text);background:var(--eo-bad-bg);border:1px solid var(--eo-bad-line);
   border-radius:8px;padding:8px 10px;margin-bottom:9px;font-size:12px;line-height:1.6;}
 /* 2026-11-09：生成失败的待选事件在列表里就要标出来，不能混在正常事件里 */
 .eo-bad-flag{color:var(--eo-bad-text);background:var(--eo-bad-bg);border:1px solid var(--eo-bad-line);
   border-radius:6px;padding:1px 7px;font-size:11px;white-space:nowrap;cursor:help;}
 
-select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11,.45);
+select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-strong);
   background:var(--eo-bg);color:var(--eo-text);font-size:13px;}
 /* 待选事件：列表式排布，每一项带采用/丢弃/展示大纲/编辑
    按钮样式（2026-11-02 危晓定）：采用、丢弃平时不高亮，按住那一下才亮；
    展示大纲、编辑是开关，开着常亮、点一次收起就灭 */
 .eo-drafts{display:flex;flex-direction:column;gap:8px;margin:6px 0 10px;}
 /* M16 待选里的链分组 */
-.eo-chaindraft{border:1px dashed #d9c48a;border-radius:8px;padding:6px;display:block;}
+.eo-chaindraft{border:1px dashed var(--eo-line-strong);border-radius:8px;padding:6px;display:block;}
 /* 2026-11-10 危晓：待选链改成可折叠。details 默认是 block，
    原来这里是 flex 排版，改成 block 之后节点卡片靠 gap 已经不够，
    用 margin 补回来，同时给 summary 一个可点的样子。 */
@@ -3665,17 +3902,17 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
 .eo-btn-toggle{border-left:3px solid transparent;}
 .eo-btn-toggle.eo-on{border-left-color:var(--eo-accent);font-weight:700;}
 /* 进度条：失败那一步要看得出来是哪一步（2026-11-02） */
-.eo-progress-row.eo-progress-failed{color:var(--eo-danger);}
+.eo-progress-row.eo-progress-failed{color:var(--eo-danger);font-weight:600;}
 .eo-progress-row.eo-progress-failed .eo-progress-mark{color:var(--eo-danger);font-weight:700;}
 .eo-draft-name{font-weight:700;color:var(--eo-text-2);font-size:13px;}
 .eo-draft-meta{font-size:11px;color:var(--eo-text-4);}
 .eo-draft-brief{font-size:12px;color:var(--eo-text-6);line-height:1.6;margin:4px 0 6px;}
-.eo-draft-body{margin-top:8px;border-top:1px dashed rgba(184,134,11,.3);padding-top:8px;}
+.eo-draft-body{margin-top:8px;border-top:1px dashed var(--eo-line);padding-top:8px;}
 /* 草稿编辑：中文表单，一格一格填，不用看 YAML */
 .eo-draft-edit .eo-form-sec{font-weight:600;color:var(--eo-text-2);font-size:13px;margin:12px 0 6px;
-  border-bottom:1px solid rgba(184,134,11,.25);padding-bottom:4px;}
+  border-bottom:1px solid var(--eo-line);padding-bottom:4px;}
 .eo-draft-edit .eo-list{display:flex;flex-direction:column;gap:8px;}
-.eo-formcard{background:var(--eo-bg-soft);border:1px solid rgba(184,134,11,.3);border-radius:8px;padding:8px 10px;}
+.eo-formcard{background:var(--eo-bg-soft);border:1px solid var(--eo-line);border-radius:8px;padding:8px 10px;}
 .eo-formcard-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px;}
 .eo-formcard-title{font-weight:700;color:var(--eo-text-2);font-size:12px;flex:1;min-width:60px;}
 .eo-draft-edit .eo-field{display:flex;gap:8px;align-items:flex-start;margin-bottom:6px;}
@@ -3702,45 +3939,45 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
 .eo-tab{padding:9px 16px;cursor:pointer;border-radius:9px 9px 0 0;color:var(--eo-text-5);
   font-size:14px;display:flex;align-items:center;gap:6px;white-space:nowrap;}
 .eo-tab:hover{background:var(--eo-bg-warm);color:var(--eo-dark-2);}
-.eo-tab-active{background:linear-gradient(160deg,var(--eo-bg-busy),var(--eo-accent-soft));color:#4a3208;
+.eo-tab-active{background:linear-gradient(160deg,var(--eo-bg-busy),var(--eo-accent-soft));color:var(--eo-dark);
 .eo-tab:focus-visible,.eo-node:focus-visible,.eo-btn:focus-visible,
 .eo-input:focus-visible,.eo-sel:focus-visible,.eo-close:focus-visible{
   outline:2px solid var(--eo-accent);outline-offset:2px;}
   font-weight:700;border-bottom:2px solid var(--eo-accent);margin-bottom:-1px;}
-.eo-badge{background:var(--eo-accent);color:#fff;border-radius:9px;padding:0 6px;
+.eo-badge{background:var(--eo-accent);color:var(--eo-white);border-radius:9px;padding:0 6px;
   font-size:11px;line-height:16px;min-width:16px;text-align:center;font-weight:600;}
 .eo-badge-err{background:var(--eo-danger);}
 .eo-page{display:block;}
 
 /* 折叠块 */
-.eo-details{border:1px solid rgba(184,134,11,.32);border-radius:9px;
+.eo-details{border:1px solid var(--eo-line);border-radius:9px;
   background:var(--eo-bg-soft);margin:8px 0;padding:0 10px;}
 .eo-details>summary{cursor:pointer;padding:9px 0;color:var(--eo-text-2);font-weight:600;
   font-size:13px;user-select:none;list-style:none;}
 .eo-details>summary::-webkit-details-marker{display:none;}
 .eo-details>summary::before{content:"▸ ";color:var(--eo-accent);}
 .eo-details[open]>summary::before{content:"▾ ";}
-.eo-details[open]>summary{border-bottom:1px dashed rgba(184,134,11,.3);margin-bottom:8px;}
+.eo-details[open]>summary{border-bottom:1px dashed var(--eo-line);margin-bottom:8px;}
 /* 折叠块里的框：外面已经收了一层，可以放宽一点，但仍是有限值。
    2026-11-14 危晓要求核对小屏：原来写 70dvh，手机上一个参数组展开就吃掉大半个屏幕，
    框内滚动和页面滚动叠在一起，反而更难滑。现在按常见的窄屏可视高度重估：
    46dvh 大约留出上下各四分之一给标题和按钮，同时给 180px 下限防止横屏时框太矮。 */
 .eo-details .eo-box{max-height:46dvh;min-height:180px;}
-.eo-subsec{margin:12px 0 4px;color:#8a6a1e;font-weight:600;font-size:12px;}
+.eo-subsec{margin:12px 0 4px;color:var(--eo-text-2);font-weight:600;font-size:12px;}
 /* 「从书里挑着屏蔽」的列表：有边框、有上下限，滚不滚动一眼看得出来。
    原来只写了 max-height + overflow，条数多的时候看着就是一段没有边界的文字，
    不知道下面还能滑（2026-11-19 危晓）。 */
 .eo-pick-list{max-height:340px;min-height:120px;overflow-y:auto;
-  border:1px solid rgba(184,134,11,.32);border-radius:9px;
+  border:1px solid var(--eo-line);border-radius:9px;
 /* 已屏蔽条目：给个框、框内可滑，跟「世界书条目」那个列表一个观感
    （2026-11-19 危晓：屏蔽的条目也要用框框起来，框内可以滑动）。 */
 .eo-block-list{max-height:220px;min-height:44px;overflow-y:auto;
-  border:1px solid rgba(184,134,11,.32);border-radius:9px;
+  border:1px solid var(--eo-line);border-radius:9px;
   background:var(--eo-bg);padding:6px 8px;margin:7px 0;
   overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}
   background:var(--eo-bg);padding:6px 8px;margin:7px 0;
   overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}
-.eo-pick-item{border-bottom:1px dashed rgba(184,134,11,.22);}
+.eo-pick-item{border-bottom:1px dashed var(--eo-line-soft);}
 .eo-pick-item:last-child{border-bottom:none;}
 .eo-pick-sum{display:flex;align-items:center;gap:8px;cursor:pointer;
   padding:7px 2px;list-style:none;font-size:13px;user-select:none;}
@@ -3750,13 +3987,13 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
 .eo-pick-item.eo-open>.eo-pick-sum::before{content:"▾ ";}
 .eo-pick-body{max-height:220px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;
   font-size:12px;line-height:1.5;color:var(--eo-text-2);
-  border:1px solid rgba(184,134,11,.28);border-radius:7px;background:var(--eo-bg-soft);
+  border:1px solid var(--eo-line);border-radius:7px;background:var(--eo-bg-soft);
   margin:2px 0 8px;padding:7px 9px;overscroll-behavior:contain;}
 
 /* 输入 */
-.eo-input{padding:6px 10px;border-radius:8px;border:1px solid rgba(184,134,11,.45);
+.eo-input{padding:6px 10px;border-radius:8px;border:1px solid var(--eo-line-strong);
   background:var(--eo-bg);color:var(--eo-text);font-size:13px;flex:1;min-width:0;}
-.eo-input:focus{outline:2px solid rgba(184,134,11,.28);outline-offset:0;}
+.eo-input:focus{outline:2px solid var(--eo-line);outline-offset:0;}
 .eo-textarea{width:100%;box-sizing:border-box;resize:vertical;line-height:1.6;
   font-family:inherit;margin-bottom:9px;}
 /* 大纲原文编辑框：整份 YAML 直接改。
@@ -3775,8 +4012,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
   overflow-y:auto;overflow-x:hidden;max-height:58dvh;
   overscroll-behavior:contain;-webkit-overflow-scrolling:touch;tab-size:2;min-height:320px;
 }
-.eo-outline-editor:focus{outline:2px solid rgba(184,134,11,.28);outline-offset:0;
-  border-color:rgba(184,134,11,.6);}
+.eo-outline-editor:focus{outline:2px solid var(--eo-line);outline-offset:0;
+  border-color:var(--eo-line-strong);}
 .eo-editor-stat{color:var(--eo-text-4);font-size:12px;margin:0 0 8px;}
 .eo-editor-dirty{color:var(--eo-accent);font-weight:600;}
 
@@ -3784,8 +4021,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
 .eo-node{padding:4px 6px;cursor:pointer;border-radius:6px;line-height:1.55;}
 .eo-node:hover{background:var(--eo-bg-busy);}
 .eo-node-on{color:var(--eo-ok);font-weight:600;}
-.eo-node-suggest{color:#8a5a00;background:var(--eo-bg-warm);}
-.eo-suggest{display:flex;align-items:center;gap:8px;padding:3px 4px;border-bottom:1px dashed #e6d7b0;}
+.eo-node-suggest{color:var(--eo-accent-deep);background:var(--eo-bg-warm);}
+.eo-suggest{display:flex;align-items:center;gap:8px;padding:3px 4px;border-bottom:1px dashed var(--eo-line);}
 .eo-suggest span{flex:1;}
 
 /* 运行日志框：自己滚动，进来就停在最新一条（2026-11-14 危晓反馈：日志页排版不像样）
@@ -3808,24 +4045,24 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
 .eo-subtype-wrap{align-items:flex-start;}
 .eo-subtypes{display:flex;flex-wrap:wrap;gap:5px;flex:1;}
 .eo-subtype{padding:2px 9px;font-size:12px;line-height:1.5;}
-.eo-subtype-on{background:var(--eo-accent-soft);color:var(--eo-dark);font-weight:700;border-color:#c9a13a;}
+.eo-subtype-on{background:var(--eo-accent-soft);color:var(--eo-dark);font-weight:700;border-color:var(--eo-accent-2);}
 
 /* 事件参数：可折叠分组 + 大致/详细 */
-.eo-prefgroup{margin:6px 0;border:1px solid #e8dbb3;border-radius:8px;background:var(--eo-bg);}
+.eo-prefgroup{margin:6px 0;border:1px solid var(--eo-line);border-radius:8px;background:var(--eo-bg);}
 /* M16 事件链 */
 .eo-chainmode{margin:6px 0 8px;}
 /* 2026-12-02 危晓：按钮不随折叠收起。box 与 bar 是同一张卡的上中下三段：
    box 只去掉上边框，bar 只留底边框，并靠 margin-top:-9px 把两段合成一块看起来的卡。 */
-.eo-chainbox{margin:8px 0 0;border:1px solid #d9c48a;border-bottom:none;border-radius:8px 8px 0 0;background:#fdfaf0;padding:8px 10px;}
+.eo-chainbox{margin:8px 0 0;border:1px solid var(--eo-line-strong);border-bottom:none;border-radius:8px 8px 0 0;background:var(--eo-bg-warm);padding:8px 10px;}
 .eo-chainbox .eo-sec-title{font-weight:600;color:var(--eo-text-2);font-size:13px;margin-bottom:6px;}
-.eo-chainbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:-9px 0 8px;padding:6px 10px;border:1px solid #d9c48a;border-top:none;border-radius:0 0 8px 8px;background:#fdfaf0;}
+.eo-chainbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:-9px 0 8px;padding:6px 10px;border:1px solid var(--eo-line-strong);border-top:none;border-radius:0 0 8px 8px;background:var(--eo-bg-warm);}
 .eo-chainlist{margin:6px 0;}
 /* M16 链模式：每个节点一个折叠块 */
 .eo-chainnodes{display:flex;flex-direction:column;gap:8px;margin:6px 0 10px;}
 .eo-chainnode-box{margin:0;}
-.eo-chainnode-prefs{padding:6px 0 0 6px;border-top:1px dashed #e0d3ae;margin-top:6px;}
+.eo-chainnode-prefs{padding:6px 0 0 6px;border-top:1px dashed var(--eo-line);margin-top:6px;}
 .eo-chainnode-prefs .eo-sec{margin-top:8px;}
-.eo-chainprefs{margin:4px 0 8px;padding:6px 8px;border:1px solid #e8dbb3;border-radius:8px;background:#fdfaf0;}
+.eo-chainprefs{margin:4px 0 8px;padding:6px 8px;border:1px solid var(--eo-line);border-radius:8px;background:var(--eo-bg-warm);}
 /* 2026-11-09 手机端显示修复（危晓：一眼看完文字，而不是只看得到开头几个字）。
    原来节点行是 display:flex 横排「编号 + 类型下拉 + 简介输入框」，
    手机宽度约 390px，减去编号 20px、下拉 96px、两处间距 12px，简介只剩 262px；
@@ -3836,8 +4073,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
 .eo-chainnum{flex:0 0 20px;text-align:center;font-weight:600;color:var(--eo-text-2);font-size:12px;}
 .eo-chainnode .eo-select{flex:0 0 auto;min-width:96px;max-width:50%;}
 .eo-chaintype-txt{flex:0 0 auto;min-width:96px;max-width:50%;
-  padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11,.28);
-  background:#f4ecd8;color:var(--eo-text-2);font-size:12px;text-align:center;}
+  padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line);
+  background:var(--eo-bg-warm);color:var(--eo-text-2);font-size:12px;text-align:center;}
 
 .eo-chainnode .eo-input{min-width:0;width:100%;box-sizing:border-box;}
 /* 多行自适应框：默认一行高，内容多了自动撑高（脚本里按 scrollHeight 调）。
@@ -3850,21 +4087,21 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
 .eo-auto{
   width:100%;box-sizing:border-box;resize:vertical;
   font:inherit;font-size:13px;line-height:1.5;min-height:2.2em;
-  padding:6px 10px;border-radius:8px;border:1px solid rgba(184,134,11,.45);
-  background:#fffdf7;color:inherit;
+  padding:6px 10px;border-radius:8px;border:1px solid var(--eo-line-strong);
+  background:var(--eo-bg);color:inherit;
   -webkit-appearance:none;appearance:none;
   /* 2026-11-24 危晓：这个框的高度由脚本按内容算，不该出现滚动条。
      兜底一条——高度算差一两像素时也不给它一条竖滚条。 */
   overflow-y:hidden;
 }
 .eo-auto::placeholder{color:var(--eo-text-2);opacity:.55;}
-.eo-auto:focus{outline:2px solid rgba(184,134,11,.28);outline-offset:0;}
+.eo-auto:focus{outline:2px solid var(--eo-line);outline-offset:0;}
 
 
 .eo-chaintri{margin:6px 0;}
 /* 2026-11-09：节点配置里的衔接条件区 */
-.eo-nodetrig{margin:8px 0 4px;padding:6px 8px;border:1px solid #e8dbb3;border-radius:8px;background:#fdfaf0;}
-.eo-nodetrig{margin:8px 0 4px;padding:6px 8px;border:1px solid #e8dbb3;border-radius:8px;background:#fdfaf0;}
+.eo-nodetrig{margin:8px 0 4px;padding:6px 8px;border:1px solid var(--eo-line);border-radius:8px;background:var(--eo-bg-warm);}
+.eo-nodetrig{margin:8px 0 4px;padding:6px 8px;border:1px solid var(--eo-line);border-radius:8px;background:var(--eo-bg-warm);}
 /* 2026-11-14：整块改成可折叠，summary 去掉默认三角、换成和别处一致的样式 */
 .eo-nodetrig>summary{cursor:pointer;font-size:12px;color:var(--eo-text-3);list-style:none;}
 .eo-nodetrig>summary::-webkit-details-marker{display:none;}
@@ -3872,15 +4109,15 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
 .eo-nodetrig[open]>summary::before{content:"▾ ";}
 .eo-nodetrig[open]>summary{margin-bottom:6px;color:var(--eo-text-2);}
 .eo-nodetrig-list{margin:4px 0;}
-.eo-nodetrig-row{margin:6px 0;padding-bottom:6px;border-bottom:1px dashed #e8dbb3;}
+.eo-nodetrig-row{margin:6px 0;padding-bottom:6px;border-bottom:1px dashed var(--eo-line);}
 .eo-nodetrig-row:last-child{border-bottom:none;padding-bottom:0;}
 /* 2026-11-09：衔接条件挪进节点内部，挂在节点行下面，左边缩进对齐编号 */
 .eo-chainnode-edge{margin:2px 0 6px 26px;padding-left:8px;border-left:2px solid var(--eo-line);}
 
-.eo-chaingen{margin:6px 0;padding-top:4px;border-top:1px dashed #e0d3ae;}
-.eo-chainwait{position:fixed;inset:0;background:rgba(0,0,0,.28);z-index:99999;
+.eo-chaingen{margin:6px 0;padding-top:4px;border-top:1px dashed var(--eo-line);}
+.eo-chainwait{position:fixed;inset:0;background:var(--eo-mask-2);z-index:99999;
   display:flex;align-items:center;justify-content:center;}
-.eo-chainwait-box{background:#fffdf6;border:1px solid #d9c48a;border-radius:10px;
+.eo-chainwait-box{background:var(--eo-bg);border:1px solid var(--eo-line-strong);border-radius:10px;
   padding:14px 18px;max-width:420px;display:flex;flex-direction:column;gap:8px;}
 .eo-chainwait-box .eo-hint{line-height:1.5;}
 .eo-prefgroup-sum{cursor:pointer;padding:7px 10px;font-weight:600;color:var(--eo-text-2);font-size:13px;
@@ -3890,7 +4127,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
 .eo-prefgroup[open] .eo-prefgroup-sum::before{content:'▾ ';}
 .eo-prefgroup-body{padding:2px 10px 8px;}
 /* 设置页可折叠节（2026-11-04）：难度档位、事件类型、参数自定义项都用它 */
-.eo-setsec{margin:4px 0 10px;border:1px solid #e8dbb3;border-radius:8px;padding:0 10px 6px;}
+.eo-setsec{margin:4px 0 10px;border:1px solid var(--eo-line);border-radius:8px;padding:0 10px 6px;}
 .eo-setsec-sum{cursor:pointer;padding:8px 2px;font-weight:700;color:var(--eo-text-2);font-size:13px;
   list-style:none;user-select:none;display:flex;align-items:center;gap:8px;}
 .eo-setsec-sum::-webkit-details-marker{display:none;}
@@ -3906,7 +4143,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
 .eo-modebtn-on{background:var(--eo-accent-soft);color:var(--eo-dark);font-weight:700;}
 
 /* 记忆来源的子项（shujuku 诊断） */
-.eo-sub{margin:2px 0 6px 18px;padding:6px 10px;border-left:3px solid #e6cd8a;background:var(--eo-bg);border-radius:0 6px 6px 0;}
+.eo-sub{margin:2px 0 6px 18px;padding:6px 10px;border-left:3px solid var(--eo-line-strong);background:var(--eo-bg);border-radius:0 6px 6px 0;}
 .eo-sub-title{font-size:13px;font-weight:600;color:var(--eo-text-2);margin-bottom:2px;}
 
 /* 盘点模式：标题上的问号 */
@@ -3915,15 +4152,15 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
    否则小括号和问号会紧贴在文字上（2026-11-19 危晓） */
 .eo-sum-title{display:flex;align-items:center;gap:6px;}
 .eo-sum-note{margin-left:2px;font-weight:400;color:var(--eo-text-2);}
-.eo-sum-btn{margin-left:auto;font-weight:400;font-size:12px;color:var(--eo-text-2);cursor:pointer;border:1px solid rgba(184,134,11,.32);border-radius:6px;padding:1px 7px;}.eo-sum-btn:hover{color:var(--eo-text-1);background:var(--eo-bg-soft);}
+.eo-sum-btn{margin-left:auto;font-weight:400;font-size:12px;color:var(--eo-text-2);cursor:pointer;border:1px solid var(--eo-line);border-radius:6px;padding:1px 7px;}.eo-sum-btn:hover{color:var(--eo-text-1);background:var(--eo-bg-soft);}
 .eo-help{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;
-  border-radius:50%;border:1px solid var(--eo-accent);color:#8a6a10;font-size:11px;font-weight:700;
-  cursor:pointer;user-select:none;position:relative;background:#fff8e2;}
-.eo-help:hover{background:#f5e0a8;}
+  border-radius:50%;border:1px solid var(--eo-accent);color:var(--eo-accent-deep);font-size:11px;font-weight:700;
+  cursor:pointer;user-select:none;position:relative;background:var(--eo-hl-1);}
+.eo-help:hover{background:var(--eo-hl-2);}
 .eo-help-on{background:var(--eo-accent-soft);color:var(--eo-dark);}
 .eo-tip{position:absolute;left:22px;top:-4px;width:260px;padding:8px 10px;border-radius:8px;
-  background:#3a3222;color:var(--eo-bg-warm);font-size:12px;font-weight:400;line-height:1.6;
-  box-shadow:0 3px 12px rgba(0,0,0,.28);z-index:10;white-space:normal;}
+  background:var(--eo-dark);color:var(--eo-bg-warm);font-size:12px;font-weight:400;line-height:1.6;
+  box-shadow:0 3px 12px var(--eo-mask-2);z-index:10;white-space:normal;}
 /* 偏好项里的问号在行内偏右，提示框改成从问号正下方向右展开，
    否则 260px 的框会顶出面板右缘 */
 .eo-help-inline .eo-tip{left:-6px;top:20px;}
@@ -3933,8 +4170,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
 /* 盘点模式：三档各占一行 */
 .eo-modes{display:flex;flex-direction:column;gap:5px;margin:4px 0;}
 .eo-mode{display:flex;gap:8px;align-items:flex-start;padding:5px 8px;border-radius:6px;
-  background:#fdf8ec;font-size:12px;line-height:1.6;color:var(--eo-text-6);}
-.eo-mode-tag{flex:0 0 auto;font-weight:700;color:#7a5a0a;}
+  background:var(--eo-bg-soft);font-size:12px;line-height:1.6;color:var(--eo-text-6);}
+.eo-mode-tag{flex:0 0 auto;font-weight:700;color:var(--eo-text-2);}
 
 `;
         document.head.appendChild(style);

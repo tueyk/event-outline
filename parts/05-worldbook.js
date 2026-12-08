@@ -1144,10 +1144,18 @@
         let totalEntries = 0;
         let disabledEntries = 0;
         for (const info of bookList) {
+            // 2026-12-08 危晓：每本之间看一眼有没有被放弃。
+            // 读世界书是最耗时的步骤之一（实测 22 秒），原来是整段跑完才轮到别的检查，
+            // 用户在读到第三本时点放弃，也得等剩下几本全读完。逐本读天然有间隔，正好当检查点。
+            // 提示里带上读到第几本，读者一眼知道停在哪。
+            if (typeof checkAbort === 'function') checkAbort(`读取世界书（第 ${bookList.indexOf(info) + 1}/${bookList.length} 本）`);
             let data;
             try {
                 data = await readWorldBook(info.name);
             } catch (e) {
+                // 检查点抛出的是「已放弃等待」，不能当成「这本书读失败」吞掉，
+                // 否则放弃之后还会继续读下一本。
+                if (e && /已放弃等待/.test(String(e.message || ''))) throw e;
                 failed.push({ name: info.name, reason: e.message });
                 continue;
             }

@@ -23,7 +23,7 @@
         let settleReject = null;
         const pending = {
             controller: null,
-            giveUp: () => { if (settleReject) settleReject(new Error('已放弃等待模型返回')); },
+            giveUp: () => { if (settleReject) settleReject(new Error('已放弃等待：模型请求返回中')); },
         };
         S.pendingRequest = pending;
 
@@ -105,7 +105,11 @@
         };
         const failed = (e) => {
             error(`调用模型失败（耗时 ${((Date.now() - t0) / 1000).toFixed(1)} 秒）：${e && e.message || e}`);
-            if (S.busy && S.progress.startedAt) step(`模型调用失败：${(e && e.message) || e}`);
+            // 2026-12-08 危晓：这里原来用 step() 另起一行写「模型调用失败：…」，
+            // 而调用方紧接着又走 failProgress()，把同一个原因再缀到上一行后面，
+            // 进度条里于是出现两条一模一样的「已放弃等待模型返回」。
+            // 现在失败只用 failProgress 标一行（它会认重），这里不再另起一行。
+            // 日志侧不受影响——上面那行 error() 照记，事后翻日志仍看得到耗时与原因。
             throw e;
         };
 
@@ -236,13 +240,23 @@
         // 以前这里没有任何超时：接口挂住就永远等下去，busy 不会解除，只能刷新页面
         const timeoutMs = directTimeoutMs();
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        // 2026-12-08 危晓报：点「放弃等待」之后，提示却写成「等了 180 秒没有返回」。
+        // 根因是 abort 有两条来源——超时自己掐断、用户点按钮掐断——而 catch 里一律按超时写文案。
+        // 这里用 S.abortReason 记下是谁掐的，catch 按它给对应的话。
+        if (typeof S !== 'undefined') S.abortReason = '';
         if (S.pendingRequest && controller) {
             S.pendingRequest.controller = controller;
-            // 「放弃等待」按钮也走这里：abort 之后 fetch 会抛 AbortError
+            // 「放弃等待」按钮走这里：abort 之后 fetch 会抛 AbortError。
+            // 先标上来源再 abort，否则 abort 同步触发 catch 时标记还没写进去。
             const prevGiveUp = S.pendingRequest.giveUp;
-            S.pendingRequest.giveUp = () => { prevGiveUp(); try { controller.abort(); } catch (e) { /* 忽略 */ } };
+            S.pendingRequest.giveUp = () => {
+                if (typeof S !== 'undefined') S.abortReason = 'user';
+                prevGiveUp();
+                try { controller.abort(); } catch (e) { /* 忽略 */ }
+            };
         }
         const timer = setTimeout(() => {
+            if (typeof S !== 'undefined' && !S.abortReason) S.abortReason = 'timeout';
             if (controller) { try { controller.abort(); } catch (e) { /* 忽略 */ } }
         }, timeoutMs);
 
@@ -275,11 +289,19 @@
             });
         } catch (e) {
             if (e && (e.name === 'AbortError' || e.code === 20)) {
-                throw new Error(`等了 ${Math.round(timeoutMs / 1000)} 秒没有返回，已放弃`);
+                // 2026-12-08：按来源给话。用户点「放弃等待」时不能说成「等了 180 秒」——
+                // 那是用户自己结束的，与等满超时是两回事，写错了会让人以为按钮没生效。
+                if (typeof S !== 'undefined' && S.abortReason === 'user') {
+                    // 2026-12-08：带上停在哪一步，与其他检查点的写法一致
+                    throw new Error('已放弃等待：模型请求返回中');
+                }
+                const waited = Math.round((Date.now() - t0) / 1000);
+                throw new Error(`等了 ${waited} 秒没有返回，已放弃`);
             }
             throw new Error(`无法连接 ${url}：${e && e.message || e}`);
         } finally {
             clearTimeout(timer);
+            if (typeof S !== 'undefined') S.abortReason = '';
         }
         const text = await resp.text();
         if (!resp.ok) {
@@ -1431,10 +1453,12 @@
             // 2026-12-01（骨架合成一套）：其余可选块同样「出现即齐全」。
             // 第二套示例删掉之后，这些块只剩主套里的一行签名，模型只写一个子键就交上来
             // 不会有任何提示；整块不写仍不算错（遭遇战没有援军、不撤退都很正常）。
+            // 2026-12-08 危晓：撤退只剩 route，伤亡只剩 note；对应的「出现即齐全」表一并收窄，
+            // 否则模型照旧骨架多写了 condition / cost / forecast 不会被指出来。
             const optBlocks = [
                 ['reinforcements', ['wave', 'arrive', 'size'], '援军'],
-                ['retreat', ['condition', 'cost', 'route'], '撤退'],
-                ['casualty', ['note', 'forecast'], '伤亡'],
+                ['retreat', ['route'], '撤退'],
+                ['casualty', ['note'], '伤亡'],
             ];
             for (const [key, subs, blkLabel] of optBlocks) {
                 const raw = innerVal(key);

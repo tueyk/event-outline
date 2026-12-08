@@ -311,14 +311,59 @@
         return String(key).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
     }
 
-    /** 放弃当前这次模型请求（界面上的「放弃等待」按钮调）。没在等就什么也不做 */
+    /**
+     * 放弃当前这一步（界面上的「放弃等待」按钮调）。
+     *
+     * 2026-12-08 危晓：原来它只认 S.pendingRequest（模型请求），
+     * 于是读取世界书、读取楼层这些耗时步骤点了没反应。
+     * 现在分两条路：
+     *   ① 有模型请求在等 → 按原来的方式 abort 掉；
+     *   ② 没有请求、但有流程在跑 → 立一个「放弃」信号，各步骤的检查点看到它就抛错退出。
+     * 读世界书这类逐本读的步骤在每本之间看信号，读取楼层在循环里看信号，
+     * 所以点了之后会在最近的一个检查点停下，而不是等它整段跑完。
+     * 同步的大计算（例如一次性遍历几万条消息）没法从外部打断，
+     * 那种情况只能等它跑到下一个检查点。
+     *
+     * @returns {boolean} 有没有拦下什么
+     */
     function abortPendingRequest() {
+        // ① 模型请求：abort 后 fetch 抛 AbortError，外层 giveUp 让它收尾
         const p = S.pendingRequest;
+        // ② 流程中断信号：不管有没有请求在等，都先立起来，
+        // 这样「请求刚被 abort、流程还要继续走几步才停」时也能及时退出。
+        try { S.abortReason = 'user'; } catch (e) { /* 忽略 */ }
+        try { S.abortFlow = true; } catch (e) { /* 忽略 */ }
         if (!p) return false;
         S.pendingRequest = null;
+        // 先标来源再 abort。abort 会同步把 fetch 打回 catch，
+        // 标记晚一步写就赶不上，提示又会变成「等了 N 秒」。
         try { if (p.controller) p.controller.abort(); } catch (e) { /* 老浏览器没有 abort，忽略 */ }
         p.giveUp();
         return true;
+    }
+
+    /**
+     * 检查点：流程还在该继续吗。（2026-12-08）
+     *
+     * 每个耗时步骤前后各调一次。用户点了「放弃等待」，这里抛错，
+     * 异常一路冒到生成流程的 catch，界面据此收尾。
+     *
+     * 2026-12-08 危晓：原来不管停在哪一步，一律抛「已放弃等待模型返回」——
+     * 在读取世界书时点中断，也显示「已放弃等待模型返回」，读者看不出是停在哪一步。
+     * 现在每一步把自己的名字传进来，提示写成「已放弃等待：<停在哪一步>」。
+     * 不传就退回泛指的「已放弃等待」。
+     *
+     * @param {string} at 停在哪一步（例如「读取世界书」「组装最终 prompt」）
+     */
+    function checkAbort(at) {
+        if (!S.abortFlow) return;
+        const where = String(at || '').trim();
+        throw new Error(where ? `已放弃等待：${where}` : '已放弃等待');
+    }
+
+    /** 开始一段可中断的流程前调用，清掉上一轮残留的信号 */
+    function beginAbortableFlow() {
+        try { S.abortFlow = false; } catch (e) { /* 忽略 */ }
     }
 
     // 同一时刻只允许一条待确认；新的请求直接把旧的判为取消
