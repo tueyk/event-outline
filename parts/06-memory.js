@@ -625,12 +625,21 @@
      * ——快照是给生成模型看的，可能滞后一轮；事件大纲要的是最新值。
      */
     /**
-     * 重要角色表按专名筛行（2026-11-22 加）。
-     * 真机实测：24 人 8,133 字，其中 19 人已离场且与当前事件无关，占了状态表三分之二。
-     * 判据不按「在场 / 离场」硬切——那会把「去霍林村找赫尔曼」这种事件的人漏掉，
-     * 而是拿这张表自己的姓名与所在地点去语料里找：事件写了「洛伦兹」「石桥镇」，
-     * 洛伦兹和石桥镇上的三个人就进来。
-     * 兜底：一个都没命中 → 退回在场的；在场的也没有 → 全带（否则模型会以为这世界没人）。
+     * 重要角色表按专名筛行。2026-12-07 改走「事件专名优先」，替换原来的一刀切地名匹配。
+     *
+     * 旧做法把姓名与所在地点拆开，任一段撞上语料就留。真机（兰开斯特堡·第二卷）实测失效：
+     * 地点是「阿尔比恩王国·兰开斯特堡·坡道北段·挂灯客栈」这种层级写法，拆开后
+     * 「兰开斯特堡」在语料里出现 23 次、「挂灯客栈」35 次——因为每楼都写这个地点。
+     * 24 人里留下 12 人，等于没筛；而同一份数据里，真正该带的南坡村村长又不在表内。
+     *
+     * 现在的三层：
+     *   ① 强命中：姓名或地点出现在事件自己的文本里（事件名、框架提示、目的、走向、委托）
+     *      ——这是「这件事要打交道的人」，必带，不受在场状态影响。
+     *   ② 在场：状态列写着在场的人，带。事件跨场景时他们是最可能出场的。
+     *   ③ 只撞到通用地名的，不带。地名越往上层越宽（王国 > 城堡 > 路段 > 店铺），
+     *      拿它当判据等于把所有本地住户都放进来，那正是要被筛掉的。
+     *
+     * 兜底：①②都没人 → 退回在场的；在场的也没有 → 全带（否则模型会以为这世界没人）。
      */
     function filterCharacterSheet(sheet, corpusText, keepAll) {
         const content = (sheet && sheet.content) || [];
@@ -644,7 +653,6 @@
             return -1;
         };
         const iName = findCol(['姓名', '人物名称']);
-        const iLoc = findCol(['所在地点', '当前详细地点', 'current_location']);
         const iState = findCol(['在场状态']);
         const iAway = findCol(['是否离场']);
         const split = (v) => String(v == null ? '' : v).split(/[·•・\s\/、,，]+/).map(x => x.trim()).filter(x => x.length >= 2);
@@ -656,12 +664,16 @@
             return true;   // 两列都没有 → 当未知，按在场处理，别把新角色漏光
         };
         const rows = content.slice(1).filter(r => Array.isArray(r));
-        const hit = rows.filter(r => {
-            const terms = split(iName >= 0 ? r[iName] : '').concat(split(iLoc >= 0 ? r[iLoc] : ''));
-            return terms.some(w => corpusText.indexOf(w) >= 0);
+        // 强命中只认姓名。地点不参与——层级地名（王国·城堡·路段·店铺）越往上层越宽，
+        // 拿它撞事件文本等于把整座城的住户都算成「点名到的」，那是旧做法失效的原因。
+        const named = rows.filter(r => {
+            const names = split(iName >= 0 ? r[iName] : '');
+            return names.some(w => corpusText.indexOf(w) >= 0);
         });
-        let picked = hit;
-        let how = 'keyword';
+        const namedSet = new Set(named);
+        const present = rows.filter(r => isPresent(r) && !namedSet.has(r));
+        let picked = named.concat(present);
+        let how = 'named+present';
         if (!picked.length) {
             picked = rows.filter(isPresent);
             how = 'present';
@@ -670,12 +682,16 @@
             picked = rows;
             how = 'all';
         }
+        // 保持表内原顺序，别让强命中排到前面去改变模型对「谁在场」的直觉
+        const keep = new Set(picked);
+        picked = rows.filter(r => keep.has(r));
         return {
             name: sheet.name,
             content: [header].concat(picked),
-            filter: { total: rows.length, kept: picked.length, how },
+            filter: { total: rows.length, kept: picked.length, how, named: named.length },
         };
     }
+
 
     function buildStateTablesText(sheets, corpusParts) {
         const manual = sheetManualMap();

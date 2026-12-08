@@ -310,12 +310,6 @@
         '    chokepoint: ""                   # 哪里能卡住人',
         '    note: ""                         # 其他地形要素',
 
-        '  preparation:                       # 仅当本事件存在准备阶段时填写，五项一并写全',
-        '    supplies: ""                     # 带了什么',
-        '    traps: ""                        # 布了什么陷阱',
-        '    intel: ""                        # 打听过什么',
-        '    allies: ""                       # 谁在帮忙',
-        '    depart_time: ""                  # 备好多久之后动身，不写钟点',
         '  reinforcements:                    # 仅当有援军时填写，否则本行连同子项一并省略',
         '    - wave: ""                       # 第几波',
         '      arrive: ""                     # 什么条件下到场',
@@ -333,8 +327,7 @@
         'endings:                             # 这一仗可能收在哪几种局面，2-4 条；条数与 when / result 的写法见下方走向规则',
         '  - when: ""                         # 什么局面下走这条',
         '    result: ""                       # 这种局面下最后怎么收',
-        '    expect: ""                       # 期望结局写 true，其余写 false',
-        '    likelihood: ""                   # 宽裕、紧迫或苛刻',
+        '    likelihood: ""                   # 必写：顺理成章、须费周章或条件苛刻三档之一',
     ].join('\n');
 
     // ---- 二期 M9（2026-11-09）：谈判交涉 ----
@@ -536,7 +529,7 @@
 
 
     // ---- 二期 M13（2026-11-09）：日常杂务 ----
-    // 骨架要点：steps 一到三步就够，deliverable.accept 要能当场判定。
+    // 骨架要点：steps 一到三步就够，每步写明完成条件与时间约束。
     // 这类型的价值在「办成一件小事」，写成大冒险就串味了。
     const OUTLINE_SKELETON_CHORE = [
         "event_name: \"\"                       # 一句话说清这件活是什么，4-12 字",
@@ -544,32 +537,30 @@
         "event_type:                          # 主类型与次类型",
         "  primary: 日常杂务                  # 本次主类型，固定这个",
         "  secondary:                         # 0-3 个次类型；无需时整块删除",
-        "    - \"\"                             # 次类型名，写氛围词（跑腿 / 验收 / 磕碰这类）",
+        "    - \"\"                             # 次类型名，用氛围词概括这件活的额外色彩",
         "time_pressure:                       # 期限与拖延代价",
-        "  countdown: \"\"                      # 必须在哪个时点前交活，写场景里看得见的信号（摊子收摊、饭点）",
+        "  countdown: \"\"                      # 这件事的截止写在世界给出的信号上",
         "  duration: \"\"                       # 按戏内量级写要花多久",
         "  timeout_result: \"\"                 # 交晚了会怎样，一句话",
         "  delay_cost: \"\"                     # 每耽搁一段，谁先不耐烦",
         "danger:                              # 办砸了会怎样",
-        "  lethality: \"\"                      # 低 / 中 / 高；这一类不该死人，写成低",
+        "  lethality: \"\"                      # 低 / 中 / 高；这一类保持低",
         "  failure: \"\"                        # 办砸了会怎样，一句话",
         "  tolerance: \"\"                      # 容错次数",
         "  threat_source: \"\"                  # 麻烦来自谁或什么",
         "forbidden:                           # 禁止出现的走向",
-        "  - \"\"                               # 用「不得……」句式，3-5 条，管住「事情办着办着变成大战」",
+        "  - \"\"                               # 用「不得……」句式写，3-5 条，把这件事可能跑偏的方向框住",
         "structure:                           # 本次类型特有的结构",
-        "  steps:                             # 一件活拆成几步，一步一段；按顺序做，跳步就得回头重来；带验收的活，最后一步是当面交货",
+        "  steps:                             # 一件活拆成几步，按先后排；带验收的活，末步是当面交货",
         "    - step: 1                        # 从 1 连续编号",
         "      what: \"\"                       # 这一步做什么",
         "      where: \"\"                      # 在哪儿做",
-        "      deadline: \"\"                   # 这一步最晚到什么时候，可写自然语言",
-        "  deliverable:                       # 交上去的东西长什么样；带验收的活要把「怎样才算过关」写实，别写让人满意这种空话",
-        "    what: \"\"                         # 交出去的是什么",
-        "    accept: \"\"                       # 怎样才算过关",
+        "      done_when: \"\"                  # 本步完成条件，写可当场判定的结果",
+        "      time_limit: \"\"                 # 本步的时间约束，写世界给出的时间与这件事的截止；不受约束则写「无」",
         "  complications:                     # 半路会碰上的岔子，几个写几条",
         "    - what: \"\"                       # 出了什么事",
         "      how: \"\"                        # 怎么处理，或者不处理会怎样",
-        "  moral: \"\"                          # 是否存在需要选择之处；无则如实写「无」，不得虚构",
+
     ].join('\n');
 
 
@@ -1023,7 +1014,7 @@
     const ENDINGS_HINT_MAX = 8;
     // 2026-11-25 危晓：这个数组不再参与校验（用词约束全在提示词里），只作为三档的标准写法
     // 留给界面与提示词引用。改这里之前先想清楚：校验层已经不认它了，加词不会放宽任何限制。
-    const ENDING_LIKELIHOODS = ['宽裕', '紧迫', '苛刻'];
+    const ENDING_LIKELIHOODS = ['顺理成章', '须费周章', '条件苛刻'];
 
     /**
      * 「这一环还有没有别的走向」——**唯一真源**，界面与生成侧都数它。
@@ -1355,7 +1346,7 @@
      */
     const KNOWN_OUTLINE_BLOCKS = [
         'event_name', 'event_brief', 'event_type', 'time_pressure', 'danger',
-        'forbidden', 'structure', 'contract', 'endings', 'preparation',
+        'forbidden', 'structure', 'contract', 'endings',
         'reinforcements', 'retreat', 'casualty', 'countdown', 'duration',
     ];
     function misplacedBlockOf(problem) {
@@ -1499,10 +1490,10 @@
 
         '战斗冲突': {
             progress: { field: 'objectives' },
-            // 渲染顺序（2026-11-09 二期）：不写的话 required 先于 optional，
-            // 「事先准备」会被挤到最后。战前准备 → 交战要素 → 战后结果，按叙事时序读更顺。
-            order: ['enemy_forces', 'objectives', 'terrain', 'preparation',
-                'reinforcements', 'retreat', 'casualty'],
+            // 渲染顺序（2026-11-09 二期）：不写的话 required 先于 optional。
+            // 交战要素 → 战后结果，按叙事时序读更顺（2026-12-08：战前准备字段已撤掉）。
+            order: ['enemy_forces', 'objectives', 'terrain', 'reinforcements',
+                'retreat', 'casualty'],
             required: {
                 enemy_forces: {
                     kind: 'list',
@@ -1563,19 +1554,13 @@
                 // 2026-11-26：伤亡这一格原先叫 expect，与走向的 expect（期望结局）同名不同义，
                 // 看代码容易串。改叫 forecast（预计伤亡）；老数据由 migrateCasualtyExpect 搬过来。
                 casualty: { kind: 'map', keys: ['note', 'forecast'] },
-                preparation: {
-                    // M3：只有事先准备过的战斗才有。写成必填会逼模型给每场遭遇战硬凑物资清单。
-                    kind: 'map',
-                    keys: ['supplies', 'traps', 'intel', 'allies', 'depart_time'],
-                    when: '仅当此战存在准备阶段时填写',
-                    not_when: '遭遇战、突袭、伏击没有准备阶段，整块省略',
-                },
+
             },
             // 类型级的规则说明（不属于某个字段的约束写在这里）。
             // 2026-11-07 M6.2：这几条原来错写在 preparation 字段内部，
             // validateSpecMeta 一查就报「map 不认识 rules」——规则说明不是字段属性。
             rules: [
-                '填写 preparation 时五项须齐全，否则整块省略',
+
                 'enemy_forces 仅列会主动对抗者，地形与天气写入 terrain',
             ],
         },
@@ -1872,7 +1857,7 @@
         // 一旦超过就说明作者把这件小事写成大冒险了。
         '日常杂务': {
             progress: { field: 'steps' },
-            order: ['steps', 'deliverable', 'complications', 'moral'],
+            order: ['steps', 'complications'],
             required: {
                 steps: {
                     kind: 'list', min: 1, max: 3, refable: true,
@@ -1880,16 +1865,9 @@
                         step: { kind: 'int', seq: true },
                         what: { kind: 'text', note: '这一步做什么' },
                         where: { kind: 'text', note: '在哪做' },
-                        deadline: { kind: 'text', note: '什么时候前要做完' },
+                        done_when: { kind: 'text', note: '这一步怎样才算做完——写可当场判定的结果，不写时刻' },
+                        time_limit: { kind: 'text', note: '这一步的时间约束——写世界给出的时间与这件事的截止；不受约束写「无」' },
                         gain: { kind: 'text', note: '本步可获得什么——写明取得条件，不写具体数值' },
-                    },
-                },
-                deliverable: {
-                    kind: 'map',
-                    keys: ['what', 'accept'],
-                    sub: {
-                        what: { kind: 'text', required: true, note: '要交出去的东西' },
-                        accept: { kind: 'text', required: true, note: '怎么算验收通过——要能当场判定' },
                     },
                 },
             },
@@ -1902,16 +1880,10 @@
                     },
                     when: '仅当会出小岔子时填写；不填即表示此事顺利',
                 },
-                moral: {
-                    kind: 'text',
-                    note: '是否存在需要选择之处；无则如实写「无」，不得虚构',
-                },
             },
             rules: [
                 'steps 一到三步，超过三步说明这件事已经不是杂务了',
-                'deliverable.accept 要能当场判定，不能靠事后追认',
                 'complications 要有生活气息，不能是致命威胁',
-                'moral 无则写「无」，不得硬造道德困境',
                 '委托关系写在外层 contract，不要塞进 structure',
                 '不得把这类事件升级成生死危机；不得牵扯进主线阴谋',
             ],
@@ -2400,7 +2372,7 @@
      * 口径来自需求 §3.1 / §3.5 / §3.6 / §4.1：
      *   · 3–5 条（「开放」模式由调用方传 min 放宽下限、不查上限）；
      *   · when 必须当场可判、result 必须写怎么收；
-         *   · `likelihood` 三选一，可不填。
+      *   · `likelihood` 三选一；生成时必须给出一档（2026-12-07 定），用户手填时可留空。
      *
      * @param {Array} endings 走向清单
      * @param {string} where 报错时的前缀（如「走向」「第 2 个节点的走向」）
@@ -2878,7 +2850,6 @@
                     result: String(e.result || '').trim(),
                     to,
                     likelihood: String(e.likelihood || '').trim(),
-                    expect: e.expect === true,
                 };
             }).filter(Boolean);
         });
@@ -2906,12 +2877,12 @@
             const goal = String(p.goal || '').trim();
             const gt = String(p.goalTo || '').trim();
             const target = (gt && gt !== 'end') ? gt : String(i + 2);
+            // 2026-12-07 危晓：expect 字段撤掉，期望结局就是第一条；这里补的那条放最前面即可。
             const expectOne = {
                 when: '玩家按期望走通',
                 result: goal || '这一环按期望收尾',
                 to: target,
-                likelihood: '宽裕',
-                expect: true,
+                likelihood: '顺理成章',
             };
             nd.endings = nd.endings.length ? [expectOne].concat(nd.endings) : [expectOne];
             changes.push(`节点 ${i + 1} 没有通向后续节点的走向，已按期望结局补一条接到节点 ${target}`);
@@ -3322,7 +3293,7 @@
                 + 'fail 必须写，模型要据此判断「已失败」而不是「未达成」',
             terrain: '哪怕是一片平地也要写一句，地形影响走位与掩体。'
                 + '天气、地形、路况都写进 terrain，不要塞进 enemy_forces——那里只放会主动对抗的东西',
-            preparation: '仅当存在准备阶段时填写；五项要么全写，要么整块省略',
+
             reinforcements: '写波次与到达时间',
             retreat: '写条件与代价',
             casualty: '伤亡与俘虏',
@@ -3357,10 +3328,9 @@
             reputation: '写观感如何变化——做什么会升、做什么会降',
         },
         '日常杂务': {
-            steps: '这类是低结构、低风险，步骤控制在 1-3 步，不要写成大冒险',
-            deliverable: '验收要能当场判定，不能靠事后追认',
+            steps: '这类是低结构、低风险，步骤控制在 1-3 步，不要写成大冒险。每步写 done_when（做到什么算完，当场能判定）与 time_limit（这一步的时间约束）：说清先后与完成条件。time_limit 只写世界给出的时间与这件事的截止，例如某人或某处几点收工、关门，或什么条件一过就来不及；主角几时动身、先做哪一步由玩家自己定，框架只说明来不及会怎样',
+
             complications: '写可能出岔子的小事，应该有幽默感或生活气息，不是致命威胁',
-            moral: '没有也照实写「无」，不要硬造道德困境',
         },
         '禁忌秘辛': {
             taboo: '一句话说清「什么不能说、不能做」。必须是具体的，不能是「有些事不能说」这种空话',
@@ -3503,7 +3473,7 @@
      * 现在字段名与顺序一律由 spec 给，表里只留中文说明，新增类型只改 spec 一处。
      *
      * 输出形如：
-     *   1. 步骤 steps：每一步写 step（序号）、what（这一步做什么）、where（在哪做）、deadline（什么时候前做完）
+     *   1. 步骤 steps：每一步写 step（序号）、what（这一步做什么）、where（在哪做）、done_when（做到什么算完）、time_limit（时间约束）
      * 冒号后面那段中文说明来自 OUTLINE_TYPE_ITEMS_HINT，没有就只写字段名。
      */
     function typeFieldLines(mainType) {
@@ -4036,6 +4006,15 @@
             if (v) lines.push('  · ' + f.label + '（' + f.key + '）：' + v);
         }
         lines.push('用户没填的项就省略，不要自己编一个补齐。');
+        // 2026-12-07（真机三次踩到）：委托凭据的时序必须写死，靠模型从属性反推推不出来。
+        // 实况：模型让村长在「问明详情」那一步就签了名，而凭据其实发生在验收之后。
+        // 三条只讲顺序，不涉及具体情节。
+        lines.push('');
+        lines.push('委托的分寸：');
+        lines.push('  · 凭据在验收之后产生。委托做到「验收」所写的那一步，凭据才成立；'
+            + ' steps 里任何一步都只写到办成验收条件为止。');
+        lines.push('  · 接委托那一步写领到委托与委托纸本身，凭据形式留给收尾。');
+        lines.push('  · 凭据写进收尾那一步的完成条件，或写进 exit_state；执行中的步骤只写做了什么。');
         return lines;
     }
 
@@ -4061,26 +4040,18 @@
     }
 
     /**
-     * 走向第一条必须是「期望结局」（expect: true）。
+     * 2026-12-07 危晓：expect 字段整个撤掉。
      *
-     * 2026-11-26 真机：模型写了 3 条走向，一条都没标 expect，校验当场判
-     * 「这份大纲结构不完整：走向里没有一条标 expect」，事件卡在那里用不了。
-     * 提示词里那句话（「第一条写进 endings 并标 expect: true」）管不住模型——
-     * 按「约束要落在代码层」的口径，这里做兜底：第一条就是期望结局，没标就补上。
+     * 原先它是「哪一条是期望结局」的标记，模型要标、代码要补、校验要查。
+     * 但真正决定期望结局的是 prefs.goal（用户在生成页填的那条），代码把它固定放第一条，
+     * 位置本身就说明了它是哪一条；标记成了多余的一层，模型还频频标错（三条全标 true）。
+     * 现在期望结局与其他走向在底层没有区别，区别只体现在界面上——按位置标「期望」。
      *
-     * @returns {boolean} 是否补标了
+     * 这个函数保留为兼容壳：老调用点仍在调，但它不再做任何事，总是返回 false。
+     * @returns {boolean} 恒为 false
      */
-    function ensureExpectEnding(outline) {
-        const o = outline || {};
-        const list = Array.isArray(o.endings) ? o.endings : null;
-        if (!list || !list.length) return false;
-        const has = list.some(e => e && (e.expect === true
-            || String(e.expect == null ? '' : e.expect).toLowerCase() === 'true'));
-        if (has) return false;
-        const first = list[0];
-        if (!first || typeof first !== 'object') return false;
-        first.expect = true;
-        return true;
+    function ensureExpectEnding() {
+        return false;
     }
 
     /**
@@ -7123,12 +7094,21 @@
      * ——快照是给生成模型看的，可能滞后一轮；事件大纲要的是最新值。
      */
     /**
-     * 重要角色表按专名筛行（2026-11-22 加）。
-     * 真机实测：24 人 8,133 字，其中 19 人已离场且与当前事件无关，占了状态表三分之二。
-     * 判据不按「在场 / 离场」硬切——那会把「去霍林村找赫尔曼」这种事件的人漏掉，
-     * 而是拿这张表自己的姓名与所在地点去语料里找：事件写了「洛伦兹」「石桥镇」，
-     * 洛伦兹和石桥镇上的三个人就进来。
-     * 兜底：一个都没命中 → 退回在场的；在场的也没有 → 全带（否则模型会以为这世界没人）。
+     * 重要角色表按专名筛行。2026-12-07 改走「事件专名优先」，替换原来的一刀切地名匹配。
+     *
+     * 旧做法把姓名与所在地点拆开，任一段撞上语料就留。真机（兰开斯特堡·第二卷）实测失效：
+     * 地点是「阿尔比恩王国·兰开斯特堡·坡道北段·挂灯客栈」这种层级写法，拆开后
+     * 「兰开斯特堡」在语料里出现 23 次、「挂灯客栈」35 次——因为每楼都写这个地点。
+     * 24 人里留下 12 人，等于没筛；而同一份数据里，真正该带的南坡村村长又不在表内。
+     *
+     * 现在的三层：
+     *   ① 强命中：姓名或地点出现在事件自己的文本里（事件名、框架提示、目的、走向、委托）
+     *      ——这是「这件事要打交道的人」，必带，不受在场状态影响。
+     *   ② 在场：状态列写着在场的人，带。事件跨场景时他们是最可能出场的。
+     *   ③ 只撞到通用地名的，不带。地名越往上层越宽（王国 > 城堡 > 路段 > 店铺），
+     *      拿它当判据等于把所有本地住户都放进来，那正是要被筛掉的。
+     *
+     * 兜底：①②都没人 → 退回在场的；在场的也没有 → 全带（否则模型会以为这世界没人）。
      */
     function filterCharacterSheet(sheet, corpusText, keepAll) {
         const content = (sheet && sheet.content) || [];
@@ -7142,7 +7122,6 @@
             return -1;
         };
         const iName = findCol(['姓名', '人物名称']);
-        const iLoc = findCol(['所在地点', '当前详细地点', 'current_location']);
         const iState = findCol(['在场状态']);
         const iAway = findCol(['是否离场']);
         const split = (v) => String(v == null ? '' : v).split(/[·•・\s\/、,，]+/).map(x => x.trim()).filter(x => x.length >= 2);
@@ -7154,12 +7133,16 @@
             return true;   // 两列都没有 → 当未知，按在场处理，别把新角色漏光
         };
         const rows = content.slice(1).filter(r => Array.isArray(r));
-        const hit = rows.filter(r => {
-            const terms = split(iName >= 0 ? r[iName] : '').concat(split(iLoc >= 0 ? r[iLoc] : ''));
-            return terms.some(w => corpusText.indexOf(w) >= 0);
+        // 强命中只认姓名。地点不参与——层级地名（王国·城堡·路段·店铺）越往上层越宽，
+        // 拿它撞事件文本等于把整座城的住户都算成「点名到的」，那是旧做法失效的原因。
+        const named = rows.filter(r => {
+            const names = split(iName >= 0 ? r[iName] : '');
+            return names.some(w => corpusText.indexOf(w) >= 0);
         });
-        let picked = hit;
-        let how = 'keyword';
+        const namedSet = new Set(named);
+        const present = rows.filter(r => isPresent(r) && !namedSet.has(r));
+        let picked = named.concat(present);
+        let how = 'named+present';
         if (!picked.length) {
             picked = rows.filter(isPresent);
             how = 'present';
@@ -7168,12 +7151,16 @@
             picked = rows;
             how = 'all';
         }
+        // 保持表内原顺序，别让强命中排到前面去改变模型对「谁在场」的直觉
+        const keep = new Set(picked);
+        picked = rows.filter(r => keep.has(r));
         return {
             name: sheet.name,
             content: [header].concat(picked),
-            filter: { total: rows.length, kept: picked.length, how },
+            filter: { total: rows.length, kept: picked.length, how, named: named.length },
         };
     }
+
 
     function buildStateTablesText(sheets, corpusParts) {
         const manual = sheetManualMap();
@@ -7971,7 +7958,7 @@
      *
      * 战斗五项与骨架字段的对应（定稿 M4.2）：
      *   敌方强度 ↔ enemy_forces、地形复杂度 ↔ terrain、增援概率 ↔ reinforcements、
-     *   撤退容错 ↔ retreat、是否有准备阶段 ↔ preparation。
+     *   撤退容错 ↔ retreat、遭遇情形 ↔ 这一仗怎么起的（不占骨架字段，只影响先手与开场）。
      * 参数定强弱与有无，骨架写具体内容。
      */
     /**
@@ -8047,11 +8034,11 @@
             pd('castScale', '参战规模', '双方各出多少人。人多阵线乱，但能撑住正面；人少只能靠地形与算计', ['少数（小队）', '适中（二三十人）', '庞大（成建制）']),
             pd('pacingStructure', '战斗节奏', '这一仗怎么打完。速决是一击定胜负，拉锯是反复争夺', ['速决（一次交锋定局）', '拉锯（反复争夺）', '多段推进（打打停停）']),
             pd('linkPrevious', '与前事关联', '是否接续之前的仇怨与部署。承接能把旧账一起算', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
+            pd('encounterKind', '遭遇情形', '这一仗是怎么起的。有预兆时双方都有周旋余地，正面遇上时势均力敌，突然袭击与埋伏时先手在动手那一方', ['有预兆（先有动静或有人通风报信）', '正面遇上（双方都看见了对方）', '突然袭击（一方不知情，被打上门）', '埋伏（一方特意设的套）']),
             pd('enemyStrength', '敌方强度', '对手的整体分量，对应骨架里的敌方编制。悬殊意味着正面对抗必败，要靠地形与计谋', ['弱（乌合之众）', '均势（旗鼓相当）', '强（压制我方）', '悬殊（正面必败）'], '战斗要素'),
             pd('terrainComplexity', '地形复杂度', '战场有多难走，对应骨架里的地形。越复杂，掩体、高差、卡口越多，越吃判断', ['开阔（少掩体）', '一般（有掩体有通途）', '复杂（处处卡口）', '极复杂（几乎无路）'], '战斗要素'),
             pd('reinforcementChance', '增援概率', '打到中途会不会来新的对手（敌方增援），对应骨架里的增援波次。概率越高，越要留后手、速战速决', ['无增援', '低（可能来一波）', '中（较可能来一波）', '高（源源不断）'], '战斗要素'),
             pd('retreatTolerance', '撤退容错', '想撤的时候撤不撤得掉，对应骨架里的撤退条件。容错低意味着一次走错就没退路', ['随时可退', '需付代价才退得掉', '难以脱身', '只能死战'], '战斗要素'),
-            pd('hasPreparation', '是否有准备阶段', '开打之前有没有时间备料、布陷阱、探情报，对应骨架里的战前准备。写「有」时那五项要写全', ['有（可准备）', '无（遭遇即开打）'], '战斗要素'),
             pd('lethality', '致死性', '只表示丢命的可能性大小，具体后果看「失败后果」，两项不要叠加理解', ['无', '低', '中', '高'], '危险程度'),
             pd('failureConsequence', '失败后果', '打输了要付出什么代价，按严重程度递增', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
             pd('tolerance', '容错率', '允许几次战术失误。一次即定局意味着没有第二次调整机会', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
@@ -8367,16 +8354,16 @@
             options: [
                 { key: 'easy', label: '大致·碾压', desc: '对手不成气候，地形好走，打完还能从容收场',
                   values: { enemyStrength: '弱（乌合之众）', terrainComplexity: '开阔（少掩体）',
-                      reinforcementChance: '无增援', retreatTolerance: '随时可退', hasPreparation: '有（可准备）' } },
+                      reinforcementChance: '无增援', retreatTolerance: '随时可退' } },
                 { key: 'normal', label: '大致·相当', desc: '旗鼓相当，要动脑子，备好了打得赢',
                   values: { enemyStrength: '均势（旗鼓相当）', terrainComplexity: '一般（有掩体有通途）',
-                      reinforcementChance: '低（可能来一波）', retreatTolerance: '需付代价才退得掉', hasPreparation: '有（可准备）' } },
+                      reinforcementChance: '低（可能来一波）', retreatTolerance: '需付代价才退得掉' } },
                 { key: 'hard', label: '大致·硬仗', desc: '对手压制我方，地形处处卡口，随时可能来援',
                   values: { enemyStrength: '强（压制我方）', terrainComplexity: '复杂（处处卡口）',
-                      reinforcementChance: '中（较可能来一波）', retreatTolerance: '难以脱身', hasPreparation: '有（可准备）' } },
+                      reinforcementChance: '中（较可能来一波）', retreatTolerance: '难以脱身' } },
                 { key: 'brutal', label: '大致·死地', desc: '正面必败，无路可退，只能靠算计找出路',
                   values: { enemyStrength: '悬殊（正面必败）', terrainComplexity: '极复杂（几乎无路）',
-                      reinforcementChance: '高（源源不断）', retreatTolerance: '只能死战', hasPreparation: '无（遭遇即开打）' } },
+                      reinforcementChance: '高（源源不断）', retreatTolerance: '只能死战' } },
             ],
         },
         // 2026-11-15（需求 §9 第 2 条）：八组专属参数各配四档预设，写法照「战斗要素」，
@@ -8869,19 +8856,18 @@
             } else {
                 lines.push(`${indent}${g.label}：${v}`);
             }
-            // 2026-12-02：准备阶段这一项要说到底。只写「无」，模型仍会补一段「无陷阱可布」，
-            // 所以明确告诉它这一段不写；写「有」时把五个子项的要求再点一次。
-            if (g.key === 'hasPreparation') {
-                lines.push(/^无/.test(String(v))
-                    ? `${indent}这一仗没有准备阶段：structure 里不要出现 preparation 这一段，也不要写「没有准备」之类的说明。`
-                    : `${indent}structure 里要写 preparation，五个子项一个都不能少。`);
-                // 2026-12-04 真机：这次也是「自行设定」，但模型把 preparation 写了五项，全写成「没事前布置」
-                // 这种否定句——和选了「无」时那套毛病一样，只是换了个入口。这里对「自行设定」补一句：
-                // 若本场确实没有准备阶段，整块省略，不得用「无……」把子项填满。
-                if (/自行设定/.test(String(v))) {
-                    lines.push(`${indent}structure 里 preparation 只在「本场确实存在准备阶段」时才写；`
-                        + '若本场没有准备阶段（遭遇即开打、临时起意），这五项整块省略，不要用「无物资可备」「无陷阱可布」把子项填满。');
-                }
+            // 2026-12-07（危晓）：原先这里给 hasPreparation 补一堆「写了「有」就五项都要写」的说明。
+            // 战前准备整个撤掉了——玩家想准备，自己在前面的事件里做，或自由度行动时自己去做；
+            // 框架只说明这一仗怎么起的（encounterKind），不替玩家假定已经准备了什么。
+        }
+        // 遭遇情形不占骨架字段，但要交给模型「先手在谁手上」这一层。
+        {
+            const ek = String((prefs && prefs.encounterKind) || '').trim();
+            if (ek && ek !== SUB_AUTO && ek !== PREF_AUTO_NEW && ek !== PREF_AUTO_BY_NONE) {
+                lines.push(`${indent}遭遇情形：${ek}`);
+                lines.push(`${indent}  这一项不产出字段，只决定开场那一刻双方知不知情、谁先动。`
+                    + '有预兆时可写先察觉或先撤离的余地；正面遇上时双方同时看见对方；'
+                    + '突然袭击时受袭方第一回合处于被动；埋伏时设套方占先手，入套方察觉要付代价。');
             }
         }
         // 需求 4.37：精简模式下，参数块里通常一条「自行设定」都没有，
@@ -8971,22 +8957,25 @@
             // 2026-11-07 0C：这句话原先只对案件成立（「核心真相、信息节点与推进路径」）。
             // 战斗事件没有核心真相也没有信息节点，模型读到这句只会困惑该往哪落。
             // 改成按类型说「服务于 what」，无骨架类型退回通用说法。
-            lines.push('说明：这是用户期望的那一条走向——写进 endings 的第一条并标 expect: true，'
+            lines.push('说明：这是用户期望的那一条走向——写进 endings 的第一条，'
                 + '其余走向写没达成时会怎样。'
                 + (function () {
                     const t = String(prefs.eventMainType || '').trim();
                     if (t === '案件推理') return '核心真相、信息节点与推进路径都要服务于它，';
-                    if (t === '战斗冲突') return '战斗目标、地形与事先准备都要服务于它，';
+                    // 2026-12-08：战斗的「事先准备」字段已整块撤掉，这里不能再提它，
+                    // 否则模型会围绕一个不存在的字段去设计。
+                    if (t === '战斗冲突') return '战斗目标、地形与敌方编制都要服务于它，';
                     if (t === '其他') return '目标、障碍与失败代价都要服务于它，';
                     return '大纲的各个字段都要服务于它，';
                 })());
             lines.push('但不要把它直白写进大纲让玩家一眼看穿，仍要经由具体情节逐步展开。');
             // 2026-11-25 危晓：收尾去向不再是可选项——界面默认就选下一节点，这里没有「交给模型决定」这条路。
+            // 2026-12-07 危晓：expect 字段整个撤掉，改按位置指代——第一条就是期望结局那条。
             const goalTo = String(prefs.goalTo || '').trim();
             if (goalTo) {
                 lines.push(goalTo === 'end'
-                    ? '这一环的期望结局就是整条链的终点：expect 那一条的 to 写 end。'
-                    : `这一环的期望结局收尾后要走向节点 ${goalTo}：expect 那一条的 to 写 ${goalTo}。`);
+                    ? '这一环的期望结局就是整条链的终点：第一条的 to 写 end。'
+                    : `这一环的期望结局收尾后要走向节点 ${goalTo}：第一条的 to 写 ${goalTo}。`);
             }
         }
         const hint = String(prefs.promptHint || '').trim();
@@ -9266,7 +9255,7 @@
         lines.push('【各节点的强度与时间压力】（下面这些是同一条链上各环节的强度参照，也是哪一环适合 to: end 收束的依据）');
         // 2026-12-02（危晓）：事件里的时间一律写相对量。触发事件到走完每一环之间，主角干别的事、歇多久，
         // 只能由剧情决定，框架不该替他定死；链级读到这里就先说清，节点那边不再重复举例重说。
-        lines.push('时间只写相对量：距现在多久、量级多大（半天、三五天）；不写年月日与确切钟点。');
+        lines.push('时间只写相对量：距现在多久、量级多大（半天、三五天）；不写年月日。世界本身的作息时间与这件事的截止照实写（某人或某处几点收工、关门、换班），那是剧情给的约束；主角几时动身、先做哪一步由玩家自己定。');
         for (let i = 0; i < n; i++) {
             const got = perNode[i];
             if (!got.length) {
@@ -9395,9 +9384,13 @@
         lines.push('      - when: 摸清换班间隙，能贴着仓棚北墙过去');
         lines.push('        result: 这一环收在「已经站在仓棚背面，可以往下走」');
         lines.push('        to: 2');
-        lines.push('        likelihood: 宽裕');
+        lines.push('        likelihood: 顺理成章');
         lines.push('```');
         lines.push('');
+        // 2026-12-08：示例只留一条。早先在这里放过第二条 to: end 的走向做对照，
+        // 但模型会照抄成「每个节点都补一条 to: end」，与下面【硬性要求】第 6 条
+        // 「前面每个节点都要有一条 to 指向它的收尾去向」直接打架——两条都写 end，
+        // 玩家从提前收束那条走，后面的节点就成了孤岛。多条走向的写法在别处讲。
 
         if (anyWantEndings) {
             lines.push('【各节点走向写几条】（按每个节点自己的设置来，不要一律写 2-4 条）');
@@ -9423,10 +9416,7 @@
                 }
                 s += isLast
                     ? '。这是最后一个节点，所有 to 写 end。'
-                    // 2026-11-26 真机：链骨架里所有走向的 expect 都是 false，收尾去向那条也是。
-                    // 模型不知道要标，程序就会在事件里另外造一条 expect，两边对不上。
-                    // 也要写进提示词：标 expect 只代表「玩家按期望走通时收在这里」，不是概率。
-                    : '。其中必须有一条 to 指向收尾去向，且那一条要标 expect: true（意思是玩家按期望走通时收在这里）；'
+                    : '。其中必须有一条 to 指向收尾去向（意思是玩家按期望走通时收在这里）；'
                         + '其余可以 to: end 表示提前收束。';
                 lines.push(s);
                 if (manual) {
@@ -9451,11 +9441,11 @@
                 const gt = String(p.goalTo || '').trim();
                 if (!g && !gt) return;
                 goalRows.push('  节点 ' + (i + 1) + '：' + (g || '由你按剧情定')
-                    + (gt ? (gt === 'end' ? '；expect 那一条的 to 写 end' : '；expect 那一条的 to 写 ' + gt) : ''));
+                    + (gt ? (gt === 'end' ? '；指向收尾去向那一条的 to 写 end' : '；指向收尾去向那一条的 to 写 ' + gt) : ''));
             });
             if (goalRows.length) {
                 lines.push('【各节点的期望结局与收尾去向】');
-                lines.push('用户指定了这些收尾，须照办：expect 那一条的 to 按给出的节点号或 end 写。');
+                lines.push('用户指定了这些收尾，须照办：指向收尾去向那一条的 to 按给出的节点号或 end 写。');
                 lines.push(...goalRows);
                 lines.push('');
             }
@@ -9496,7 +9486,7 @@
 
         lines.push('【硬性要求】');
         lines.push('各节点的倒计时与时长须与链级时间压力一致，除非该节点单独指定。');
-        lines.push('时间表述一律用相对量，不写年月日与确切钟点；节点之间的间隔由剧情决定，不得写成固定天数的日程。');
+        lines.push('时间表述用相对量，不写年月日；节点之间的间隔由剧情决定，不写成固定天数的日程。世界本身的作息与截止条件照实写，那是约束本身；框架不安排主角的行程。');
         lines.push(`1. nodes 必须正好 ${n} 个：idx 依次是 ${Array.from({ length: n }, (_, i) => i + 1).join('、')}。`
             + '多写一节将被截断，少写一节将被补为空节点，两者均视为未按要求执行。');
         lines.push('2. brief 一句话说清这个节点要做什么，不超过 40 字，不要展开。');
@@ -9507,10 +9497,8 @@
         lines.push('4. endings 一定要缩进在 brief 下面、用 - 开头，'
             + '不得与 - idx 写成同一层——写平将被视为两个新节点，整条链即错乱。');
         lines.push('5. 链是有向的，不能形成环——不能出现后面的节点指回前面。');
-        // 2026-11-26 真机：收尾去向那条必须同时标 expect: true，不然骨架里全是 false，
-        // 下一步生成事件时程序只能自己另造一条，和骨架对不上。
         lines.push(`6. 最后一个节点（idx: ${n}）的走向全部写 to: end，不得再指向其他节点；`
-            + '前面每个节点都要有一条 to 指向它的收尾去向，那一条同时标 expect: true（只标这一条）。');
+            + '前面每个节点都要有一条 to 指向它的收尾去向，每条走向只写一份，不要为同一局面写两条。');
         lines.push('7. 每个节点只出现一次：写完一轮 nodes 即止，不得因不确定而重写，'
             + '也不要自己补「收束节」之类的额外节点。');
         // 2026-11-10：这一条原来把「别写事件正文」表述成了「不许输出骨架字段」，跟示例打架。
@@ -9800,7 +9788,6 @@
                 result: String(e.result || '').trim(),
                 to,
                 likelihood: String(e.likelihood || '').trim(),
-                expect: e.expect === true || String(e.expect).toLowerCase() === 'true',
             };
         };
         const nodes = Array.isArray(data.nodes) ? data.nodes.map((x, i) => ({
@@ -9898,6 +9885,85 @@
         if (!opts.length) return true;
         return !opts.some(o => String(o).trim() === v);
     }
+    /**
+     * 每一步的时限写法（2026-12-07，需求 §4.49）：只服务日常杂务。
+     *
+     * 为什么要有它：日常杂务的四步原来各写一个时刻（上午、中午前后、日头偏西前），
+     * 串成一根单日时间轴。玩家下午才接委托、次日才出发属于正常安排，却和骨架对不上，
+     * 结果要么被模型硬拽回上午，要么时限被丢掉、约束失效。
+     *
+     * 2026-12-07 定案改走「只改骨架写法」：不加节点级参数，事件的松紧仍由外层
+     * time_pressure 那四项决定。这一步要解决的只是「参数到步骤层会退化」——
+     * 「宽松」被模型翻译成「一天之内办完」，而不是「随时可做」。
+     * 所以这里把用户选的档位翻成具体写法，替模型把翻译做完。
+     */
+    function nodeTimeLines(prefs, typeLabel) {
+        if (String(typeLabel || '').trim() !== '日常杂务') return [];
+        const pp = prefs || {};
+        const pick = (v) => {
+            const s = String(v == null ? '' : v).trim();
+            if (!s || s === SUB_AUTO || s === PREF_AUTO_NEW || s === PREF_AUTO_BY_NONE) return '';
+            return s;
+        };
+        const pressure = pick(pp.timePressure);
+        const duration = pick(pp.timeDuration);
+        const effect = pick(pp.timeoutConsequence);
+        const cost = pick(pp.procrastinationCost);
+        const out = ['', '【每一步的时限（time_limit）】'];
+        out.push('structure.steps 里每一步都要写 done_when：做到什么算完，要能当场判定。');
+        out.push('time_limit 写两样东西：一是世界给出的时间，'
+            + '二是这件事的截止条件。两样都是约束，主角什么时候动身、先做哪一步、中间隔不隔夜，'
+            + '由玩家自己决定，框架只说明来不及会怎样。');
+        // 把外层档位翻成步骤层能照办的写法，不复述参数名，只说要写成什么。
+        //
+        // 2026-12-08：每一段都补了 else 兜底。用户能在参数里手打自定义值（「＋ 自定义…」），
+        // 那种值不等于任何内置档位——原来四个 if 全不命中，四段翻译一条都进不了提示词，
+        // 用户看到的「自定义」等于白设。兜底一律按原文照办。
+        if (pressure === '没有硬期限') {
+            out.push('本次整件事不设硬期限，各步之间只有先后，做完这一步才谈得上下一步。'
+                + '每一步各自的客观窗口照常写实，把这一步什么条件一过就错过交代清楚，'
+                + '让玩家读得出哪几步手里有活、哪几步可以放一放。');
+        } else if (pressure === '有期限但不知道') {
+            out.push('本次整件事有期限，当事人（含玩家）凭感觉把握到的那一层写进 time_limit：'
+                + '写明拖下去会逼近什么，把「现在还来不来得及」这层意思交代到位。'
+                + '截止写出来，主角何时动身仍由玩家自己定。');
+        } else if (pressure === '有期限且明确知道') {
+            out.push('本次整件事有明确期限，当事人心里有数：'
+                + 'time_limit 写清截止在什么条件上，让玩家能自己判断还来不来得及。'
+                + '期限越明确，越要把截止说准；主角怎么安排时间仍然由玩家决定。');
+        } else if (pressure) {
+            out.push(`本次整件事的时间设定是「${pressure}」，按这个说法把各步的 time_limit 写实，`
+                + '主角何时动身仍由玩家自己定。');
+        }
+        // 时长是整件事的紧迫感，它在步骤层的落法是把松紧分配写出来，而不是平均摊。
+        if (duration === '宽松') {
+            out.push('整件事节奏宽松：各步之间可以隔天、可以等天亮再办，'
+                + '每一步按它自己的实情交代时限，各步用同一个尺度衡量松紧。');
+        } else if (duration === '适中') {
+            out.push('整件事节奏适中：各步大多能在当日办完，中间隔一两天也顺手，按顺序一步步推进。');
+        } else if (duration === '紧张') {
+            out.push('整件事节奏紧张：各步之间挨得紧，紧张体现在拖了会出问题，把这份分量逐步写进 time_limit。');
+        } else if (duration) {
+            out.push(`整件事的节奏设定是「${duration}」，按这个说法分配各步的松紧。`);
+        }
+        // 超时后果与拖延代价决定「过期之后怎样」，这决定 time_limit 要不要写成会失效。
+        if (effect === '无' && cost === '无') {
+            out.push('本次过期没有代价：某一步当天没做成，明日接着做，'
+                + '把「明日再来」这条退路写成各步共通的基调。');
+        } else if (effect || cost) {
+            const bits = [];
+            if (effect) bits.push('过期后果是「' + effect + '」');
+            if (cost) bits.push('拖着不走会有「' + cost + '」');
+            out.push('本次' + bits.join('，') + '：'
+                + 'time_limit 要写明过期之后具体坏在哪，让玩家看得出这一步为什么拖不得。');
+        }
+        out.push('各步的松紧照上面的基调来分配，按这件事的实情写，每一步各写各的交代。');
+
+        return out;
+    }
+
+
+
     /** 按当前参数产出「这张表必须写几行」的硬要求行；不适用的类型返回空数组 */
     function hardRowLines(prefs, typeLabel) {
         const t = resolveSkeletonType(String(typeLabel || '').trim());
@@ -10011,13 +10077,9 @@
         if (!lines.length) return [];
         const has = field => lines.some(l => typeof l === 'string' && l.startsWith('  ' + field + ':'));
         const notes = [];
-        // 战斗：preparation 与 reinforcements 都是「没有就整块不写」的块。
-        // 五子项齐全这一条在【一致性】里已经写着，这里只说「这次没有、不要补」。
+        // 战斗：reinforcements 是「没有就整块不写」的块。
+        // 2026-12-07：preparation 已整个撤掉，这里只剩援军这一条。
         if (mainTypeLabel === '战斗冲突') {
-            if (!has('preparation')) {
-                notes.push('【没有准备阶段】这次是遭遇战：structure 里不得出现 preparation，也不得写「无准备」「没有准备」之类的说明；'
-                    + '骨架里没有这一段是正常的，不要自己补回来。');
-            }
             if (!has('reinforcements')) {
                 notes.push('【没有援军】这次不会有第三方加入：structure 里不得出现 reinforcements。');
             }
@@ -10080,6 +10142,8 @@
             // 2026-11-15（需求 §8）：九项硬约束——参数决定骨架里那张表写几行。
             // 不写这一段，威胁波次、谈判轮数这些参数就只是摆设。
             ...hardRowLines(prefs, mainTypeLabel),
+            // 2026-12-07（需求 §4.49）：日常杂务把事件级的松紧翻成每一步的写法，仅本类型生效。
+            ...nodeTimeLines(prefs, mainTypeLabel),
             // 2026-11-23 危晓定（事件多走向需求 §3.1 / §3.5 / §3.6 / §3.7）：走向清单。
             // 不写这一段模型不会主动产出 endings，界面上「走向数」就成了摆设。
             ...(() => {
@@ -10096,15 +10160,12 @@
                     lines.push(`条数：写 ${spec.n} 条（含期望结局那一条），一条不多一条不少。`
                         + '用户已经写的那几条必须原样保留，差额由你补足。');
                 }
-                // 2026-11-26 真机（桦木沟林缘猎崽）：三条走向全都没标 expect，被校验判「结构不完整」。
-                // 根因是这一段距生成点最近、最具体，却只列了 result / when / likelihood 三项，
-                // 还写着「只有 result 必写」——前面【期望结局】段那句「标 expect: true」离这里一千多行，
-                // 模型按眼前这份清单写。字段清单必须把 expect 列进来并写明必写。
-                lines.push('每条走向四项：result（必写，这一环最后怎么收，写清结果与代价，一到两句即可，不得写成段落）；'
-                    + 'expect（期望结局那一条必须写 true，其余几条不写或写 false）；'
+                // 2026-12-08：原注释说的是「字段清单必须把 expect 列进来」，
+                // expect 已整个撤掉，这里只列 result / when / likelihood 三项。
+                lines.push('每条走向三项：result（必写，这一环最后怎么收，写清结果与代价，一到两句即可，不得写成段落）；'
                     + 'when（什么局面下走这条）用户未写则由你依据剧情补充，补充内容须能当场判断；'
-                    + 'likelihood（这条走向的条件宽紧，见下方三档）用户未选则由你依据剧情确定，亦可不标。');
-                lines.push('除 result 外，期望结局那条的 expect: true 同样必写——缺了它这份大纲会被判结构不完整，用不了。');
+                    + 'likelihood（这条走向的条件宽紧，见下方三档）必写，每条走向都要给出一档，用户未选则由你依据剧情判定。');
+                lines.push('这一条对用户亲手写的那几条同样成立：它们的内容照原样保留，likelihood 没写就由你判定补上——产出里每条走向都要有这一档。');
                 // 2026-11-23 危晓：这一档不再只认三个固定词，
                 // 但档位的意思必须固定——这条就是把放开之后的边界写清楚。
                 // 2026-11-25 危晓：这个字段的用词约束全部放在提示词这边，代码侧不做任何校验——
@@ -10116,15 +10177,16 @@
                 // 原字面是概率口吻，模型会当成“发生概率”去写（补一句“不是概率”也拉不回来）。
                 // 新字面描述的是「走这条要凑多紧的条件」，与大纲只描述局面、不掷骰子的定位一致。
                 lines.push('走向的条件宽紧（likelihood）须能辨明属于下列三档之一，措辞可自由，'
-                    + '无把握时直接写「宽裕 / 紧迫 / 苛刻」：');
-                lines.push('  · 局面顺势往下走就能走到 → 宽裕；');
-                lines.push('  · 须玩家在关键处做对一两件事才走到 → 紧迫；');
-                lines.push('  · 须多处同时成立、一步也不能差才走到 → 苛刻。');
+                    + '与三档意思相近的说法都算对，无把握时直接写「顺理成章 / 须费周章 / 条件苛刻」：');
+                lines.push('  · 局面顺着往下走，自然落到这一条 → 顺理成章；');
+                lines.push('  · 玩家在关键处做对一两件事，才落到这一条 → 须费周章；');
+                lines.push('  · 多处条件同时凑齐，才落到这一条 → 条件苛刻。');
                 lines.push('同一组走向里，各条的措辞须使人能分辨轻重差别；三条措辞相同则三档形同未分。'
                     + '三档是同一判据的三段而非三种措辞，自拟措辞仍须对应原档：'
-                    + '不得将苛刻之事写作宽裕，亦不得将必然发生之事写作“可能发生”；'
-                    + '无法确定措辞所属档位时，直接写「宽裕 / 紧迫 / 苛刻」。'
-                    + '三档描述的是「要凑多紧的条件」，不是发生概率，文字中不得出现百分比或比例分配。');
+                    + '不得将条件苛刻之事写作顺理成章，亦不得将必然发生之事写作“可能发生”；'
+                    + '无法确定措辞所属档位时，直接写「顺理成章 / 须费周章 / 条件苛刻」。'
+                    + '三档描述的是「要凑多紧的条件」，既不是发生概率，也不是操作技巧的难易；'
+                    + '文字中不得出现百分比或比例分配。');
                 lines.push('走向仅供参考，并非白名单：玩家可能走出规划外的收尾，此时不得强行扭回大纲，'
                     + '方向大致相符即计此条，完全不符则任其自然收尾。');
                 // 2026-11-23 危晓：用户在界面上逐条填过的走向是硬要求，不能删、不能改方向
@@ -10140,7 +10202,7 @@
                             + ` → ${String(e.result || '').trim() || '（结果由你补）'}`
 );
                     });
-                    lines.push('第一条仍然是期望结局（标 expect）；条数不足时，由你补足其余走向。');
+                    lines.push('第一条仍然是期望结局；条数不足时，由你补足其余走向。');
                 }
                 return lines;
             })(),
@@ -10370,8 +10432,6 @@
                     // 根因是这四项被说成「每一项都要写清」，模型找不到第三个敌人就拿地形顶。
                     'enemy_forces 只放会主动对抗的东西（人、兽、有意志的势力）。地形、天气、路况写入 terrain，不得写入 enemy_forces；',
                     '无敌对力量时不得生造——仅一种即写一种，两三种为常态，凑数与填「不适用」均属错误。',
-                    'preparation 的五个子项（supplies/traps/intel/allies/depart_time）要么都写、要么整个不写，',
-                    '不要只写一半——只写物资不写出发时间，等于没写准备。',
                 ]
                 : []),
             '以上规则只对本次主类型适用；其他类型的内层字段按各自字段的语义写即可。',
@@ -10517,16 +10577,7 @@
             }
             if (Object.keys(rows).length) out.hard_rows = rows;
         }
-        // 2026-12-02（验收发现）：战斗选了「无（遭遇即开打）」时，只靠提示词压不住——
-        // 模型仍会写 preparation 五项，用「无陷阱可布」把字段填满。这里让骨架生成器真删这一段。
-        // 没选（自行设定）时不删，留给模型按剧情判断。
-        {
-            const type2 = resolveSkeletonType(String(pp.eventMainType || '').trim());
-            if (type2 === '战斗冲突') {
-                const hp = String(pp.hasPreparation == null ? '' : pp.hasPreparation).trim();
-                if (/^无/.test(hp)) out.drop_blocks = ['preparation'];
-            }
-        }
+        // 2026-12-07（危晓）：preparation 整个撤掉，原先按 hasPreparation 真删这一段的分支一并去掉。
         return out;
     }
 
@@ -11062,11 +11113,13 @@
                 // 角色表按专名筛过之后要说清筛掉了谁，否则用户只看到字数变少
                 if (state.charFilter) {
                     const cf = state.charFilter;
+                    const namedN = typeof cf.named === 'number' ? cf.named : 0;
                     const howText = {
-                        keyword: '按事件里的关键词命中',
-                        present: '没命中关键词，退回在场的',
-                        all: '关键词与在场都没命中，全带',
+                        'named+present': `事件点名 ${namedN} 人 + 在场 ${cf.kept - namedN} 人`,
+                        present: '事件没点名谁，带回在场的',
+                        all: '事件没点名、也认不出谁在场，全带',
                     }[cf.how] || cf.how;
+                    // 2026-12-08：改筛选算法时把这一行误删了，howText 算了却没处用。
                     log(`重要角色表：${cf.total} 人 → ${cf.kept} 人（${howText}）`);
                 }
                 if (jy.mode === 'summary') {
@@ -11737,8 +11790,6 @@
         战斗目标: 'objectives', 目标: 'objectives',
         地形: 'terrain', 援军: 'reinforcements', 增援: 'reinforcements',
         撤退: 'retreat', 撤退条件: 'retreat', 伤亡: 'casualty', 伤亡与俘虏: 'casualty',
-        事先准备: 'preparation', 战前准备: 'preparation', 准备: 'preparation',
-        物资: 'supplies', 陷阱: 'traps', 情报: 'intel', 盟友: 'allies', 出发时间: 'depart_time',
         兵力: 'strength', 等级: 'level', 战术: 'tactic', 士气: 'morale',
         掩体: 'cover', 高低差: 'elevation', 狭窄处: 'chokepoint',
         波次: 'wave', 到达时间: 'arrive', 规模: 'size',
@@ -12399,14 +12450,8 @@
             const r = checkEndings(o.endings, '走向', { open: true });
             for (const e of r.errors) missing.push(e);
             for (const w of r.warns) warnings.push(w);
-            const list = Array.isArray(o.endings) ? o.endings : [];
-            if (list.length) {
-                const hasExpect = list.some(e => e && (e.expect === true
-                    || String(e.expect == null ? '' : e.expect).toLowerCase() === 'true'));
-                if (!hasExpect) {
-                    missing.push('走向里没有一条标 expect——「期望结局」应写成第一条');
-                }
-            }
+            // 2026-12-07 危晓：expect 字段撤掉，「走向里有没有标 expect」这条校验一并删除。
+            // 期望结局由位置决定（第一条），不再需要模型标记。
         }
 
         // ---------- 内层：按主类型的软校验 ----------
@@ -12520,26 +12565,9 @@
             }
         }
 
-        // 战斗的战前准备（2026-11-06 M3 补）：文档要求「要么五项都写，要么整块不写」。
-        // 之前这句话只写在 prompt 里，模型只写两项也不会报任何问题——
-        // 只写物资不写出发时间，等于没写准备，但界面上看起来是齐的。
-        // 现在补上校验：写了 preparation 就得五项齐全，整个不写则不算错
-        // （遭遇战、伏击没有准备阶段，那是正常的）。
+        // 2026-12-07（危晓）：战前准备整个撤掉，原先「五项要么都写、要么整块不写」的校验一并删除。
+        // 战斗事件不再要求输出 preparation，也不假定玩家准备过什么。
         if (mainType === '战斗冲突') {
-            const prep = innerVal('preparation');
-            if (prep && typeof prep === 'object' && !Array.isArray(prep) && Object.keys(prep).length) {
-                const prepKeys = ['supplies', 'traps', 'intel', 'allies', 'depart_time'];
-                const lack = prepKeys.filter(k => {
-                    const v = prep[k];
-                    return v == null || (typeof v === 'string' && !v.trim());
-                });
-                if (lack.length && lack.length < prepKeys.length) {
-                    // 一项都没有 = 整块没写，不算错；写了一部分才是问题
-                    warnings.push(`战前准备写了 ${prepKeys.length - lack.length} 项，`
-                        + `缺 ${lack.map(k => labelOf(k)).join('、')}；五项要么都写、要么整块不写`);
-                }
-            }
-
             // enemy_forces 里混进非敌人（2026-11-06 真机）。
             // 模型找不到第三个敌人时，会把「夜里的岔道与浅沟」这种地形塞进来，
             // level 和 morale 填「不适用」凑够四项——界面上一眼看上去是三条敌人编制，
@@ -12665,10 +12693,7 @@
             + `推理必需节点 ${Array.isArray(minNodes) ? minNodes.length : 0} 个`;
         if (mainType === '战斗冲突') {
             const objsN = (() => { const v = innerField(o, 'objectives'); return Array.isArray(v) ? v.length : 0; })();
-            const prep = innerField(o, 'preparation');
-            const prepN = (prep && typeof prep === 'object' && !Array.isArray(prep))
-                ? Object.keys(prep).length : 0;
-            mid = `战斗目标 ${objsN} 个` + (prepN ? `、战前准备 ${prepN} 项` : '、无战前准备');
+            mid = `战斗目标 ${objsN} 个`;
         } else if (!nodeN && !charN && !(Array.isArray(minNodes) && minNodes.length)) {
             // 既无节点也无角色：不是案件，就别报案件的三项计数
             mid = '';
@@ -12850,11 +12875,10 @@
         objectives: '战斗目标',
         terrain: '地形',
         // 2026-11-23 危晓：这一项一直是「敌方后续波次」（骨架示例写的就是敌人来几波），
-        // 但标签叫「援军」容易被读成我方帮手——我方帮手在 preparation.allies（盟友）里。
+        // 但标签叫「援军」容易被读成我方帮手，故改叫「敌方增援」。
         reinforcements: '敌方增援',
         retreat: '撤退',
         casualty: '伤亡与俘虏',
-        preparation: '事先准备',
         // ---- 二期 M9（2026-11-09）：谈判交涉的内层键 ----
         // 不补的话面板与世界书会直接露英文键名（parties、bottom_line 这些），
         // 与「键名一律翻中文」的既定做法不符。
@@ -12872,7 +12896,7 @@
         item: '筹码内容',
         source: '来源',
         stance: '立场',
-        can_do: '能做什么',
+        can_do: '可采取的行动',
         // ---- 二期 M10（2026-11-09）：生存危机的内层键 ----
         resources: '剩余资源',
         environment: '环境',
@@ -12922,8 +12946,8 @@
         // 两个类型都要用就各用一个键：谈判用 leverage（筹码），社交用 pressure（把柄）。
         pressure: '把柄',
         when_where: '何时何地',
-        stake: '要定下什么',
-        who: '谁欠谁',
+        stake: '待定事项',
+        who: '人情往来',
         what: '欠什么',
         spread: '扩散程度',
         // 2026-11-25 危晓定：gain 在正文里一律显示「收获」，与输入框、事件卡、进度区同词。
@@ -12932,17 +12956,16 @@
         // upgrade 那几处既有 gain 的显示也跟着变成「收获」，这是有意的：
         // 「做什么会升」只说了怎么拿、没说拿到什么，跟「收获」这条需求对不上。
         gain: '收获',
-        lose: '做什么会降',
+        lose: '贬损项',
         // ---- 二期 M13（2026-11-09）：日常杂务 ----
         steps: '步骤',
-        deliverable: '交付物',
         complications: '变数',
-        moral: '道德岔口',
         what: '做什么',
-        where: '在哪',
-        deadline: '时限',
+        where: '地点',
+        done_when: '完成条件',
+        time_limit: '时间约束',
         accept: '验收标准',
-        how: '怎么收拾',
+        how: '处置办法',
         // contract 的子键（外层，二期 M13 用到）
         giver: '委托人',
         reward: '报酬',
@@ -13018,12 +13041,6 @@
         draft_effect: '草签后果',
         winner: '得利方',
         loser: '受损方',
-        // preparation 的五个子项（定稿 §5：物资/陷阱/情报/盟友/出发时间）
-        supplies: '物资',
-        traps: '陷阱',
-        intel: '情报',
-        allies: '盟友',
-        depart_time: '出发时间',
         // enemy_forces 每一项的四件事（定稿 §5：编制/等级/战术/士气）
         strength: '兵力',
         level: '等级',
@@ -13220,7 +13237,8 @@
         const out = [];
         const o = opts || {};
         if (isBlankValue(value)) return out;
-        const title = o.title || labelOf(key);
+        // 2026-12-07：带上当前主类型，what 这类一个键多种含义的字段才有准确标签。
+        const title = o.title || labelOfType(o.typeKey, key);
         const kind = (meta && meta.kind) || 'text';
         const indent = o.indent || '  ';
 
@@ -13248,7 +13266,7 @@
             const itemMeta = (meta && (meta.item || meta.sub)) || {};
             value.forEach((el, i) => {
                 if (el == null || typeof el !== 'object') { push(`${i + 1}. ${String(el)}`); return; }
-                renderItem(el, itemMeta, i, out, indent);
+                renderItem(el, itemMeta, i, out, indent, o.typeKey);
             });
             return out;
         }
@@ -13269,9 +13287,9 @@
                 if (v == null || v === '') continue;
                 const sub = (meta && meta.sub && meta.sub[k]) || (meta && meta.item && meta.item[k]) || null;
                 if (Array.isArray(v) || (v && typeof v === 'object')) {
-                    out.push(...renderFieldBySpec(k, sub || {}, v, { indent: indent + '  ' }));
+                    out.push(...renderFieldBySpec(k, sub || {}, v, { indent: indent + '  ', typeKey: o.typeKey }));
                 } else {
-                    push(labelOf(k) + '：' + scalarText(v));
+                    push(labelOfType(o.typeKey, k) + '：' + scalarText(v));
                 }
             }
             return out;
@@ -13284,7 +13302,7 @@
      * 渲染数组里的一条。字段顺序优先按 spec 的 item 声明，
      * 声明里没有的键排在后面，保证模型自造的键也能看见。
      */
-    function renderItem(el, itemMeta, index, out, indent) {
+    function renderItem(el, itemMeta, index, out, indent, typeKey) {
         const push = (t) => out.push(indent + t);
         const declared = itemMeta && typeof itemMeta === 'object' ? Object.keys(itemMeta) : [];
         const actual = Object.keys(el).filter(k => el[k] != null && el[k] !== '');
@@ -13325,9 +13343,9 @@
             const v = el[k];
             const sub = itemMeta[k];
             if (Array.isArray(v) || (v && typeof v === 'object')) {
-                out.push(...renderFieldBySpec(k, sub || {}, v, { indent: indent + '   ' }));
+                out.push(...renderFieldBySpec(k, sub || {}, v, { indent: indent + '   ', typeKey }));
             } else {
-                out.push(indent + '   ' + labelOf(k) + '：' + scalarText(v));
+                out.push(indent + '   ' + labelOfType(typeKey, k) + '：' + scalarText(v));
             }
         }
     }
@@ -13336,6 +13354,34 @@
     function labelOf(key) {
         const k = String(key || '');
         return OUTLINE_KEY_LABEL[k] || OUTLINE_KEY_LABEL[k.toLowerCase()] || k;
+    }
+
+    /**
+     * 同一个键在不同主类型里意思不同，标签要跟着分（2026-12-07 危晓定，走乙案）。
+     *
+     * 起因是 what 一个键在七个类型里各指一回事：社交博弈是「欠什么」，日常杂务是
+     * 「这一步做什么」，灾难是「次生事件」，经营周期是「本周期的活」……全局字典只能
+     * 给一个名字，统一成一个笼统词之后每个位置都读不出信息量。这里按类型给出覆盖项，
+     * 查不到就落回全局字典。
+     */
+    const OUTLINE_KEY_LABEL_BY_TYPE = {
+        '社交博弈': { what: '所欠事项' },
+        '日常杂务': { what: '本步事项', how: '处置办法' },
+        '灾难事故': { what: '次生事件' },
+        '谈判交涉': { what: '待办事项' },
+        '经营周期': { what: '本周期事务' },
+        '其他': { what: '事项' },
+    };
+
+    /** 带类型上下文的标签：先查该类型的覆盖表，再落全局字典 */
+    function labelOfType(typeKey, key) {
+        const k = String(key || '');
+        // 覆盖表拿不到时（例如被单独抠出来跑的测试沙箱只注入了 labelOf），直接落全局字典。
+        // 少了这一层保护，任何一个没同步常量的沙箱都会在渲染时报 is not defined。
+        const table = (typeof OUTLINE_KEY_LABEL_BY_TYPE !== 'undefined') ? OUTLINE_KEY_LABEL_BY_TYPE : null;
+        const t = table ? table[String(typeKey || '').trim()] : null;
+        if (t && Object.prototype.hasOwnProperty.call(t, k)) return t[k];
+        return labelOf(k);
     }
 
     /**
@@ -13394,8 +13440,10 @@
         const endsRaw = Array.isArray(outline.endings) ? outline.endings : [];
         if (endsRaw.length) {
             lines.push('');
-            const hasExpect = endsRaw.some(x => x && x.expect === true);
-            lines.push(`走向（共 ${endsRaw.length} 条${hasExpect ? '，第一条是期望结局' : ''}）：`);
+            // 2026-12-07 危晓：expect 字段撤掉后，展示层一度按位置给第一条标「期望」；
+            // 后来定为整块不出现「期望」字样——期望结局由生成页那个独立输入框说明，
+            // 走向区只列清单，底层各条也没有区别。
+            lines.push(`走向（共 ${endsRaw.length} 条）：`);
             endsRaw.forEach((e, i) => {
                 if (!e || typeof e !== 'object') {
                     lines.push(`  ${i + 1}. ${String(e)}`);
@@ -13403,7 +13451,6 @@
                 }
                 const lk = String(e.likelihood || '').trim();
                 const tags = [];
-                if (e.expect === true) tags.push('期望');
                 if (lk) tags.push(lk);
                 lines.push(`  ${i + 1}. ${tags.length ? '〔' + tags.join('·') + '〕' : ''}`);
                 const when = String(e.when || e.condition || e.trigger || '').trim();
@@ -13613,8 +13660,7 @@
                 // 写了就要显示出来。2026-11-09 只取 required，战斗的援军/撤退/伤亡全丢了。
                 //
                 // 顺序由 spec 的 order 显式声明。不写 order 时按 required 再 optional，
-                // 那样「事先准备」会被挤到最后——旧版把它排在援军前面是有理由的：
-                // 准备是战前的动作，援军撤退伤亡是战中的结果，按叙事时序读更顺。
+                // 交战要素排在战后结果前面，按叙事时序读更顺（2026-12-08：战前准备字段已撤掉）。
                 const skip = new Set(['nodes', 'paths', 'min_nodes_for_deduction',
                     'core_truth', 'suspects', 'characters']);   // 案件专用，已在上文渲染
                 const all = {};
@@ -13629,7 +13675,7 @@
                     if (skip.has(key)) continue;
                     const v = inner(key);
                     if (v == null || v === '') continue;
-                    const rows = renderFieldBySpec(key, all[key], v);
+                    const rows = renderFieldBySpec(key, all[key], v, { typeKey: mainType });
                     if (rows.length) {
                         lines.push('');
                         lines.push(...rows);
@@ -13644,6 +13690,9 @@
         // 该由校验去报警，渲染层不该悄悄藏掉用户看得见的东西。
         {
             const packsRaw = inner('packs');
+            // 2026-12-07：渲染字段标签要带主类型（what 这类一键多名），
+            // 而 mainType 声明在上面那个块里，这里看不见，必须重新取一次。
+            const packTypeKey = mainTypeOfOutline(outline);
             if (packsRaw && typeof packsRaw === 'object' && !Array.isArray(packsRaw)) {
                 for (const [packName, packVal] of Object.entries(packsRaw)) {
                     if (!packVal || typeof packVal !== 'object' || Array.isArray(packVal)) continue;
@@ -13656,7 +13705,7 @@
                         const v = packVal[k];
                         if (isBlankValue(v)) continue;
                         const meta = fieldDefs && fieldDefs[k] ? fieldDefs[k] : { kind: 'text' };
-                        rows.push(...renderFieldBySpec(k, meta, v, { indent: '  ' }));
+                        rows.push(...renderFieldBySpec(k, meta, v, { indent: '  ', typeKey: packTypeKey }));
                     }
                     if (!rows.length) continue;
                     lines.push('');
@@ -13756,6 +13805,7 @@
         const tail = [
             [/(countdown|timer|deadline)$/i, '倒计时'],
             [/(duration|length|span)$/i, '时长'],
+            [/(_when|limit|_limit)$/i, '条件与时限'],
             [/(result|outcome|consequence)$/i, '后果'],
             [/(cost|penalty|price)$/i, '代价'],
             [/(source|origin|from)$/i, '来源'],
@@ -14147,28 +14197,22 @@
                     when: String(only.when || '').trim() || '玩家按期望走通',
                     result: String(only.result || '').trim() || g || '这一环按期望收尾',
                     to: toNext,
-                    likelihood: String(only.likelihood || '').trim() || '宽裕',
-                    expect: true,
+                    likelihood: String(only.likelihood || '').trim() || String(p.goalLikelihood || '').trim() || '顺理成章',
                 }];
                 return;
             }
             // 走向不止一条：模型给的整组留下，只在缺一条指向收尾去向时补期望结局那条。
-            // 2026-11-26 真机：链骨架里那条 to 指向收尾去向的走向全是 expect: false，
-            // 下一步生成事件时程序只好另造一条 expect，两边对不上。所以不管走到哪支，
-            // 最终都要把「to 等于收尾去向」的那一条标成 expect，其余一律不标。
             if (gt) {
                 if (!ends.some(e => String((e && e.to) || '').trim() === gt)) {
                     ends.unshift({
                         when: '玩家按期望走通',
                         result: g || '这一环按期望收尾',
                         to: gt,
-                        likelihood: '宽裕',
-                        expect: true,
+                        likelihood: String(p.goalLikelihood || '').trim() || '顺理成章',
                     });
                 }
-                ends.forEach((e) => {
-                    if (e && typeof e === 'object') e.expect = String(e.to || '').trim() === gt;
-                });
+                // 2026-12-07 危晓：expect 撤掉，原先这段「把 to 等于收尾去向的那条标成 expect」
+                // 一并删除——期望结局由位置决定，不再靠标记。
             }
             nd.endings = ends;
         });
@@ -14231,11 +14275,8 @@
         const { parsed, raw: rawText, quality } = parseOutline(raw,
             { stripContract: true, contractOn: !!(prefs && prefs.__chainContractOn) });
 
-        // 2026-12-02 自查：走向兜底原先只挂在单事件那条路上，链节点这一侧一直没有，
-        // 模型在节点里漏标 expect 时照样被判结构不完整。两处都要兜，这里补上。
-        if (ensureExpectEnding(parsed)) {
-            warn('节点走向：模型未标记任何一条 expect，已将第一条按「期望结局」补标。');
-        }
+        // 2026-12-07 危晓：expect 字段撤掉，原先这里「模型漏标就补第一条」的兜底一并删除。
+        // 期望结局由位置决定（第一条），不再需要任何标记。
 
         // 2026-11-09 真机：两个节点全都被模型返回了空内容，扩展照样造出事件、写进存档，
         // 用户在列表里看到两条名字正常、内容全空的东西，直到展开才看见「结构不完整」。
@@ -14395,17 +14436,16 @@
         const out = [];
         const goal = String((prefs && prefs.goal) || '').trim();
         if (goal) {
-            out.push({ when: '玩家按期望走通', result: goal, expect: true, likelihood: '宽裕' });
+            out.push({ when: '玩家按期望走通', result: goal, likelihood: String((prefs && prefs.goalLikelihood) || '').trim() || '顺理成章' });
         }
         userEnds.forEach(e => {
             out.push({
                 when: String(e.when || '').trim(),
                 result: String(e.result || '').trim(),
                 likelihood: String(e.likelihood || '').trim(),
-                expect: false,
             });
         });
-        if (out.length && !out.some(e => e.expect)) out[0].expect = true;
+        // 2026-12-07 危晓：expect 撤掉，不再补标；第一条就是期望结局。
         o.endings = out;
         return o;
     }
@@ -14443,11 +14483,8 @@
             step('解析模型返回的大纲');
             const { parsed, raw: rawText, quality } = parseOutline(raw,
                 { stripContract: true, contractOn: !!(prefs && prefs.contractOn) });
-            // 2026-11-26 真机（桦木沟林缘猎崽）：模型写了 3 条走向，一条都没标 expect，
-            // 校验判「结构不完整」，事件用不了。提示词管不住，这里代码兜底。
-            if (ensureExpectEnding(parsed)) {
-                warn('走向：模型未标记任何一条 expect，已将第一条按「期望结局」补标。');
-            }
+            // 2026-12-07 危晓：expect 字段撤掉，原先这里「模型漏标就补第一条」的兜底一并删除。
+            // 期望结局由位置决定（第一条），不再需要任何标记。
             // （2026-12-02 自查：这段兜底原先连写了两份，同一条警告被记两次；重复那份已删。）
             // 2026-12-02（危晓）：真正的元凶往往是上游 502 那一下——模型限流或超时，返回的是错误页
             // 而不是大纲，于是下面每一步都报一次错，日志看上去像我们自己出毛病了。
@@ -15825,7 +15862,7 @@
             steps: {
                 title: '步骤进度', item: '步骤', seq: 'step',
                 titleFor: (el) => progressStr(el.what),
-                detailFor: (el) => progressJoin([['地点', el.where], ['期限', el.deadline]]),
+                detailFor: (el) => progressJoin([['地点', el.where], ['完成条件', el.done_when], ['时间约束', el.time_limit]]),
             },
             knowers: {
                 title: '知情者进度', item: '知情者', seq: '',
@@ -18214,20 +18251,15 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
                     selTo.addEventListener('change', () => { ed.to = selTo.value; });
                     toLine.appendChild(selTo);
 
-                    // 条件宽紧：定性档，不是概率（需求 §3.6）
-                    // 2026-12-04 危晓定：字面改成「宽裕 / 紧迫 / 苛刻」——旧字面是概率口吻，模型会当概率写
-                    const lk = el('select', 'eo-sel');
-                    // 2026-11-23 危晓：这一档不是必填，默认不选（默认填一个等于替他做了决定）
-                    [['', '（不填）'], ['宽裕', '宽裕'], ['紧迫', '紧迫'], ['苛刻', '苛刻']].forEach(([v, lab]) => {
-                        const o = el('option', null, lab);
-                        o.value = v;
-                        if (String(ed.likelihood || '') === v) o.selected = true;
-                        lk.appendChild(o);
-                    });
-                    lk.addEventListener('change', () => { ed.likelihood = lk.value; });
+                    // 走向难易：定性档，不是概率（需求 §3.6）
+                    // 2026-12-07 危晓定（乙）：三档改成「顺理成章 / 须费周章 / 条件苛刻」，
+                    // 描述的是走到这条要凑多紧的条件，不是发生概率、也不是操作技巧的难易。
+                    // 用户能选的是固定三档加「＋ 自定义…」；模型写了什么不参与这个选项集。
+                    const lkPick = buildLikelihoodPicker('（不填）', ed.likelihood, (v) => { ed.likelihood = v; });
                     // 2026-11-23 危晓：左边的「（不填）」看不出在选什么，加个词
-                    toLine.appendChild(el('span', 'eo-hint', '概率'));
-                    toLine.appendChild(lk);
+                    toLine.appendChild(el('span', 'eo-hint', '难易'));
+                    toLine.appendChild(lkPick.sel);
+                    toLine.appendChild(lkPick.wrap);
 
 
                     const del = el('button', 'eo-btn eo-btn-del', '×');
@@ -19178,6 +19210,320 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         row.appendChild(inputWrap);
         return row;
     }
+
+    /**
+     * 走向难易的下拉（2026-12-07 危晓定）。
+     *
+     * 分工要说清：模型在产出里写什么词不归这里管，它写「常见」就原样存着，
+     * 语义由提示词约束；用户能选的始终是固定三档加「＋ 自定义…」。
+     * 早先那版把模型写的非三档值动态塞进选项，等于让模型输出改动了用户的选项集，已废弃。
+     *
+     * 自定义是自由文本，用户写什么就存什么，生成时原样进提示词。
+     *
+     * @param {string} emptyLabel 不填那一项的文字（链节点与单事件的说法不同）
+     * @param {string} cur 当前值
+     * @param {(v:string)=>void} onPick 选中或输入时的回调
+     * @returns {{sel:HTMLElement, wrap:HTMLElement}} 下拉与自定义输入区，调用方自己摆位置
+     */
+    function buildLikelihoodPicker(emptyLabel, cur, onPick) {
+        const STD = ['', '顺理成章', '须费周章', '条件苛刻'];
+        const CUSTOM = '__eo_lk_custom__';
+        const now = String(cur || '');
+        const isStd = STD.includes(now);
+        const opts = STD.map(v => ({ value: v, label: v === '' ? emptyLabel : v }))
+            .concat([{ value: CUSTOM, label: '＋ 自定义…' }]);
+        const sel = el('select', 'eo-sel');
+        const want = isStd ? now : CUSTOM;
+        opts.forEach((o) => {
+            const opt = el('option', null, o.label);
+            opt.value = o.value;
+            if (want === o.value) opt.selected = true;
+            sel.appendChild(opt);
+        });
+        const wrap = el('div', 'eo-row eo-customrow');
+        const inp = elAuto(null, isStd ? '' : now, '直接填写，例如：常见');
+        inp.style.flex = '1';
+        wrap.appendChild(el('span', 'eo-hint', '↳'));
+        wrap.appendChild(inp);
+        wrap.style.display = isStd ? 'none' : '';
+        sel.addEventListener('change', () => {
+            if (sel.value === CUSTOM) {
+                wrap.style.display = '';
+                inp.focus();
+                onPick(String(inp.value || '').trim());
+            } else {
+                wrap.style.display = 'none';
+                onPick(sel.value);
+            }
+        });
+        inp.addEventListener('input', () => { onPick(String(inp.value || '').trim()); });
+        return { sel, wrap };
+    }
+
+    /**
+     * 主类型的选项构造（2026-12-07 抽取）。
+     *
+     * 单事件页与链节点编辑器都要按 getMainTypes() 铺一遍，并把没骨架的类型标出来。
+     * 两边唯一的差别是「其他」那一项的文案——所以文案当参数传，别在函数里分叉。
+     *
+     * 只抽「选项怎么造」，选择器本身与换类型的处理各留各的：
+     * 单事件那套还带自定义类型增删与「切类型时把值存回旧类型名下」，链节点没有这些。
+     *
+     * @param {string} otherLabel 「其他」那一项显示什么
+     * @returns {HTMLElement[]} 可直接 append 进 select 的 option 列表
+     */
+    function buildMainTypeOptions(otherLabel) {
+        const out = [];
+        for (const t of getMainTypes()) {
+            // 2026-11-06 M4.1：没有骨架的类型在后面标出来。
+            // 2026-11-14 三期补齐后十三个专用类型都有骨架了，这条标注留着防将来漏配。
+            // M6（2026-11-06）：「其他」有骨架（通用六字段）但没有专属示例，按兜底说明来标。
+            let label = t;
+            if (t === '其他') label = otherLabel;
+            else if (!skeletonForType(t)) label = t + '（骨架未完成）';
+            const o = el('option', null, label);
+            o.value = t;
+            out.push(o);
+        }
+        return out;
+    }
+
+    /**
+     * 次类型的多选按钮组（2026-12-07 抽取，纯搬运不改行为）。
+     *
+     * 两边原本各写一份，共同骨架一样：getSubTypes() 铺按钮、点一下选中/取消、
+     * 满 MAX_SUB_TYPES 拦住并提示。差别用 cfg 开关，不在函数里分叉：
+     *   includeDeleted —— 把「已选但从列表删掉」的次类型也铺出来（单事件有，链节点原本没有）
+     *   warnStyle      —— 满额时计数变红（单事件有）
+     *   customEntry    —— 末尾挂「＋ 自定义」（单事件有）
+     *
+     * @returns {HTMLElement} label + 按钮组 + 计数
+     */
+    function buildSubTypePicker(cfg) {
+        const max = cfg.max;
+        const wrap = el('div', 'eo-row eo-subtype-wrap');
+        wrap.appendChild(el('label', null, '次类型'));
+        const box = el('div', 'eo-subtypes');
+        const selSet = new Set(Array.isArray(cfg.current) ? cfg.current.filter(Boolean) : []);
+        const counter = el('span', 'eo-hint', '');
+        const paintCounter = () => {
+            counter.textContent = `已选 ${selSet.size}/${max}`;
+            if (cfg.warnStyle) counter.className = selSet.size >= max ? 'eo-warn' : 'eo-hint';
+        };
+        paintCounter();
+        const list = getSubTypes().slice();
+        if (cfg.includeDeleted) {
+            // 选中的次类型里可能有已经从列表删掉的，也要显示出来，否则用户看不见自己选了什么
+            for (const t of selSet) if (!list.includes(t)) list.push(t);
+        }
+        for (const t of list) {
+            const b = el('button', 'eo-btn eo-subtype' + (selSet.has(t) ? ' eo-subtype-on' : ''), t);
+            b.type = 'button';
+            b.addEventListener('click', () => {
+                if (selSet.has(t)) {
+                    selSet.delete(t);
+                } else {
+                    if (selSet.size >= max) {
+                        // 满额时两边的提示方式不同：单事件把计数染红并写在那行，
+                        // 链节点只往运行日志写一句。用 cfg.onLimitHit 分流，不在这里分叉。
+                        if (cfg.onLimitHit) cfg.onLimitHit(`最多选 ${max} 个，先取消一个再选`);
+                        else {
+                            counter.textContent = `最多选 ${max} 个，先取消一个再选`;
+                            counter.className = 'eo-bad';
+                        }
+                        return;
+                    }
+                    selSet.add(t);
+                }
+                b.className = 'eo-btn eo-subtype' + (selSet.has(t) ? ' eo-subtype-on' : '');
+                paintCounter();
+                cfg.onChange(Array.from(selSet));
+            });
+            box.appendChild(b);
+        }
+        if (cfg.customEntry) {
+            // 自定义次类型入口：加完如果还有名额就顺手选中，省一次点击
+            const b = el('button', 'eo-btn eo-subtype', '＋ 自定义');
+            b.type = 'button';
+            b.addEventListener('click', () => {
+                const name = cfg.onCustom ? cfg.onCustom() : '';
+                if (!name) return;
+                if (selSet.size < max && !selSet.has(name)) {
+                    selSet.add(name);
+                    cfg.onChange(Array.from(selSet));
+                }
+                // 自定义类型加完要重画整块界面，新类型才会出现在按钮组里（单事件页用）
+                if (cfg.onCustomDone) cfg.onCustomDone();
+            });
+            box.appendChild(b);
+        }
+        wrap.appendChild(box);
+        wrap.appendChild(counter);
+        return wrap;
+    }
+
+    /**
+     * 桥段要求输入框（2026-12-07 抽取）。
+     *
+     * 单事件页与链节点编辑器各写过一份，差别只有三样：行数、占位示例、标题要不要挂 eo-hint 样式。
+     * 三样都当参数传。
+     *
+     * @param {object} pfs 存 promptHint 的那个 prefs
+     * @param {object} cfg { rows, placeholder, hintTitle, onChange }
+     * @returns {HTMLElement[]} 标题与输入框，调用方依次 append
+     */
+    function buildHintSection(pfs, cfg) {
+        const lab = makeSectionLabel('桥段要求', '一行一个桥段，多个桥段用换行分开。');
+        if (cfg.hintTitle) lab.classList.add('eo-hint');
+        const inp = el('textarea', 'eo-input eo-textarea');
+        inp.rows = cfg.rows || 2;
+        if (cfg.placeholder) inp.placeholder = cfg.placeholder;
+        inp.value = pfs.promptHint || '';
+        inp.addEventListener('input', () => {
+            pfs.promptHint = inp.value;
+            if (cfg.onChange) cfg.onChange();
+        });
+        return [lab, inp];
+    }
+
+    /**
+     * 期望结局的标题与输入框（2026-12-07 抽取）。
+     *
+     * 两边都必填、都标星、都用 textarea；差别是行数、占位示例、标题样式与悬停说明。
+     * 难易下拉不在这里——它由 buildLikelihoodPicker 单独造，调用方自己摆。
+     *
+     * @param {object} pfs 存 goal 的那个 prefs
+     * @param {object} cfg { rows, placeholder, title, hintTitle, onChange }
+     * @returns {HTMLElement[]} 标题与输入框
+     */
+    function buildGoalSection(pfs, cfg) {
+        const lab = makeSectionLabel('期望结局', null);
+        if (cfg.hintTitle) lab.classList.add('eo-hint');
+        const star = el('span', null, '*');
+        star.style.color = '#d9534f';
+        star.style.marginLeft = '2px';
+        lab.appendChild(star);
+        if (cfg.title) lab.title = cfg.title;
+        const inp = el('textarea', 'eo-input eo-textarea');
+        inp.rows = cfg.rows || 3;
+        if (cfg.placeholder) inp.placeholder = cfg.placeholder;
+        inp.value = pfs.goal || '';
+        inp.addEventListener('input', () => {
+            pfs.goal = inp.value;
+            if (cfg.onChange) cfg.onChange();
+        });
+        return [lab, inp];
+    }
+
+    /**
+     * 一条走向的行渲染（2026-12-07 抽取）。
+     *
+     * 单事件页的 renderGenEndings 与链节点的 renderNodeEndings 各写过一份，
+     * 「触发 / 结果 / 难易 / 删除」四块两边一字不差，差别只有三样，全部用 cfg 开关：
+     *   chain        —— 有「接着」下拉（选下一个节点或结束）；单事件没有
+     *   warnNoResult —— 填了触发却没写结果时给一行红字提醒；链节点没有
+     *   onDelete     —— 删掉这一条之后各自怎么收尾（单事件重画+落盘，链节点还要镜像回 prefs）
+     *
+     * @param {object} ed 这一条走向 {when, result, likelihood, to}
+     * @param {number} ei 下标，删的时候用
+     * @param {object} cfg { onChange, warnNoResult, chain:{others,onPickTo}, onDelete, delMarginAuto }
+     * @returns {HTMLElement} 一行
+     */
+    function buildEndingRow(ed, ei, cfg) {
+        const row = el('div', 'eo-nodetrig-row');
+
+        const l1 = el('div', 'eo-trig-line');
+        l1.appendChild(el('span', 'eo-hint', '触发'));
+        const when = el('textarea', 'eo-auto');
+        when.rows = 1;
+        when.value = String(ed.when || '');
+        when.placeholder = '该结局的触发条件';
+        autoGrow(when);
+        when.addEventListener('input', () => {
+            ed.when = when.value;
+            if (cfg.onChange) cfg.onChange();
+        });
+        l1.appendChild(when);
+        row.appendChild(l1);
+
+        const l2 = el('div', 'eo-trig-line');
+        // 2026-11-23 危晓：必填项标星号——「结果」是走向里唯一必填的
+        const rLab = el('span', 'eo-hint', '结果');
+        const rStar = el('span', null, '*');
+        rStar.style.color = '#d9534f';
+        rStar.style.marginLeft = '1px';
+        rLab.appendChild(rStar);
+        rLab.title = '必填';
+        l2.appendChild(rLab);
+        const res = el('textarea', 'eo-auto');
+        res.rows = 1;
+        res.value = String(ed.result || '');
+        res.placeholder = '该结局内容';
+        autoGrow(res);
+        res.addEventListener('input', () => {
+            ed.result = res.value;
+            if (cfg.onChange) cfg.onChange();
+        });
+        l2.appendChild(res);
+        row.appendChild(l2);
+
+        // 第三行：单事件是「难易 + 删除」，链节点是「接着 + 难易 + 删除」
+        const l3 = el('div', 'eo-trig-line');
+        if (cfg.delMarginAuto) l3.style.gap = '12px';   // 2026-11-23：难易与删除按钮之间留开距离
+
+        if (cfg.chain) {
+            const sel = el('select', 'eo-sel');
+            const oEnd = el('option', null, '链到此结束');
+            oEnd.value = 'end';
+            if (String(ed.to || 'end') === 'end') oEnd.selected = true;
+            sel.appendChild(oEnd);
+            for (const ix of (cfg.chain.others || [])) {
+                const o = el('option', null, `节点 ${ix}`);
+                o.value = String(ix);
+                if (String(ed.to) === String(ix)) o.selected = true;
+                sel.appendChild(o);
+            }
+            sel.addEventListener('change', () => {
+                ed.to = sel.value;
+                if (cfg.chain.onPickTo) cfg.chain.onPickTo();
+            });
+            l3.appendChild(el('span', 'eo-hint', '接着'));
+            l3.appendChild(sel);
+        }
+
+        // 2026-12-07 危晓定（乙）：用户能选的是固定三档加「＋ 自定义…」；
+        // 模型写了什么不参与这个选项集，语义由提示词约束。
+        // 2026-11-23 危晓：左边的「（不填）」看不出在选什么，加个词
+        l3.appendChild(el('span', 'eo-hint', '难易'));
+        {
+            const pk = buildLikelihoodPicker('（不填）', ed.likelihood, (v) => {
+                ed.likelihood = v;
+                if (cfg.onChange) cfg.onChange();
+            });
+            l3.appendChild(pk.sel);
+            l3.appendChild(pk.wrap);
+        }
+
+        const del = el('button', 'eo-btn eo-btn-del', '×');
+        del.type = 'button';
+        if (cfg.delMarginAuto) del.style.marginLeft = 'auto';   // 2026-11-23：推到行尾
+        del.title = '删掉这条走向';
+        del.addEventListener('click', () => {
+            if (cfg.onDelete) cfg.onDelete(ei);
+        });
+        l3.appendChild(del);
+        row.appendChild(l3);
+
+        // 2026-11-23 危晓：结果是必填项。填了触发却没写结果的行，生成时按不存在处理，
+        // 界面上要标出来，否则用户以为它算一条。链节点那侧原本没有这条提醒，用开关保持原样。
+        if (cfg.warnNoResult && !String(ed.result || '').trim() && String(ed.when || '').trim()) {
+            const warn = el('div', 'eo-hint', '此条未填写结果；结果属必填项，生成时按不存在处理');
+            warn.style.color = '#d9534f';
+            row.appendChild(warn);
+        }
+        return row;
+    }
+
     /**
      * 「额外要求」单独一行（2026-11-14 危晓要求挪到事件参数上面）。
      * 原来它长在 renderPrefsBlock 的末尾，被埋在「危险程度」「时间压力」等折叠块下面，
@@ -19261,12 +19607,14 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
                 // 重绘某个分组的内容区（折叠壳与按钮不动）
                 function paintGroup(groupName, body, hintSpan) {
                     body.textContent = '';
-                    // 2026-11-09 危晓定：默认按档位选。
-                    // 以前没设过值时落到 else 分支（逐项调），于是他打开任何折叠项
-                    // 默认都是逐项调，想用档位得每组手动切一次。
-                    // 现在没设过值就按 rough。已经手动切过的分组它们的值存在
-                    // S.draftGroupModes 里，读得到，不受影响。
-                    const mode = groupMode[groupName] || 'rough';
+                    // 2026-12-07 加的一层兜底：没有预设的组没有档位可填，
+                    // 若按默认的 rough 走，打开只有一个空的「自动」下拉，什么都调不了，
+                    // 所以落到 detail 直接列出子项。
+                    //
+                    // 2026-12-08 补注：当前 PREF_PRESETS 覆盖了 pd() 用到的全部组，这条分支走不到。
+                    // 留着是因为将来新加一组却忘了配预设时，它会替那种情况兜住，不至于把组锁死。
+                    const hasPreset = !!(PREF_PRESETS[groupName] && (PREF_PRESETS[groupName].options || []).length);
+                    const mode = hasPreset ? (groupMode[groupName] || 'rough') : 'detail';
 
                     const def = PREF_PRESETS[groupName];
                     // 2026-11-06 M4.2 真机：这里原来只查 PREF_GROUPS，
@@ -19443,12 +19791,18 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
                         const btns = {};
                         const hintSpan = el('span', 'eo-hint', '');
                         const body = el('div', 'eo-prefgroup-body');
+                        // 没有预设的组只显示「逐项调」——「按档位选」点了也没有档位可挑。
+                        // 2026-12-08：与 paintGroup 里那条兜底配对，当前所有组都有预设，走不到这一支。
+                        const groupHasPreset = !!(PREF_PRESETS[g.group] && (PREF_PRESETS[g.group].options || []).length);
+                        const modeKinds = groupHasPreset ? [['rough', '按档位选'], ['detail', '逐项调']] : [['detail', '逐项调']];
                         const paintModes = () => {
-                            for (const mk of ['rough', 'detail']) {
-                                btns[mk].className = 'eo-btn eo-modebtn' + (groupMode[g.group] === mk ? ' eo-modebtn-on' : '');
+                            for (const [mk] of modeKinds) {
+                                if (!btns[mk]) continue;
+                                const on = groupHasPreset ? (groupMode[g.group] === mk) : true;
+                                btns[mk].className = 'eo-btn eo-modebtn' + (on ? ' eo-modebtn-on' : '');
                             }
                         };
-                        for (const [mk, ml] of [['rough', '按档位选'], ['detail', '逐项调']]) {
+                        for (const [mk, ml] of modeKinds) {
                             const b = el('button', 'eo-btn eo-modebtn', ml);
                             b.type = 'button';
                             b.addEventListener('click', (e) => {
@@ -19734,7 +20088,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
     /**
      * 单事件页的「走向」编辑区（2026-11-23 危晓：只选走向数不够，每个走向也要能自己写）。
      *
-     * 数据存 prefs.endings；事件目的（prefs.goal）仍然固定是第一条（expect），
+     * 数据存 prefs.endings；事件目的（prefs.goal）固定是走向的第一条，
      * 这里填的是「其余的走向」——所以区里不重复问期望那条。
      *
      * 填了的走向会原样进提示词（08-ooc 的 endings 段），模型只补足条数、补细节，不能删不能改方向。
@@ -19994,73 +20348,18 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         const paint = () => {
             listBox.textContent = '';
             prefs.endings.forEach((ed, ei) => {
-                const row = el('div', 'eo-nodetrig-row');
-
-                const l1 = el('div', 'eo-trig-line');
-                l1.appendChild(el('span', 'eo-hint', '触发'));
-                const when = el('textarea', 'eo-auto');
-                when.rows = 1;
-                when.value = String(ed.when || '');
-                when.placeholder = '该结局的触发条件';
-                autoGrow(when);
-                when.addEventListener('input', () => { ed.when = when.value; persistGenForm(); refreshCnt(); });
-                l1.appendChild(when);
-                row.appendChild(l1);
-
-                const l2 = el('div', 'eo-trig-line');
-                // 2026-11-23 危晓：必填项标星号——「结果」是走向里唯一必填的
-                const rLab = el('span', 'eo-hint', '结果');
-                const rStar = el('span', null, '*');
-                rStar.style.color = '#d9534f';
-                rStar.style.marginLeft = '1px';
-                rLab.appendChild(rStar);
-                rLab.title = '必填';
-                l2.appendChild(rLab);
-                const res = el('textarea', 'eo-auto');
-                res.rows = 1;
-                res.value = String(ed.result || '');
-                res.placeholder = '该结局内容';
-                autoGrow(res);
-                res.addEventListener('input', () => { ed.result = res.value; persistGenForm(); });
-                l2.appendChild(res);
-                row.appendChild(l2);
-
-                const l3 = el('div', 'eo-trig-line');
-                l3.style.gap = '12px';   // 2026-11-23：概率与删除按钮之间留开距离
-                const lk = el('select', 'eo-sel');
-                // 2026-11-23：默认不选
-                [['', '（不填）'], ['宽裕', '宽裕'], ['紧迫', '紧迫'], ['苛刻', '苛刻']].forEach(([v, lab]) => {
-                    const o = el('option', null, lab);
-                    o.value = v;
-                    if (String(ed.likelihood || '') === v) o.selected = true;
-                    lk.appendChild(o);
+                // 2026-12-07：行渲染抽成 buildEndingRow，与链节点编辑器共用。
+                // 单事件这边没有「接着」下拉；填了触发却没写结果时多给一行红字提醒。
+                const row = buildEndingRow(ed, ei, {
+                    onChange: () => { persistGenForm(); refreshCnt(); },
+                    onDelete: (idx) => {
+                        prefs.endings.splice(idx, 1);
+                        persistGenForm();
+                        paint();
+                    },
+                    delMarginAuto: true,
+                    warnNoResult: true,
                 });
-                lk.addEventListener('change', () => { ed.likelihood = lk.value; persistGenForm(); });
-                // 2026-11-23 危晓：左边的「（不填）」看不出在选什么，加个词
-                l3.appendChild(el('span', 'eo-hint', '概率'));
-                l3.appendChild(lk);
-
-
-                const del = el('button', 'eo-btn eo-btn-del', '×');
-                del.type = 'button';
-                del.style.marginLeft = 'auto';   // 2026-11-23：推到行尾
-                del.title = '删掉这条走向';
-                del.addEventListener('click', () => {
-                    prefs.endings.splice(ei, 1);
-                    persistGenForm();
-                    paint();
-                });
-                l3.appendChild(del);
-                row.appendChild(l3);
-
-
-                // 2026-11-23 危晓：结果是必填项。填了触发却没写结果的行，
-                // 生成时按不存在处理——界面上要标出来，否则用户以为它算一条。
-                if (!String(ed.result || '').trim() && String(ed.when || '').trim()) {
-                    const warn = el('div', 'eo-hint', '此条未填写结果；结果属必填项，生成时按不存在处理');
-                    warn.style.color = '#d9534f';
-                    row.appendChild(warn);
-                }
                 listBox.appendChild(row);
             });
             refreshCnt();
@@ -20241,67 +20540,19 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         const paint = () => {
             listBox.textContent = '';
             cur.endings.forEach((ed, ei) => {
-                const row = el('div', 'eo-nodetrig-row');
-
-                // 当 <什么局面>
-                const l1 = el('div', 'eo-trig-line');
-                l1.appendChild(el('span', 'eo-hint', '触发'));
-                const when = el('textarea', 'eo-auto');
-                when.rows = 1;
-                when.value = String(ed.when || '');
-                when.placeholder = '该结局的触发条件';
-                autoGrow(when);
-                when.addEventListener('input', () => { ed.when = when.value; syncAll(); });
-                l1.appendChild(when);
-                row.appendChild(l1);
-
-                // 收在 <怎么收>
-                const l2 = el('div', 'eo-trig-line');
-                // 2026-11-23 危晓：必填项标星号——「结果」是走向里唯一必填的
-                const rLab = el('span', 'eo-hint', '结果');
-                const rStar = el('span', null, '*');
-                rStar.style.color = '#d9534f';
-                rStar.style.marginLeft = '1px';
-                rLab.appendChild(rStar);
-                rLab.title = '必填';
-                l2.appendChild(rLab);
-                const res = el('textarea', 'eo-auto');
-                res.rows = 1;
-                res.value = String(ed.result || '');
-                res.placeholder = '该结局内容';
-                autoGrow(res);
-                res.addEventListener('input', () => { ed.result = res.value; syncAll(); });
-                l2.appendChild(res);
-                row.appendChild(l2);
-
-                // 接着 <节点 / 链到此结束>
-                const l3 = el('div', 'eo-trig-line');
-                l3.appendChild(el('span', 'eo-hint', '接着'));
-                const sel = el('select', 'eo-sel');
-                const oEnd = el('option', null, '链到此结束');
-                oEnd.value = 'end';
-                if (String(ed.to || 'end') === 'end') oEnd.selected = true;
-                sel.appendChild(oEnd);
-                for (const ix of others) {
-                    const o = el('option', null, `节点 ${ix}`);
-                    o.value = String(ix);
-                    if (String(ed.to) === String(ix)) o.selected = true;
-                    sel.appendChild(o);
-                }
-                sel.addEventListener('change', () => { ed.to = sel.value; syncAll(); });
-                l3.appendChild(sel);
-
-                const del = el('button', 'eo-btn eo-btn-del', '×');
-                del.type = 'button';
-                del.title = '删掉这条走向';
-                del.addEventListener('click', () => {
-                    cur.endings.splice(ei, 1);
-                    sync();
-                    paint();
+                // 2026-12-07：行渲染抽成 buildEndingRow，与单事件页共用。
+                // 链节点这边多「接着」下拉；结果未填的提醒单事件才有，这里不开。
+                const row = buildEndingRow(ed, ei, {
+                    onChange: () => syncAll(),
+                    chain: { others, onPickTo: () => syncAll() },
+                    onDelete: (idx) => {
+                        cur.endings.splice(idx, 1);
+                        sync();
+                        paint();
+                    },
+                    delMarginAuto: false,
+                    warnNoResult: false,
                 });
-                l3.appendChild(del);
-                row.appendChild(l3);
-
                 listBox.appendChild(row);
             });
             refreshCnt();
@@ -20319,7 +20570,9 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         add.addEventListener('click', () => {
             const nxt = others.includes(from + 1) ? String(from + 1)
                 : (others.length ? String(others[0]) : 'end');
-            cur.endings.push({ when: '', result: '', to: nxt, likelihood: '宽裕' });
+            // 2026-12-08：likelihood 默认留空，与单事件页一致——用户没选就是没选，
+            // 预填一个档位等于替他做了决定。单事件那侧本来就不带 to（它没有节点概念），这里保留 to。
+            cur.endings.push({ when: '', result: '', to: nxt, likelihood: '' });
             sync();
             paint();
         });
@@ -20362,13 +20615,9 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         optAuto.value = '';
         if (!cur.primary) optAuto.selected = true;
         sel.appendChild(optAuto);
-        for (const t of getMainTypes()) {
-            let label = t;
-            if (t === '其他') label = '其他（兜底）';
-            else if (!skeletonForType(t)) label = t + '（骨架未完成）';
-            const o = el('option', null, label);
-            o.value = t;
-            if (t === cur.primary) o.selected = true;
+        // 2026-12-07：选项构造抽成 buildMainTypeOptions，与单事件页共用；文案差异由参数给。
+        for (const o of buildMainTypeOptions('其他（兜底）')) {
+            if (o.value === cur.primary) o.selected = true;
             sel.appendChild(o);
         }
         sel.addEventListener('change', () => {
@@ -20382,35 +20631,23 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         body.appendChild(tyRow);
 
         // 2026-11-22 危晓：节点也要能选次类型，和单事件页一致（最多 3 个，可不选）
+        // 2026-12-07：按钮组抽成 buildSubTypePicker；同比单事件页，这里不铺「已删的自定义次类型」、
+        // 计数不染色、不挂自定义入口，满额提示写运行日志——一律用 cfg 开关保持原样。
         {
             if (!Array.isArray(cur.subTypes)) cur.subTypes = [];
-            const subWrap = el('div', 'eo-row eo-subtype-wrap');
-            subWrap.appendChild(el('label', null, '次类型'));
-            const subBox = el('div', 'eo-subtypes');
-            const selSet = new Set(cur.subTypes.filter(Boolean));
-            for (const t of getSubTypes()) {
-                const b = el('button', 'eo-btn eo-subtype' + (selSet.has(t) ? ' eo-subtype-on' : ''), t);
-                b.type = 'button';
-                b.addEventListener('click', () => {
-                    if (selSet.has(t)) {
-                        selSet.delete(t);
-                    } else {
-                        if (selSet.size >= MAX_SUB_TYPES) {
-                            log(`次类型最多选 ${MAX_SUB_TYPES} 个，先取消一个再选`);
-                            return;
-                        }
-                        selSet.add(t);
-                    }
-                    b.className = 'eo-btn eo-subtype' + (selSet.has(t) ? ' eo-subtype-on' : '');
-                    cur.subTypes = Array.from(selSet);
+            body.appendChild(buildSubTypePicker({
+                current: cur.subTypes,
+                max: MAX_SUB_TYPES,
+                includeDeleted: false,
+                warnStyle: false,
+                customEntry: false,
+                onLimitHit: (msg) => log(`次类型最多选 ${MAX_SUB_TYPES} 个，先取消一个再选`),
+                onChange: (list) => {
+                    cur.subTypes = list;
                     persistGenForm();
                     paintSum();
-                });
-                subBox.appendChild(b);
-            }
-            subWrap.appendChild(subBox);
-            subWrap.appendChild(el('span', 'eo-hint', `已选 ${selSet.size}/${MAX_SUB_TYPES}`));
-            body.appendChild(subWrap);
+                },
+            }));
         }
 
         // 概要
@@ -20455,27 +20692,28 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
             // 「事件目的」＝这一环最终要达成什么（结果，硬约束）；
             // 「框架提示」＝怎么走（过程，软建议）。
             // 说明收进问号，与单事件页同一交互；留空说法统一成「不填就由模型来定」。
-            const goalLab = makeSectionLabel('期望结局', null);
-            goalLab.classList.add('eo-hint');
-            // 2026-11-24 危晓定：事件链里期望结局改成必填（生成时会拦，没填就报错指出第几个节点）。
-            {
-                const gStar = el('span', null, '*');
-                gStar.style.color = '#d9534f';
-                gStar.style.marginLeft = '2px';
-                goalLab.appendChild(gStar);
-                goalLab.title = '必填：这一环收在哪。只写这一条走向时，收尾去向会自动接到下一个节点';
-            }
-            body.appendChild(goalLab);
-            const goalIn = el('textarea', 'eo-input eo-textarea');
-            goalIn.rows = 2;
-            goalIn.placeholder = '到这一环结束时，玩家已确认兽崽是被人放出来的，但还不知道是谁';
-            
-            goalIn.value = cur.prefs.goal || '';
-            goalIn.addEventListener('input', () => {
-                cur.prefs.goal = goalIn.value;
-                persistGenForm();
-            });
-            body.appendChild(goalIn);
+            // 2026-12-07：期望结局的标题与输入框抽成 buildGoalSection，与单事件页共用。
+            // 2026-11-24 危晓定：事件链里期望结局必填（生成时会拦，没填就报错指出第几个节点）。
+            for (const node of buildGoalSection(cur.prefs, {
+                rows: 2,
+                placeholder: '到这一环结束时，玩家已确认兽崽是被人放出来的，但还不知道是谁',
+                hintTitle: true,
+                title: '必填：这一环收在哪。只写这一条走向时，收尾去向会自动接到下一个节点',
+                onChange: () => persistGenForm(),
+            })) body.appendChild(node);
+        // 2026-12-07 危晓：期望结局本身也是一条走向，链节点里同样要能设难易。
+        // 存 cur.prefs.goalLikelihood；用户可选固定三档加「＋ 自定义…」。
+        {
+            const gLkRow = el('div', 'eo-trig-line');
+            gLkRow.appendChild(el('span', 'eo-hint', '期望结局的难易'));
+            const gp = buildLikelihoodPicker('（不填，由剧情定）', cur.prefs.goalLikelihood,
+                (v) => { cur.prefs.goalLikelihood = v; persistGenForm(); });
+            gLkRow.appendChild(gp.sel);
+            // 2026-12-08：wrap 是自定义输入框，必须和下拉挂在同一个行容器里。
+            // 挂到 body 上会掉到下一行单独显示，用户看不出它跟这个下拉是一体的。
+            gLkRow.appendChild(gp.wrap);
+            body.appendChild(gLkRow);
+        }
             // 2026-11-25 危晓定：收尾去向改成三选一、默认接下一节点：
             //   节点 N+1（默认，最后一节点没有这一项）/ 链到此结束 / 另指定某个节点。
             //
@@ -20549,19 +20787,13 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
             // 2026-11-24 那次把这栏摘掉，是因为当时按需求 §3 理解为「链节点不该有填写位」，
             // 而且当时 cur.prefs 还是 null 会抛 TypeError；现在两条都不成立（cur.prefs 在上面已建好）。
             body.appendChild(renderGenGains(cur.prefs));
-            const hintLab = makeSectionLabel('桥段要求',
-                '一行一个桥段，多个桥段用换行分开。');
-            hintLab.classList.add('eo-hint');
-            body.appendChild(hintLab);
-            const hintIn = el('textarea', 'eo-input eo-textarea');
-            hintIn.rows = 2;
-            hintIn.placeholder = '先看羊圈，再顺着足迹进林子，中途被扑一次';
-            hintIn.value = cur.prefs.promptHint || '';
-            hintIn.addEventListener('input', () => {
-                cur.prefs.promptHint = hintIn.value;
-                persistGenForm();
-            });
-            body.appendChild(hintIn);
+            // 2026-12-07：桥段要求抽成 buildHintSection，与单事件页共用。
+            for (const node of buildHintSection(cur.prefs, {
+                rows: 2,
+                placeholder: '先看羊圈，再顺着足迹进林子，中途被扑一次',
+                hintTitle: true,
+                onChange: () => persistGenForm(),
+            })) body.appendChild(node);
         }
 
         // 额外要求挪到事件参数之上（2026-11-14 危晓要求）：
@@ -20686,19 +20918,9 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
             o.value = MAIN_UNSET;
             mainSel.appendChild(o);
         }
-        for (const t of getMainTypes()) {
-            // 2026-11-06 M4.1：没有骨架的类型在后面标出来。
-            // 2026-11-14 三期补齐后，十三个专用类型都有骨架了，目前只有解析成「其他」才没有示例；
-            // 这条标注机制留着，将来新增类型若忘了配骨架，界面能立刻看出来。
-            //
-            // M6（2026-11-06）：「其他」是个特例——它有骨架（通用六字段），
-            // 但没有专属示例（示例是给具体类型看的）。所以它不该被标成「骨架未完成」，
-            // 而该说明「兜底用，只有字段清单」。
-            let label = t;
-            if (t === '其他') label = '其他（兜底，十三个专用类型都不贴时才选）';
-            else if (!skeletonForType(t)) label = t + '（骨架未完成）';
-            const o = el('option', null, label);
-            o.value = t;
+        // 2026-12-07：选项构造抽成 buildMainTypeOptions，与链节点编辑器共用；
+        // 「其他」的文案两边不同，由参数给（这里要说明它是兜底）。
+        for (const o of buildMainTypeOptions('其他（兜底，十三个专用类型都不贴时才选）')) {
             mainSel.appendChild(o);
         }
         const MAIN_CUSTOM = '__eo_main_custom__';
@@ -20774,82 +20996,51 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
         }
 
         // 次类型：多选按钮，点一下选中/取消，超过上限就拦住
-        const subWrap = el('div', 'eo-row eo-subtype-wrap');
-        subWrap.appendChild(el('label', null, '次类型'));
-        const subBox = el('div', 'eo-subtypes');
-        const selSet = new Set(prefs.eventSubTypes || []);
-        const counter = el('span', 'eo-hint', '');
-        const paintCounter = () => {
-            counter.textContent = `已选 ${selSet.size}/${MAX_SUB_TYPES}`;
-            counter.className = selSet.size >= MAX_SUB_TYPES ? 'eo-warn' : 'eo-hint';
-        };
-        // 选中的次类型里可能有已经从列表删掉的，也要显示出来，否则用户看不见自己选了什么
-        const subList = getSubTypes().slice();
-        for (const t of selSet) if (!subList.includes(t)) subList.push(t);
-        for (const t of subList) {
-            const b = el('button', 'eo-btn eo-subtype' + (selSet.has(t) ? ' eo-subtype-on' : ''), t);
-            b.type = 'button';
-            b.addEventListener('click', () => {
-                if (selSet.has(t)) {
-                    selSet.delete(t);
-                } else {
-                    if (selSet.size >= MAX_SUB_TYPES) {
-                        counter.textContent = `最多选 ${MAX_SUB_TYPES} 个，先取消一个再选`;
-                        counter.className = 'eo-bad';
-                        return;
-                    }
-                    selSet.add(t);
-                }
-                b.className = 'eo-btn eo-subtype' + (selSet.has(t) ? ' eo-subtype-on' : '');
-                prefs.eventSubTypes = Array.from(selSet);
-                paintCounter();
+        // 2026-12-07：按钮组抽成 buildSubTypePicker，与链节点编辑器共用。
+        // 这一侧保留的三样是单事件页原有的：铺「已删的自定义次类型」、满额时计数染色、末尾挂自定义入口。
+        page.appendChild(buildSubTypePicker({
+            current: prefs.eventSubTypes || [],
+            max: MAX_SUB_TYPES,
+            includeDeleted: true,
+            warnStyle: true,
+            customEntry: true,
+            onCustom: () => addCustomType('sub'),
+            onChange: (list) => {
+                prefs.eventSubTypes = list;
                 persistGenForm();
-            });
-            subBox.appendChild(b);
-        }
-        // 自定义次类型入口：加完如果还有名额就顺手选中，省一次点击
-        {
-            const b = el('button', 'eo-btn eo-subtype', '＋ 自定义');
-            b.type = 'button';
-            b.addEventListener('click', () => {
-                const name = addCustomType('sub');
-                if (!name) return;
-                if (selSet.size < MAX_SUB_TYPES && !selSet.has(name)) {
-                    selSet.add(name);
-                    prefs.eventSubTypes = Array.from(selSet);
-                    persistGenForm();
-                }
-                repaintPage();
-            });
-            subBox.appendChild(b);
-        }
-        subWrap.appendChild(subBox);
-        page.appendChild(subWrap);
-        paintCounter();
-        page.appendChild(counter);
+            },
+            // 自定义入口加完要重画整页，把新类型铺进按钮组
+            onCustomDone: () => repaintPage(),
+        }));
 
         // 事件目的与框架提示放在事件参数之前：这两个是「想要什么」，
         // 偏好是「多难多险」，先想清楚要什么再调强度，顺序才对
         // 2026-11-14 危晓：标题要和链节点那边一致，否则同一功能在两个页面叫两个名字。
         // 说明文字收进问号（与「事件参数」「参与者规模」同一交互），
         // 原来两三行常驻说明把这一屏撑得很挤。
-        const goalSec = makeSectionLabel('期望结局', null);
+        // 2026-12-07：期望结局的标题与输入框抽成 buildGoalSection，与链节点编辑器共用。
         // 2026-11-24 危晓定：单事件也必填，与链节点保持一致（生成时会拦，没填就报错）。
+        // 注意：下面「开始生成」那段还要读 goalInput.value，所以这里保留同名引用。
+        const goalNodes = buildGoalSection(prefs, {
+            rows: 3,
+            placeholder: '让玩家在揭开前逐步发现车上乘客都与同一桩旧案有关，并理解他们为何共同动手',
+            title: '必填：这个事件要收在哪；它本身就是走向里的第一条',
+            onChange: () => persistGenForm(),
+        });
+        for (const node of goalNodes) page.appendChild(node);
+        const goalInput = goalNodes[1];
+        // 2026-12-07 危晓：期望结局本身也是一条走向，它同样有难易，单独给它一个下拉。
+        // 存 prefs.goalLikelihood；用户可选固定三档加「＋ 自定义…」。
         {
-            const gStar = el('span', null, '*');
-            gStar.style.color = '#d9534f';
-            gStar.style.marginLeft = '2px';
-            goalSec.appendChild(gStar);
-            goalSec.title = '必填：这个事件要收在哪；它本身就是走向里的第一条';
+            const goalLkRow = el('div', 'eo-trig-line');
+            goalLkRow.appendChild(el('span', 'eo-hint', '期望结局的难易'));
+            const gpk = buildLikelihoodPicker('（不填，由剧情定）', prefs.goalLikelihood,
+                (v) => { prefs.goalLikelihood = v; persistGenForm(); });
+            goalLkRow.appendChild(gpk.sel);
+            // 2026-12-08：wrap 与下拉同挂一行，理由同上。
+            goalLkRow.appendChild(gpk.wrap);
+            page.appendChild(goalLkRow);
         }
-        page.appendChild(goalSec);
-        const goalInput = el('textarea', 'eo-input eo-textarea');
-        goalInput.rows = 3;
-        goalInput.placeholder = '让玩家在揭开前逐步发现车上乘客都与同一桩旧案有关，并理解他们为何共同动手';
-        goalInput.value = prefs.goal || '';
-        goalInput.addEventListener('input', () => { prefs.goal = goalInput.value; persistGenForm(); });
-        goalInput.addEventListener('change', persistGenForm);
-        page.appendChild(goalInput);
         // 2026-11-23 危晓：单事件也要能逐条写走向。
         // 上一轮把 renderGenEndings 挂到了链节点编辑器的 body 上（那里用的是 cur.prefs），
         // 单事件页压根没有这一行——他看着「没看到走向区」就是这个原因。
@@ -20862,20 +21053,23 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid rgba(184,134,11
 
         // 2026-11-22 危晓：这一栏从「建议」改成硬约束，名字跟着改。
         // 支持一行一个桥段，提示词那边会按行拆成编号列表给模型（08-ooc.js）
-        const hintSec = makeSectionLabel('桥段要求',
-            '一行一个桥段，多个桥段用换行分开。');
-        page.appendChild(hintSec);
-        const hintInput = el('textarea', 'eo-input eo-textarea');
-        hintInput.rows = 5;
-        hintInput.placeholder = '开场列车遭遇暴雪被困\n死者身中十二刀\n每个乘客的证词互相印证却彼此矛盾\n结尾靠一枚烧焦的信纸残片把所有人的旧案串起来';
-        hintInput.value = prefs.promptHint || '';
-        hintInput.addEventListener('input', () => { prefs.promptHint = hintInput.value; persistGenForm(); });
-        hintInput.addEventListener('change', persistGenForm);
-        page.appendChild(hintInput);
+        // 2026-12-07：桥段要求抽成 buildHintSection，与链节点编辑器共用。
+        // 注意：下面「开始生成」那段还要读 hintInput.value，所以这里保留同名引用。
+        const hintNodes = buildHintSection(prefs, {
+            rows: 5,
+            placeholder: '开场列车遭遇暴雪被困\n死者身中十二刀\n每个乘客的证词互相印证却彼此矛盾\n结尾靠一枚烧焦的信纸残片把所有人的旧案串起来',
+            onChange: () => persistGenForm(),
+        });
+        for (const node of hintNodes) page.appendChild(node);
+        const hintInput = hintNodes[1];
 
         // 2026-11-27 需求 4.37 §7.5：灵感参考，与走向/委托/节点收获同一套折叠样式。
         // 纯展示：不进提示词、不写进 prefs、不参与校验与「沿用上次」；展开后内容不可交互。
-        page.appendChild(renderNsfwInspiration());
+        // 2026-12-07 修：这一块是 NSFW 专属，原先无条件渲染，日常杂务等类型下也会出现。
+        if (String(prefs.eventMainType || '').trim() === 'NSFW') {
+            page.appendChild(renderNsfwInspiration());
+        }
+
 
 
 

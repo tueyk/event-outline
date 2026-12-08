@@ -118,11 +118,10 @@
         objectives: '战斗目标',
         terrain: '地形',
         // 2026-11-23 危晓：这一项一直是「敌方后续波次」（骨架示例写的就是敌人来几波），
-        // 但标签叫「援军」容易被读成我方帮手——我方帮手在 preparation.allies（盟友）里。
+        // 但标签叫「援军」容易被读成我方帮手，故改叫「敌方增援」。
         reinforcements: '敌方增援',
         retreat: '撤退',
         casualty: '伤亡与俘虏',
-        preparation: '事先准备',
         // ---- 二期 M9（2026-11-09）：谈判交涉的内层键 ----
         // 不补的话面板与世界书会直接露英文键名（parties、bottom_line 这些），
         // 与「键名一律翻中文」的既定做法不符。
@@ -140,7 +139,7 @@
         item: '筹码内容',
         source: '来源',
         stance: '立场',
-        can_do: '能做什么',
+        can_do: '可采取的行动',
         // ---- 二期 M10（2026-11-09）：生存危机的内层键 ----
         resources: '剩余资源',
         environment: '环境',
@@ -190,8 +189,8 @@
         // 两个类型都要用就各用一个键：谈判用 leverage（筹码），社交用 pressure（把柄）。
         pressure: '把柄',
         when_where: '何时何地',
-        stake: '要定下什么',
-        who: '谁欠谁',
+        stake: '待定事项',
+        who: '人情往来',
         what: '欠什么',
         spread: '扩散程度',
         // 2026-11-25 危晓定：gain 在正文里一律显示「收获」，与输入框、事件卡、进度区同词。
@@ -200,17 +199,16 @@
         // upgrade 那几处既有 gain 的显示也跟着变成「收获」，这是有意的：
         // 「做什么会升」只说了怎么拿、没说拿到什么，跟「收获」这条需求对不上。
         gain: '收获',
-        lose: '做什么会降',
+        lose: '贬损项',
         // ---- 二期 M13（2026-11-09）：日常杂务 ----
         steps: '步骤',
-        deliverable: '交付物',
         complications: '变数',
-        moral: '道德岔口',
         what: '做什么',
-        where: '在哪',
-        deadline: '时限',
+        where: '地点',
+        done_when: '完成条件',
+        time_limit: '时间约束',
         accept: '验收标准',
-        how: '怎么收拾',
+        how: '处置办法',
         // contract 的子键（外层，二期 M13 用到）
         giver: '委托人',
         reward: '报酬',
@@ -286,12 +284,6 @@
         draft_effect: '草签后果',
         winner: '得利方',
         loser: '受损方',
-        // preparation 的五个子项（定稿 §5：物资/陷阱/情报/盟友/出发时间）
-        supplies: '物资',
-        traps: '陷阱',
-        intel: '情报',
-        allies: '盟友',
-        depart_time: '出发时间',
         // enemy_forces 每一项的四件事（定稿 §5：编制/等级/战术/士气）
         strength: '兵力',
         level: '等级',
@@ -488,7 +480,8 @@
         const out = [];
         const o = opts || {};
         if (isBlankValue(value)) return out;
-        const title = o.title || labelOf(key);
+        // 2026-12-07：带上当前主类型，what 这类一个键多种含义的字段才有准确标签。
+        const title = o.title || labelOfType(o.typeKey, key);
         const kind = (meta && meta.kind) || 'text';
         const indent = o.indent || '  ';
 
@@ -516,7 +509,7 @@
             const itemMeta = (meta && (meta.item || meta.sub)) || {};
             value.forEach((el, i) => {
                 if (el == null || typeof el !== 'object') { push(`${i + 1}. ${String(el)}`); return; }
-                renderItem(el, itemMeta, i, out, indent);
+                renderItem(el, itemMeta, i, out, indent, o.typeKey);
             });
             return out;
         }
@@ -537,9 +530,9 @@
                 if (v == null || v === '') continue;
                 const sub = (meta && meta.sub && meta.sub[k]) || (meta && meta.item && meta.item[k]) || null;
                 if (Array.isArray(v) || (v && typeof v === 'object')) {
-                    out.push(...renderFieldBySpec(k, sub || {}, v, { indent: indent + '  ' }));
+                    out.push(...renderFieldBySpec(k, sub || {}, v, { indent: indent + '  ', typeKey: o.typeKey }));
                 } else {
-                    push(labelOf(k) + '：' + scalarText(v));
+                    push(labelOfType(o.typeKey, k) + '：' + scalarText(v));
                 }
             }
             return out;
@@ -552,7 +545,7 @@
      * 渲染数组里的一条。字段顺序优先按 spec 的 item 声明，
      * 声明里没有的键排在后面，保证模型自造的键也能看见。
      */
-    function renderItem(el, itemMeta, index, out, indent) {
+    function renderItem(el, itemMeta, index, out, indent, typeKey) {
         const push = (t) => out.push(indent + t);
         const declared = itemMeta && typeof itemMeta === 'object' ? Object.keys(itemMeta) : [];
         const actual = Object.keys(el).filter(k => el[k] != null && el[k] !== '');
@@ -593,9 +586,9 @@
             const v = el[k];
             const sub = itemMeta[k];
             if (Array.isArray(v) || (v && typeof v === 'object')) {
-                out.push(...renderFieldBySpec(k, sub || {}, v, { indent: indent + '   ' }));
+                out.push(...renderFieldBySpec(k, sub || {}, v, { indent: indent + '   ', typeKey }));
             } else {
-                out.push(indent + '   ' + labelOf(k) + '：' + scalarText(v));
+                out.push(indent + '   ' + labelOfType(typeKey, k) + '：' + scalarText(v));
             }
         }
     }
@@ -604,6 +597,34 @@
     function labelOf(key) {
         const k = String(key || '');
         return OUTLINE_KEY_LABEL[k] || OUTLINE_KEY_LABEL[k.toLowerCase()] || k;
+    }
+
+    /**
+     * 同一个键在不同主类型里意思不同，标签要跟着分（2026-12-07 危晓定，走乙案）。
+     *
+     * 起因是 what 一个键在七个类型里各指一回事：社交博弈是「欠什么」，日常杂务是
+     * 「这一步做什么」，灾难是「次生事件」，经营周期是「本周期的活」……全局字典只能
+     * 给一个名字，统一成一个笼统词之后每个位置都读不出信息量。这里按类型给出覆盖项，
+     * 查不到就落回全局字典。
+     */
+    const OUTLINE_KEY_LABEL_BY_TYPE = {
+        '社交博弈': { what: '所欠事项' },
+        '日常杂务': { what: '本步事项', how: '处置办法' },
+        '灾难事故': { what: '次生事件' },
+        '谈判交涉': { what: '待办事项' },
+        '经营周期': { what: '本周期事务' },
+        '其他': { what: '事项' },
+    };
+
+    /** 带类型上下文的标签：先查该类型的覆盖表，再落全局字典 */
+    function labelOfType(typeKey, key) {
+        const k = String(key || '');
+        // 覆盖表拿不到时（例如被单独抠出来跑的测试沙箱只注入了 labelOf），直接落全局字典。
+        // 少了这一层保护，任何一个没同步常量的沙箱都会在渲染时报 is not defined。
+        const table = (typeof OUTLINE_KEY_LABEL_BY_TYPE !== 'undefined') ? OUTLINE_KEY_LABEL_BY_TYPE : null;
+        const t = table ? table[String(typeKey || '').trim()] : null;
+        if (t && Object.prototype.hasOwnProperty.call(t, k)) return t[k];
+        return labelOf(k);
     }
 
     /**
@@ -662,8 +683,10 @@
         const endsRaw = Array.isArray(outline.endings) ? outline.endings : [];
         if (endsRaw.length) {
             lines.push('');
-            const hasExpect = endsRaw.some(x => x && x.expect === true);
-            lines.push(`走向（共 ${endsRaw.length} 条${hasExpect ? '，第一条是期望结局' : ''}）：`);
+            // 2026-12-07 危晓：expect 字段撤掉后，展示层一度按位置给第一条标「期望」；
+            // 后来定为整块不出现「期望」字样——期望结局由生成页那个独立输入框说明，
+            // 走向区只列清单，底层各条也没有区别。
+            lines.push(`走向（共 ${endsRaw.length} 条）：`);
             endsRaw.forEach((e, i) => {
                 if (!e || typeof e !== 'object') {
                     lines.push(`  ${i + 1}. ${String(e)}`);
@@ -671,7 +694,6 @@
                 }
                 const lk = String(e.likelihood || '').trim();
                 const tags = [];
-                if (e.expect === true) tags.push('期望');
                 if (lk) tags.push(lk);
                 lines.push(`  ${i + 1}. ${tags.length ? '〔' + tags.join('·') + '〕' : ''}`);
                 const when = String(e.when || e.condition || e.trigger || '').trim();
@@ -881,8 +903,7 @@
                 // 写了就要显示出来。2026-11-09 只取 required，战斗的援军/撤退/伤亡全丢了。
                 //
                 // 顺序由 spec 的 order 显式声明。不写 order 时按 required 再 optional，
-                // 那样「事先准备」会被挤到最后——旧版把它排在援军前面是有理由的：
-                // 准备是战前的动作，援军撤退伤亡是战中的结果，按叙事时序读更顺。
+                // 交战要素排在战后结果前面，按叙事时序读更顺（2026-12-08：战前准备字段已撤掉）。
                 const skip = new Set(['nodes', 'paths', 'min_nodes_for_deduction',
                     'core_truth', 'suspects', 'characters']);   // 案件专用，已在上文渲染
                 const all = {};
@@ -897,7 +918,7 @@
                     if (skip.has(key)) continue;
                     const v = inner(key);
                     if (v == null || v === '') continue;
-                    const rows = renderFieldBySpec(key, all[key], v);
+                    const rows = renderFieldBySpec(key, all[key], v, { typeKey: mainType });
                     if (rows.length) {
                         lines.push('');
                         lines.push(...rows);
@@ -912,6 +933,9 @@
         // 该由校验去报警，渲染层不该悄悄藏掉用户看得见的东西。
         {
             const packsRaw = inner('packs');
+            // 2026-12-07：渲染字段标签要带主类型（what 这类一键多名），
+            // 而 mainType 声明在上面那个块里，这里看不见，必须重新取一次。
+            const packTypeKey = mainTypeOfOutline(outline);
             if (packsRaw && typeof packsRaw === 'object' && !Array.isArray(packsRaw)) {
                 for (const [packName, packVal] of Object.entries(packsRaw)) {
                     if (!packVal || typeof packVal !== 'object' || Array.isArray(packVal)) continue;
@@ -924,7 +948,7 @@
                         const v = packVal[k];
                         if (isBlankValue(v)) continue;
                         const meta = fieldDefs && fieldDefs[k] ? fieldDefs[k] : { kind: 'text' };
-                        rows.push(...renderFieldBySpec(k, meta, v, { indent: '  ' }));
+                        rows.push(...renderFieldBySpec(k, meta, v, { indent: '  ', typeKey: packTypeKey }));
                     }
                     if (!rows.length) continue;
                     lines.push('');
@@ -1024,6 +1048,7 @@
         const tail = [
             [/(countdown|timer|deadline)$/i, '倒计时'],
             [/(duration|length|span)$/i, '时长'],
+            [/(_when|limit|_limit)$/i, '条件与时限'],
             [/(result|outcome|consequence)$/i, '后果'],
             [/(cost|penalty|price)$/i, '代价'],
             [/(source|origin|from)$/i, '来源'],
@@ -1415,28 +1440,22 @@
                     when: String(only.when || '').trim() || '玩家按期望走通',
                     result: String(only.result || '').trim() || g || '这一环按期望收尾',
                     to: toNext,
-                    likelihood: String(only.likelihood || '').trim() || '宽裕',
-                    expect: true,
+                    likelihood: String(only.likelihood || '').trim() || String(p.goalLikelihood || '').trim() || '顺理成章',
                 }];
                 return;
             }
             // 走向不止一条：模型给的整组留下，只在缺一条指向收尾去向时补期望结局那条。
-            // 2026-11-26 真机：链骨架里那条 to 指向收尾去向的走向全是 expect: false，
-            // 下一步生成事件时程序只好另造一条 expect，两边对不上。所以不管走到哪支，
-            // 最终都要把「to 等于收尾去向」的那一条标成 expect，其余一律不标。
             if (gt) {
                 if (!ends.some(e => String((e && e.to) || '').trim() === gt)) {
                     ends.unshift({
                         when: '玩家按期望走通',
                         result: g || '这一环按期望收尾',
                         to: gt,
-                        likelihood: '宽裕',
-                        expect: true,
+                        likelihood: String(p.goalLikelihood || '').trim() || '顺理成章',
                     });
                 }
-                ends.forEach((e) => {
-                    if (e && typeof e === 'object') e.expect = String(e.to || '').trim() === gt;
-                });
+                // 2026-12-07 危晓：expect 撤掉，原先这段「把 to 等于收尾去向的那条标成 expect」
+                // 一并删除——期望结局由位置决定，不再靠标记。
             }
             nd.endings = ends;
         });
@@ -1499,11 +1518,8 @@
         const { parsed, raw: rawText, quality } = parseOutline(raw,
             { stripContract: true, contractOn: !!(prefs && prefs.__chainContractOn) });
 
-        // 2026-12-02 自查：走向兜底原先只挂在单事件那条路上，链节点这一侧一直没有，
-        // 模型在节点里漏标 expect 时照样被判结构不完整。两处都要兜，这里补上。
-        if (ensureExpectEnding(parsed)) {
-            warn('节点走向：模型未标记任何一条 expect，已将第一条按「期望结局」补标。');
-        }
+        // 2026-12-07 危晓：expect 字段撤掉，原先这里「模型漏标就补第一条」的兜底一并删除。
+        // 期望结局由位置决定（第一条），不再需要任何标记。
 
         // 2026-11-09 真机：两个节点全都被模型返回了空内容，扩展照样造出事件、写进存档，
         // 用户在列表里看到两条名字正常、内容全空的东西，直到展开才看见「结构不完整」。
@@ -1663,17 +1679,16 @@
         const out = [];
         const goal = String((prefs && prefs.goal) || '').trim();
         if (goal) {
-            out.push({ when: '玩家按期望走通', result: goal, expect: true, likelihood: '宽裕' });
+            out.push({ when: '玩家按期望走通', result: goal, likelihood: String((prefs && prefs.goalLikelihood) || '').trim() || '顺理成章' });
         }
         userEnds.forEach(e => {
             out.push({
                 when: String(e.when || '').trim(),
                 result: String(e.result || '').trim(),
                 likelihood: String(e.likelihood || '').trim(),
-                expect: false,
             });
         });
-        if (out.length && !out.some(e => e.expect)) out[0].expect = true;
+        // 2026-12-07 危晓：expect 撤掉，不再补标；第一条就是期望结局。
         o.endings = out;
         return o;
     }
@@ -1711,11 +1726,8 @@
             step('解析模型返回的大纲');
             const { parsed, raw: rawText, quality } = parseOutline(raw,
                 { stripContract: true, contractOn: !!(prefs && prefs.contractOn) });
-            // 2026-11-26 真机（桦木沟林缘猎崽）：模型写了 3 条走向，一条都没标 expect，
-            // 校验判「结构不完整」，事件用不了。提示词管不住，这里代码兜底。
-            if (ensureExpectEnding(parsed)) {
-                warn('走向：模型未标记任何一条 expect，已将第一条按「期望结局」补标。');
-            }
+            // 2026-12-07 危晓：expect 字段撤掉，原先这里「模型漏标就补第一条」的兜底一并删除。
+            // 期望结局由位置决定（第一条），不再需要任何标记。
             // （2026-12-02 自查：这段兜底原先连写了两份，同一条警告被记两次；重复那份已删。）
             // 2026-12-02（危晓）：真正的元凶往往是上游 502 那一下——模型限流或超时，返回的是错误页
             // 而不是大纲，于是下面每一步都报一次错，日志看上去像我们自己出毛病了。
@@ -3093,7 +3105,7 @@
             steps: {
                 title: '步骤进度', item: '步骤', seq: 'step',
                 titleFor: (el) => progressStr(el.what),
-                detailFor: (el) => progressJoin([['地点', el.where], ['期限', el.deadline]]),
+                detailFor: (el) => progressJoin([['地点', el.where], ['完成条件', el.done_when], ['时间约束', el.time_limit]]),
             },
             knowers: {
                 title: '知情者进度', item: '知情者', seq: '',

@@ -1149,20 +1149,15 @@
                     selTo.addEventListener('change', () => { ed.to = selTo.value; });
                     toLine.appendChild(selTo);
 
-                    // 条件宽紧：定性档，不是概率（需求 §3.6）
-                    // 2026-12-04 危晓定：字面改成「宽裕 / 紧迫 / 苛刻」——旧字面是概率口吻，模型会当概率写
-                    const lk = el('select', 'eo-sel');
-                    // 2026-11-23 危晓：这一档不是必填，默认不选（默认填一个等于替他做了决定）
-                    [['', '（不填）'], ['宽裕', '宽裕'], ['紧迫', '紧迫'], ['苛刻', '苛刻']].forEach(([v, lab]) => {
-                        const o = el('option', null, lab);
-                        o.value = v;
-                        if (String(ed.likelihood || '') === v) o.selected = true;
-                        lk.appendChild(o);
-                    });
-                    lk.addEventListener('change', () => { ed.likelihood = lk.value; });
+                    // 走向难易：定性档，不是概率（需求 §3.6）
+                    // 2026-12-07 危晓定（乙）：三档改成「顺理成章 / 须费周章 / 条件苛刻」，
+                    // 描述的是走到这条要凑多紧的条件，不是发生概率、也不是操作技巧的难易。
+                    // 用户能选的是固定三档加「＋ 自定义…」；模型写了什么不参与这个选项集。
+                    const lkPick = buildLikelihoodPicker('（不填）', ed.likelihood, (v) => { ed.likelihood = v; });
                     // 2026-11-23 危晓：左边的「（不填）」看不出在选什么，加个词
-                    toLine.appendChild(el('span', 'eo-hint', '概率'));
-                    toLine.appendChild(lk);
+                    toLine.appendChild(el('span', 'eo-hint', '难易'));
+                    toLine.appendChild(lkPick.sel);
+                    toLine.appendChild(lkPick.wrap);
 
 
                     const del = el('button', 'eo-btn eo-btn-del', '×');
@@ -2113,6 +2108,320 @@
         row.appendChild(inputWrap);
         return row;
     }
+
+    /**
+     * 走向难易的下拉（2026-12-07 危晓定）。
+     *
+     * 分工要说清：模型在产出里写什么词不归这里管，它写「常见」就原样存着，
+     * 语义由提示词约束；用户能选的始终是固定三档加「＋ 自定义…」。
+     * 早先那版把模型写的非三档值动态塞进选项，等于让模型输出改动了用户的选项集，已废弃。
+     *
+     * 自定义是自由文本，用户写什么就存什么，生成时原样进提示词。
+     *
+     * @param {string} emptyLabel 不填那一项的文字（链节点与单事件的说法不同）
+     * @param {string} cur 当前值
+     * @param {(v:string)=>void} onPick 选中或输入时的回调
+     * @returns {{sel:HTMLElement, wrap:HTMLElement}} 下拉与自定义输入区，调用方自己摆位置
+     */
+    function buildLikelihoodPicker(emptyLabel, cur, onPick) {
+        const STD = ['', '顺理成章', '须费周章', '条件苛刻'];
+        const CUSTOM = '__eo_lk_custom__';
+        const now = String(cur || '');
+        const isStd = STD.includes(now);
+        const opts = STD.map(v => ({ value: v, label: v === '' ? emptyLabel : v }))
+            .concat([{ value: CUSTOM, label: '＋ 自定义…' }]);
+        const sel = el('select', 'eo-sel');
+        const want = isStd ? now : CUSTOM;
+        opts.forEach((o) => {
+            const opt = el('option', null, o.label);
+            opt.value = o.value;
+            if (want === o.value) opt.selected = true;
+            sel.appendChild(opt);
+        });
+        const wrap = el('div', 'eo-row eo-customrow');
+        const inp = elAuto(null, isStd ? '' : now, '直接填写，例如：常见');
+        inp.style.flex = '1';
+        wrap.appendChild(el('span', 'eo-hint', '↳'));
+        wrap.appendChild(inp);
+        wrap.style.display = isStd ? 'none' : '';
+        sel.addEventListener('change', () => {
+            if (sel.value === CUSTOM) {
+                wrap.style.display = '';
+                inp.focus();
+                onPick(String(inp.value || '').trim());
+            } else {
+                wrap.style.display = 'none';
+                onPick(sel.value);
+            }
+        });
+        inp.addEventListener('input', () => { onPick(String(inp.value || '').trim()); });
+        return { sel, wrap };
+    }
+
+    /**
+     * 主类型的选项构造（2026-12-07 抽取）。
+     *
+     * 单事件页与链节点编辑器都要按 getMainTypes() 铺一遍，并把没骨架的类型标出来。
+     * 两边唯一的差别是「其他」那一项的文案——所以文案当参数传，别在函数里分叉。
+     *
+     * 只抽「选项怎么造」，选择器本身与换类型的处理各留各的：
+     * 单事件那套还带自定义类型增删与「切类型时把值存回旧类型名下」，链节点没有这些。
+     *
+     * @param {string} otherLabel 「其他」那一项显示什么
+     * @returns {HTMLElement[]} 可直接 append 进 select 的 option 列表
+     */
+    function buildMainTypeOptions(otherLabel) {
+        const out = [];
+        for (const t of getMainTypes()) {
+            // 2026-11-06 M4.1：没有骨架的类型在后面标出来。
+            // 2026-11-14 三期补齐后十三个专用类型都有骨架了，这条标注留着防将来漏配。
+            // M6（2026-11-06）：「其他」有骨架（通用六字段）但没有专属示例，按兜底说明来标。
+            let label = t;
+            if (t === '其他') label = otherLabel;
+            else if (!skeletonForType(t)) label = t + '（骨架未完成）';
+            const o = el('option', null, label);
+            o.value = t;
+            out.push(o);
+        }
+        return out;
+    }
+
+    /**
+     * 次类型的多选按钮组（2026-12-07 抽取，纯搬运不改行为）。
+     *
+     * 两边原本各写一份，共同骨架一样：getSubTypes() 铺按钮、点一下选中/取消、
+     * 满 MAX_SUB_TYPES 拦住并提示。差别用 cfg 开关，不在函数里分叉：
+     *   includeDeleted —— 把「已选但从列表删掉」的次类型也铺出来（单事件有，链节点原本没有）
+     *   warnStyle      —— 满额时计数变红（单事件有）
+     *   customEntry    —— 末尾挂「＋ 自定义」（单事件有）
+     *
+     * @returns {HTMLElement} label + 按钮组 + 计数
+     */
+    function buildSubTypePicker(cfg) {
+        const max = cfg.max;
+        const wrap = el('div', 'eo-row eo-subtype-wrap');
+        wrap.appendChild(el('label', null, '次类型'));
+        const box = el('div', 'eo-subtypes');
+        const selSet = new Set(Array.isArray(cfg.current) ? cfg.current.filter(Boolean) : []);
+        const counter = el('span', 'eo-hint', '');
+        const paintCounter = () => {
+            counter.textContent = `已选 ${selSet.size}/${max}`;
+            if (cfg.warnStyle) counter.className = selSet.size >= max ? 'eo-warn' : 'eo-hint';
+        };
+        paintCounter();
+        const list = getSubTypes().slice();
+        if (cfg.includeDeleted) {
+            // 选中的次类型里可能有已经从列表删掉的，也要显示出来，否则用户看不见自己选了什么
+            for (const t of selSet) if (!list.includes(t)) list.push(t);
+        }
+        for (const t of list) {
+            const b = el('button', 'eo-btn eo-subtype' + (selSet.has(t) ? ' eo-subtype-on' : ''), t);
+            b.type = 'button';
+            b.addEventListener('click', () => {
+                if (selSet.has(t)) {
+                    selSet.delete(t);
+                } else {
+                    if (selSet.size >= max) {
+                        // 满额时两边的提示方式不同：单事件把计数染红并写在那行，
+                        // 链节点只往运行日志写一句。用 cfg.onLimitHit 分流，不在这里分叉。
+                        if (cfg.onLimitHit) cfg.onLimitHit(`最多选 ${max} 个，先取消一个再选`);
+                        else {
+                            counter.textContent = `最多选 ${max} 个，先取消一个再选`;
+                            counter.className = 'eo-bad';
+                        }
+                        return;
+                    }
+                    selSet.add(t);
+                }
+                b.className = 'eo-btn eo-subtype' + (selSet.has(t) ? ' eo-subtype-on' : '');
+                paintCounter();
+                cfg.onChange(Array.from(selSet));
+            });
+            box.appendChild(b);
+        }
+        if (cfg.customEntry) {
+            // 自定义次类型入口：加完如果还有名额就顺手选中，省一次点击
+            const b = el('button', 'eo-btn eo-subtype', '＋ 自定义');
+            b.type = 'button';
+            b.addEventListener('click', () => {
+                const name = cfg.onCustom ? cfg.onCustom() : '';
+                if (!name) return;
+                if (selSet.size < max && !selSet.has(name)) {
+                    selSet.add(name);
+                    cfg.onChange(Array.from(selSet));
+                }
+                // 自定义类型加完要重画整块界面，新类型才会出现在按钮组里（单事件页用）
+                if (cfg.onCustomDone) cfg.onCustomDone();
+            });
+            box.appendChild(b);
+        }
+        wrap.appendChild(box);
+        wrap.appendChild(counter);
+        return wrap;
+    }
+
+    /**
+     * 桥段要求输入框（2026-12-07 抽取）。
+     *
+     * 单事件页与链节点编辑器各写过一份，差别只有三样：行数、占位示例、标题要不要挂 eo-hint 样式。
+     * 三样都当参数传。
+     *
+     * @param {object} pfs 存 promptHint 的那个 prefs
+     * @param {object} cfg { rows, placeholder, hintTitle, onChange }
+     * @returns {HTMLElement[]} 标题与输入框，调用方依次 append
+     */
+    function buildHintSection(pfs, cfg) {
+        const lab = makeSectionLabel('桥段要求', '一行一个桥段，多个桥段用换行分开。');
+        if (cfg.hintTitle) lab.classList.add('eo-hint');
+        const inp = el('textarea', 'eo-input eo-textarea');
+        inp.rows = cfg.rows || 2;
+        if (cfg.placeholder) inp.placeholder = cfg.placeholder;
+        inp.value = pfs.promptHint || '';
+        inp.addEventListener('input', () => {
+            pfs.promptHint = inp.value;
+            if (cfg.onChange) cfg.onChange();
+        });
+        return [lab, inp];
+    }
+
+    /**
+     * 期望结局的标题与输入框（2026-12-07 抽取）。
+     *
+     * 两边都必填、都标星、都用 textarea；差别是行数、占位示例、标题样式与悬停说明。
+     * 难易下拉不在这里——它由 buildLikelihoodPicker 单独造，调用方自己摆。
+     *
+     * @param {object} pfs 存 goal 的那个 prefs
+     * @param {object} cfg { rows, placeholder, title, hintTitle, onChange }
+     * @returns {HTMLElement[]} 标题与输入框
+     */
+    function buildGoalSection(pfs, cfg) {
+        const lab = makeSectionLabel('期望结局', null);
+        if (cfg.hintTitle) lab.classList.add('eo-hint');
+        const star = el('span', null, '*');
+        star.style.color = '#d9534f';
+        star.style.marginLeft = '2px';
+        lab.appendChild(star);
+        if (cfg.title) lab.title = cfg.title;
+        const inp = el('textarea', 'eo-input eo-textarea');
+        inp.rows = cfg.rows || 3;
+        if (cfg.placeholder) inp.placeholder = cfg.placeholder;
+        inp.value = pfs.goal || '';
+        inp.addEventListener('input', () => {
+            pfs.goal = inp.value;
+            if (cfg.onChange) cfg.onChange();
+        });
+        return [lab, inp];
+    }
+
+    /**
+     * 一条走向的行渲染（2026-12-07 抽取）。
+     *
+     * 单事件页的 renderGenEndings 与链节点的 renderNodeEndings 各写过一份，
+     * 「触发 / 结果 / 难易 / 删除」四块两边一字不差，差别只有三样，全部用 cfg 开关：
+     *   chain        —— 有「接着」下拉（选下一个节点或结束）；单事件没有
+     *   warnNoResult —— 填了触发却没写结果时给一行红字提醒；链节点没有
+     *   onDelete     —— 删掉这一条之后各自怎么收尾（单事件重画+落盘，链节点还要镜像回 prefs）
+     *
+     * @param {object} ed 这一条走向 {when, result, likelihood, to}
+     * @param {number} ei 下标，删的时候用
+     * @param {object} cfg { onChange, warnNoResult, chain:{others,onPickTo}, onDelete, delMarginAuto }
+     * @returns {HTMLElement} 一行
+     */
+    function buildEndingRow(ed, ei, cfg) {
+        const row = el('div', 'eo-nodetrig-row');
+
+        const l1 = el('div', 'eo-trig-line');
+        l1.appendChild(el('span', 'eo-hint', '触发'));
+        const when = el('textarea', 'eo-auto');
+        when.rows = 1;
+        when.value = String(ed.when || '');
+        when.placeholder = '该结局的触发条件';
+        autoGrow(when);
+        when.addEventListener('input', () => {
+            ed.when = when.value;
+            if (cfg.onChange) cfg.onChange();
+        });
+        l1.appendChild(when);
+        row.appendChild(l1);
+
+        const l2 = el('div', 'eo-trig-line');
+        // 2026-11-23 危晓：必填项标星号——「结果」是走向里唯一必填的
+        const rLab = el('span', 'eo-hint', '结果');
+        const rStar = el('span', null, '*');
+        rStar.style.color = '#d9534f';
+        rStar.style.marginLeft = '1px';
+        rLab.appendChild(rStar);
+        rLab.title = '必填';
+        l2.appendChild(rLab);
+        const res = el('textarea', 'eo-auto');
+        res.rows = 1;
+        res.value = String(ed.result || '');
+        res.placeholder = '该结局内容';
+        autoGrow(res);
+        res.addEventListener('input', () => {
+            ed.result = res.value;
+            if (cfg.onChange) cfg.onChange();
+        });
+        l2.appendChild(res);
+        row.appendChild(l2);
+
+        // 第三行：单事件是「难易 + 删除」，链节点是「接着 + 难易 + 删除」
+        const l3 = el('div', 'eo-trig-line');
+        if (cfg.delMarginAuto) l3.style.gap = '12px';   // 2026-11-23：难易与删除按钮之间留开距离
+
+        if (cfg.chain) {
+            const sel = el('select', 'eo-sel');
+            const oEnd = el('option', null, '链到此结束');
+            oEnd.value = 'end';
+            if (String(ed.to || 'end') === 'end') oEnd.selected = true;
+            sel.appendChild(oEnd);
+            for (const ix of (cfg.chain.others || [])) {
+                const o = el('option', null, `节点 ${ix}`);
+                o.value = String(ix);
+                if (String(ed.to) === String(ix)) o.selected = true;
+                sel.appendChild(o);
+            }
+            sel.addEventListener('change', () => {
+                ed.to = sel.value;
+                if (cfg.chain.onPickTo) cfg.chain.onPickTo();
+            });
+            l3.appendChild(el('span', 'eo-hint', '接着'));
+            l3.appendChild(sel);
+        }
+
+        // 2026-12-07 危晓定（乙）：用户能选的是固定三档加「＋ 自定义…」；
+        // 模型写了什么不参与这个选项集，语义由提示词约束。
+        // 2026-11-23 危晓：左边的「（不填）」看不出在选什么，加个词
+        l3.appendChild(el('span', 'eo-hint', '难易'));
+        {
+            const pk = buildLikelihoodPicker('（不填）', ed.likelihood, (v) => {
+                ed.likelihood = v;
+                if (cfg.onChange) cfg.onChange();
+            });
+            l3.appendChild(pk.sel);
+            l3.appendChild(pk.wrap);
+        }
+
+        const del = el('button', 'eo-btn eo-btn-del', '×');
+        del.type = 'button';
+        if (cfg.delMarginAuto) del.style.marginLeft = 'auto';   // 2026-11-23：推到行尾
+        del.title = '删掉这条走向';
+        del.addEventListener('click', () => {
+            if (cfg.onDelete) cfg.onDelete(ei);
+        });
+        l3.appendChild(del);
+        row.appendChild(l3);
+
+        // 2026-11-23 危晓：结果是必填项。填了触发却没写结果的行，生成时按不存在处理，
+        // 界面上要标出来，否则用户以为它算一条。链节点那侧原本没有这条提醒，用开关保持原样。
+        if (cfg.warnNoResult && !String(ed.result || '').trim() && String(ed.when || '').trim()) {
+            const warn = el('div', 'eo-hint', '此条未填写结果；结果属必填项，生成时按不存在处理');
+            warn.style.color = '#d9534f';
+            row.appendChild(warn);
+        }
+        return row;
+    }
+
     /**
      * 「额外要求」单独一行（2026-11-14 危晓要求挪到事件参数上面）。
      * 原来它长在 renderPrefsBlock 的末尾，被埋在「危险程度」「时间压力」等折叠块下面，
@@ -2196,12 +2505,14 @@
                 // 重绘某个分组的内容区（折叠壳与按钮不动）
                 function paintGroup(groupName, body, hintSpan) {
                     body.textContent = '';
-                    // 2026-11-09 危晓定：默认按档位选。
-                    // 以前没设过值时落到 else 分支（逐项调），于是他打开任何折叠项
-                    // 默认都是逐项调，想用档位得每组手动切一次。
-                    // 现在没设过值就按 rough。已经手动切过的分组它们的值存在
-                    // S.draftGroupModes 里，读得到，不受影响。
-                    const mode = groupMode[groupName] || 'rough';
+                    // 2026-12-07 加的一层兜底：没有预设的组没有档位可填，
+                    // 若按默认的 rough 走，打开只有一个空的「自动」下拉，什么都调不了，
+                    // 所以落到 detail 直接列出子项。
+                    //
+                    // 2026-12-08 补注：当前 PREF_PRESETS 覆盖了 pd() 用到的全部组，这条分支走不到。
+                    // 留着是因为将来新加一组却忘了配预设时，它会替那种情况兜住，不至于把组锁死。
+                    const hasPreset = !!(PREF_PRESETS[groupName] && (PREF_PRESETS[groupName].options || []).length);
+                    const mode = hasPreset ? (groupMode[groupName] || 'rough') : 'detail';
 
                     const def = PREF_PRESETS[groupName];
                     // 2026-11-06 M4.2 真机：这里原来只查 PREF_GROUPS，
@@ -2378,12 +2689,18 @@
                         const btns = {};
                         const hintSpan = el('span', 'eo-hint', '');
                         const body = el('div', 'eo-prefgroup-body');
+                        // 没有预设的组只显示「逐项调」——「按档位选」点了也没有档位可挑。
+                        // 2026-12-08：与 paintGroup 里那条兜底配对，当前所有组都有预设，走不到这一支。
+                        const groupHasPreset = !!(PREF_PRESETS[g.group] && (PREF_PRESETS[g.group].options || []).length);
+                        const modeKinds = groupHasPreset ? [['rough', '按档位选'], ['detail', '逐项调']] : [['detail', '逐项调']];
                         const paintModes = () => {
-                            for (const mk of ['rough', 'detail']) {
-                                btns[mk].className = 'eo-btn eo-modebtn' + (groupMode[g.group] === mk ? ' eo-modebtn-on' : '');
+                            for (const [mk] of modeKinds) {
+                                if (!btns[mk]) continue;
+                                const on = groupHasPreset ? (groupMode[g.group] === mk) : true;
+                                btns[mk].className = 'eo-btn eo-modebtn' + (on ? ' eo-modebtn-on' : '');
                             }
                         };
-                        for (const [mk, ml] of [['rough', '按档位选'], ['detail', '逐项调']]) {
+                        for (const [mk, ml] of modeKinds) {
                             const b = el('button', 'eo-btn eo-modebtn', ml);
                             b.type = 'button';
                             b.addEventListener('click', (e) => {
@@ -2669,7 +2986,7 @@
     /**
      * 单事件页的「走向」编辑区（2026-11-23 危晓：只选走向数不够，每个走向也要能自己写）。
      *
-     * 数据存 prefs.endings；事件目的（prefs.goal）仍然固定是第一条（expect），
+     * 数据存 prefs.endings；事件目的（prefs.goal）固定是走向的第一条，
      * 这里填的是「其余的走向」——所以区里不重复问期望那条。
      *
      * 填了的走向会原样进提示词（08-ooc 的 endings 段），模型只补足条数、补细节，不能删不能改方向。
@@ -2929,73 +3246,18 @@
         const paint = () => {
             listBox.textContent = '';
             prefs.endings.forEach((ed, ei) => {
-                const row = el('div', 'eo-nodetrig-row');
-
-                const l1 = el('div', 'eo-trig-line');
-                l1.appendChild(el('span', 'eo-hint', '触发'));
-                const when = el('textarea', 'eo-auto');
-                when.rows = 1;
-                when.value = String(ed.when || '');
-                when.placeholder = '该结局的触发条件';
-                autoGrow(when);
-                when.addEventListener('input', () => { ed.when = when.value; persistGenForm(); refreshCnt(); });
-                l1.appendChild(when);
-                row.appendChild(l1);
-
-                const l2 = el('div', 'eo-trig-line');
-                // 2026-11-23 危晓：必填项标星号——「结果」是走向里唯一必填的
-                const rLab = el('span', 'eo-hint', '结果');
-                const rStar = el('span', null, '*');
-                rStar.style.color = '#d9534f';
-                rStar.style.marginLeft = '1px';
-                rLab.appendChild(rStar);
-                rLab.title = '必填';
-                l2.appendChild(rLab);
-                const res = el('textarea', 'eo-auto');
-                res.rows = 1;
-                res.value = String(ed.result || '');
-                res.placeholder = '该结局内容';
-                autoGrow(res);
-                res.addEventListener('input', () => { ed.result = res.value; persistGenForm(); });
-                l2.appendChild(res);
-                row.appendChild(l2);
-
-                const l3 = el('div', 'eo-trig-line');
-                l3.style.gap = '12px';   // 2026-11-23：概率与删除按钮之间留开距离
-                const lk = el('select', 'eo-sel');
-                // 2026-11-23：默认不选
-                [['', '（不填）'], ['宽裕', '宽裕'], ['紧迫', '紧迫'], ['苛刻', '苛刻']].forEach(([v, lab]) => {
-                    const o = el('option', null, lab);
-                    o.value = v;
-                    if (String(ed.likelihood || '') === v) o.selected = true;
-                    lk.appendChild(o);
+                // 2026-12-07：行渲染抽成 buildEndingRow，与链节点编辑器共用。
+                // 单事件这边没有「接着」下拉；填了触发却没写结果时多给一行红字提醒。
+                const row = buildEndingRow(ed, ei, {
+                    onChange: () => { persistGenForm(); refreshCnt(); },
+                    onDelete: (idx) => {
+                        prefs.endings.splice(idx, 1);
+                        persistGenForm();
+                        paint();
+                    },
+                    delMarginAuto: true,
+                    warnNoResult: true,
                 });
-                lk.addEventListener('change', () => { ed.likelihood = lk.value; persistGenForm(); });
-                // 2026-11-23 危晓：左边的「（不填）」看不出在选什么，加个词
-                l3.appendChild(el('span', 'eo-hint', '概率'));
-                l3.appendChild(lk);
-
-
-                const del = el('button', 'eo-btn eo-btn-del', '×');
-                del.type = 'button';
-                del.style.marginLeft = 'auto';   // 2026-11-23：推到行尾
-                del.title = '删掉这条走向';
-                del.addEventListener('click', () => {
-                    prefs.endings.splice(ei, 1);
-                    persistGenForm();
-                    paint();
-                });
-                l3.appendChild(del);
-                row.appendChild(l3);
-
-
-                // 2026-11-23 危晓：结果是必填项。填了触发却没写结果的行，
-                // 生成时按不存在处理——界面上要标出来，否则用户以为它算一条。
-                if (!String(ed.result || '').trim() && String(ed.when || '').trim()) {
-                    const warn = el('div', 'eo-hint', '此条未填写结果；结果属必填项，生成时按不存在处理');
-                    warn.style.color = '#d9534f';
-                    row.appendChild(warn);
-                }
                 listBox.appendChild(row);
             });
             refreshCnt();
@@ -3176,67 +3438,19 @@
         const paint = () => {
             listBox.textContent = '';
             cur.endings.forEach((ed, ei) => {
-                const row = el('div', 'eo-nodetrig-row');
-
-                // 当 <什么局面>
-                const l1 = el('div', 'eo-trig-line');
-                l1.appendChild(el('span', 'eo-hint', '触发'));
-                const when = el('textarea', 'eo-auto');
-                when.rows = 1;
-                when.value = String(ed.when || '');
-                when.placeholder = '该结局的触发条件';
-                autoGrow(when);
-                when.addEventListener('input', () => { ed.when = when.value; syncAll(); });
-                l1.appendChild(when);
-                row.appendChild(l1);
-
-                // 收在 <怎么收>
-                const l2 = el('div', 'eo-trig-line');
-                // 2026-11-23 危晓：必填项标星号——「结果」是走向里唯一必填的
-                const rLab = el('span', 'eo-hint', '结果');
-                const rStar = el('span', null, '*');
-                rStar.style.color = '#d9534f';
-                rStar.style.marginLeft = '1px';
-                rLab.appendChild(rStar);
-                rLab.title = '必填';
-                l2.appendChild(rLab);
-                const res = el('textarea', 'eo-auto');
-                res.rows = 1;
-                res.value = String(ed.result || '');
-                res.placeholder = '该结局内容';
-                autoGrow(res);
-                res.addEventListener('input', () => { ed.result = res.value; syncAll(); });
-                l2.appendChild(res);
-                row.appendChild(l2);
-
-                // 接着 <节点 / 链到此结束>
-                const l3 = el('div', 'eo-trig-line');
-                l3.appendChild(el('span', 'eo-hint', '接着'));
-                const sel = el('select', 'eo-sel');
-                const oEnd = el('option', null, '链到此结束');
-                oEnd.value = 'end';
-                if (String(ed.to || 'end') === 'end') oEnd.selected = true;
-                sel.appendChild(oEnd);
-                for (const ix of others) {
-                    const o = el('option', null, `节点 ${ix}`);
-                    o.value = String(ix);
-                    if (String(ed.to) === String(ix)) o.selected = true;
-                    sel.appendChild(o);
-                }
-                sel.addEventListener('change', () => { ed.to = sel.value; syncAll(); });
-                l3.appendChild(sel);
-
-                const del = el('button', 'eo-btn eo-btn-del', '×');
-                del.type = 'button';
-                del.title = '删掉这条走向';
-                del.addEventListener('click', () => {
-                    cur.endings.splice(ei, 1);
-                    sync();
-                    paint();
+                // 2026-12-07：行渲染抽成 buildEndingRow，与单事件页共用。
+                // 链节点这边多「接着」下拉；结果未填的提醒单事件才有，这里不开。
+                const row = buildEndingRow(ed, ei, {
+                    onChange: () => syncAll(),
+                    chain: { others, onPickTo: () => syncAll() },
+                    onDelete: (idx) => {
+                        cur.endings.splice(idx, 1);
+                        sync();
+                        paint();
+                    },
+                    delMarginAuto: false,
+                    warnNoResult: false,
                 });
-                l3.appendChild(del);
-                row.appendChild(l3);
-
                 listBox.appendChild(row);
             });
             refreshCnt();
@@ -3254,7 +3468,9 @@
         add.addEventListener('click', () => {
             const nxt = others.includes(from + 1) ? String(from + 1)
                 : (others.length ? String(others[0]) : 'end');
-            cur.endings.push({ when: '', result: '', to: nxt, likelihood: '宽裕' });
+            // 2026-12-08：likelihood 默认留空，与单事件页一致——用户没选就是没选，
+            // 预填一个档位等于替他做了决定。单事件那侧本来就不带 to（它没有节点概念），这里保留 to。
+            cur.endings.push({ when: '', result: '', to: nxt, likelihood: '' });
             sync();
             paint();
         });
@@ -3297,13 +3513,9 @@
         optAuto.value = '';
         if (!cur.primary) optAuto.selected = true;
         sel.appendChild(optAuto);
-        for (const t of getMainTypes()) {
-            let label = t;
-            if (t === '其他') label = '其他（兜底）';
-            else if (!skeletonForType(t)) label = t + '（骨架未完成）';
-            const o = el('option', null, label);
-            o.value = t;
-            if (t === cur.primary) o.selected = true;
+        // 2026-12-07：选项构造抽成 buildMainTypeOptions，与单事件页共用；文案差异由参数给。
+        for (const o of buildMainTypeOptions('其他（兜底）')) {
+            if (o.value === cur.primary) o.selected = true;
             sel.appendChild(o);
         }
         sel.addEventListener('change', () => {
@@ -3317,35 +3529,23 @@
         body.appendChild(tyRow);
 
         // 2026-11-22 危晓：节点也要能选次类型，和单事件页一致（最多 3 个，可不选）
+        // 2026-12-07：按钮组抽成 buildSubTypePicker；同比单事件页，这里不铺「已删的自定义次类型」、
+        // 计数不染色、不挂自定义入口，满额提示写运行日志——一律用 cfg 开关保持原样。
         {
             if (!Array.isArray(cur.subTypes)) cur.subTypes = [];
-            const subWrap = el('div', 'eo-row eo-subtype-wrap');
-            subWrap.appendChild(el('label', null, '次类型'));
-            const subBox = el('div', 'eo-subtypes');
-            const selSet = new Set(cur.subTypes.filter(Boolean));
-            for (const t of getSubTypes()) {
-                const b = el('button', 'eo-btn eo-subtype' + (selSet.has(t) ? ' eo-subtype-on' : ''), t);
-                b.type = 'button';
-                b.addEventListener('click', () => {
-                    if (selSet.has(t)) {
-                        selSet.delete(t);
-                    } else {
-                        if (selSet.size >= MAX_SUB_TYPES) {
-                            log(`次类型最多选 ${MAX_SUB_TYPES} 个，先取消一个再选`);
-                            return;
-                        }
-                        selSet.add(t);
-                    }
-                    b.className = 'eo-btn eo-subtype' + (selSet.has(t) ? ' eo-subtype-on' : '');
-                    cur.subTypes = Array.from(selSet);
+            body.appendChild(buildSubTypePicker({
+                current: cur.subTypes,
+                max: MAX_SUB_TYPES,
+                includeDeleted: false,
+                warnStyle: false,
+                customEntry: false,
+                onLimitHit: (msg) => log(`次类型最多选 ${MAX_SUB_TYPES} 个，先取消一个再选`),
+                onChange: (list) => {
+                    cur.subTypes = list;
                     persistGenForm();
                     paintSum();
-                });
-                subBox.appendChild(b);
-            }
-            subWrap.appendChild(subBox);
-            subWrap.appendChild(el('span', 'eo-hint', `已选 ${selSet.size}/${MAX_SUB_TYPES}`));
-            body.appendChild(subWrap);
+                },
+            }));
         }
 
         // 概要
@@ -3390,27 +3590,28 @@
             // 「事件目的」＝这一环最终要达成什么（结果，硬约束）；
             // 「框架提示」＝怎么走（过程，软建议）。
             // 说明收进问号，与单事件页同一交互；留空说法统一成「不填就由模型来定」。
-            const goalLab = makeSectionLabel('期望结局', null);
-            goalLab.classList.add('eo-hint');
-            // 2026-11-24 危晓定：事件链里期望结局改成必填（生成时会拦，没填就报错指出第几个节点）。
-            {
-                const gStar = el('span', null, '*');
-                gStar.style.color = '#d9534f';
-                gStar.style.marginLeft = '2px';
-                goalLab.appendChild(gStar);
-                goalLab.title = '必填：这一环收在哪。只写这一条走向时，收尾去向会自动接到下一个节点';
-            }
-            body.appendChild(goalLab);
-            const goalIn = el('textarea', 'eo-input eo-textarea');
-            goalIn.rows = 2;
-            goalIn.placeholder = '到这一环结束时，玩家已确认兽崽是被人放出来的，但还不知道是谁';
-            
-            goalIn.value = cur.prefs.goal || '';
-            goalIn.addEventListener('input', () => {
-                cur.prefs.goal = goalIn.value;
-                persistGenForm();
-            });
-            body.appendChild(goalIn);
+            // 2026-12-07：期望结局的标题与输入框抽成 buildGoalSection，与单事件页共用。
+            // 2026-11-24 危晓定：事件链里期望结局必填（生成时会拦，没填就报错指出第几个节点）。
+            for (const node of buildGoalSection(cur.prefs, {
+                rows: 2,
+                placeholder: '到这一环结束时，玩家已确认兽崽是被人放出来的，但还不知道是谁',
+                hintTitle: true,
+                title: '必填：这一环收在哪。只写这一条走向时，收尾去向会自动接到下一个节点',
+                onChange: () => persistGenForm(),
+            })) body.appendChild(node);
+        // 2026-12-07 危晓：期望结局本身也是一条走向，链节点里同样要能设难易。
+        // 存 cur.prefs.goalLikelihood；用户可选固定三档加「＋ 自定义…」。
+        {
+            const gLkRow = el('div', 'eo-trig-line');
+            gLkRow.appendChild(el('span', 'eo-hint', '期望结局的难易'));
+            const gp = buildLikelihoodPicker('（不填，由剧情定）', cur.prefs.goalLikelihood,
+                (v) => { cur.prefs.goalLikelihood = v; persistGenForm(); });
+            gLkRow.appendChild(gp.sel);
+            // 2026-12-08：wrap 是自定义输入框，必须和下拉挂在同一个行容器里。
+            // 挂到 body 上会掉到下一行单独显示，用户看不出它跟这个下拉是一体的。
+            gLkRow.appendChild(gp.wrap);
+            body.appendChild(gLkRow);
+        }
             // 2026-11-25 危晓定：收尾去向改成三选一、默认接下一节点：
             //   节点 N+1（默认，最后一节点没有这一项）/ 链到此结束 / 另指定某个节点。
             //
@@ -3484,19 +3685,13 @@
             // 2026-11-24 那次把这栏摘掉，是因为当时按需求 §3 理解为「链节点不该有填写位」，
             // 而且当时 cur.prefs 还是 null 会抛 TypeError；现在两条都不成立（cur.prefs 在上面已建好）。
             body.appendChild(renderGenGains(cur.prefs));
-            const hintLab = makeSectionLabel('桥段要求',
-                '一行一个桥段，多个桥段用换行分开。');
-            hintLab.classList.add('eo-hint');
-            body.appendChild(hintLab);
-            const hintIn = el('textarea', 'eo-input eo-textarea');
-            hintIn.rows = 2;
-            hintIn.placeholder = '先看羊圈，再顺着足迹进林子，中途被扑一次';
-            hintIn.value = cur.prefs.promptHint || '';
-            hintIn.addEventListener('input', () => {
-                cur.prefs.promptHint = hintIn.value;
-                persistGenForm();
-            });
-            body.appendChild(hintIn);
+            // 2026-12-07：桥段要求抽成 buildHintSection，与单事件页共用。
+            for (const node of buildHintSection(cur.prefs, {
+                rows: 2,
+                placeholder: '先看羊圈，再顺着足迹进林子，中途被扑一次',
+                hintTitle: true,
+                onChange: () => persistGenForm(),
+            })) body.appendChild(node);
         }
 
         // 额外要求挪到事件参数之上（2026-11-14 危晓要求）：
@@ -3621,19 +3816,9 @@
             o.value = MAIN_UNSET;
             mainSel.appendChild(o);
         }
-        for (const t of getMainTypes()) {
-            // 2026-11-06 M4.1：没有骨架的类型在后面标出来。
-            // 2026-11-14 三期补齐后，十三个专用类型都有骨架了，目前只有解析成「其他」才没有示例；
-            // 这条标注机制留着，将来新增类型若忘了配骨架，界面能立刻看出来。
-            //
-            // M6（2026-11-06）：「其他」是个特例——它有骨架（通用六字段），
-            // 但没有专属示例（示例是给具体类型看的）。所以它不该被标成「骨架未完成」，
-            // 而该说明「兜底用，只有字段清单」。
-            let label = t;
-            if (t === '其他') label = '其他（兜底，十三个专用类型都不贴时才选）';
-            else if (!skeletonForType(t)) label = t + '（骨架未完成）';
-            const o = el('option', null, label);
-            o.value = t;
+        // 2026-12-07：选项构造抽成 buildMainTypeOptions，与链节点编辑器共用；
+        // 「其他」的文案两边不同，由参数给（这里要说明它是兜底）。
+        for (const o of buildMainTypeOptions('其他（兜底，十三个专用类型都不贴时才选）')) {
             mainSel.appendChild(o);
         }
         const MAIN_CUSTOM = '__eo_main_custom__';
@@ -3709,82 +3894,51 @@
         }
 
         // 次类型：多选按钮，点一下选中/取消，超过上限就拦住
-        const subWrap = el('div', 'eo-row eo-subtype-wrap');
-        subWrap.appendChild(el('label', null, '次类型'));
-        const subBox = el('div', 'eo-subtypes');
-        const selSet = new Set(prefs.eventSubTypes || []);
-        const counter = el('span', 'eo-hint', '');
-        const paintCounter = () => {
-            counter.textContent = `已选 ${selSet.size}/${MAX_SUB_TYPES}`;
-            counter.className = selSet.size >= MAX_SUB_TYPES ? 'eo-warn' : 'eo-hint';
-        };
-        // 选中的次类型里可能有已经从列表删掉的，也要显示出来，否则用户看不见自己选了什么
-        const subList = getSubTypes().slice();
-        for (const t of selSet) if (!subList.includes(t)) subList.push(t);
-        for (const t of subList) {
-            const b = el('button', 'eo-btn eo-subtype' + (selSet.has(t) ? ' eo-subtype-on' : ''), t);
-            b.type = 'button';
-            b.addEventListener('click', () => {
-                if (selSet.has(t)) {
-                    selSet.delete(t);
-                } else {
-                    if (selSet.size >= MAX_SUB_TYPES) {
-                        counter.textContent = `最多选 ${MAX_SUB_TYPES} 个，先取消一个再选`;
-                        counter.className = 'eo-bad';
-                        return;
-                    }
-                    selSet.add(t);
-                }
-                b.className = 'eo-btn eo-subtype' + (selSet.has(t) ? ' eo-subtype-on' : '');
-                prefs.eventSubTypes = Array.from(selSet);
-                paintCounter();
+        // 2026-12-07：按钮组抽成 buildSubTypePicker，与链节点编辑器共用。
+        // 这一侧保留的三样是单事件页原有的：铺「已删的自定义次类型」、满额时计数染色、末尾挂自定义入口。
+        page.appendChild(buildSubTypePicker({
+            current: prefs.eventSubTypes || [],
+            max: MAX_SUB_TYPES,
+            includeDeleted: true,
+            warnStyle: true,
+            customEntry: true,
+            onCustom: () => addCustomType('sub'),
+            onChange: (list) => {
+                prefs.eventSubTypes = list;
                 persistGenForm();
-            });
-            subBox.appendChild(b);
-        }
-        // 自定义次类型入口：加完如果还有名额就顺手选中，省一次点击
-        {
-            const b = el('button', 'eo-btn eo-subtype', '＋ 自定义');
-            b.type = 'button';
-            b.addEventListener('click', () => {
-                const name = addCustomType('sub');
-                if (!name) return;
-                if (selSet.size < MAX_SUB_TYPES && !selSet.has(name)) {
-                    selSet.add(name);
-                    prefs.eventSubTypes = Array.from(selSet);
-                    persistGenForm();
-                }
-                repaintPage();
-            });
-            subBox.appendChild(b);
-        }
-        subWrap.appendChild(subBox);
-        page.appendChild(subWrap);
-        paintCounter();
-        page.appendChild(counter);
+            },
+            // 自定义入口加完要重画整页，把新类型铺进按钮组
+            onCustomDone: () => repaintPage(),
+        }));
 
         // 事件目的与框架提示放在事件参数之前：这两个是「想要什么」，
         // 偏好是「多难多险」，先想清楚要什么再调强度，顺序才对
         // 2026-11-14 危晓：标题要和链节点那边一致，否则同一功能在两个页面叫两个名字。
         // 说明文字收进问号（与「事件参数」「参与者规模」同一交互），
         // 原来两三行常驻说明把这一屏撑得很挤。
-        const goalSec = makeSectionLabel('期望结局', null);
+        // 2026-12-07：期望结局的标题与输入框抽成 buildGoalSection，与链节点编辑器共用。
         // 2026-11-24 危晓定：单事件也必填，与链节点保持一致（生成时会拦，没填就报错）。
+        // 注意：下面「开始生成」那段还要读 goalInput.value，所以这里保留同名引用。
+        const goalNodes = buildGoalSection(prefs, {
+            rows: 3,
+            placeholder: '让玩家在揭开前逐步发现车上乘客都与同一桩旧案有关，并理解他们为何共同动手',
+            title: '必填：这个事件要收在哪；它本身就是走向里的第一条',
+            onChange: () => persistGenForm(),
+        });
+        for (const node of goalNodes) page.appendChild(node);
+        const goalInput = goalNodes[1];
+        // 2026-12-07 危晓：期望结局本身也是一条走向，它同样有难易，单独给它一个下拉。
+        // 存 prefs.goalLikelihood；用户可选固定三档加「＋ 自定义…」。
         {
-            const gStar = el('span', null, '*');
-            gStar.style.color = '#d9534f';
-            gStar.style.marginLeft = '2px';
-            goalSec.appendChild(gStar);
-            goalSec.title = '必填：这个事件要收在哪；它本身就是走向里的第一条';
+            const goalLkRow = el('div', 'eo-trig-line');
+            goalLkRow.appendChild(el('span', 'eo-hint', '期望结局的难易'));
+            const gpk = buildLikelihoodPicker('（不填，由剧情定）', prefs.goalLikelihood,
+                (v) => { prefs.goalLikelihood = v; persistGenForm(); });
+            goalLkRow.appendChild(gpk.sel);
+            // 2026-12-08：wrap 与下拉同挂一行，理由同上。
+            goalLkRow.appendChild(gpk.wrap);
+            page.appendChild(goalLkRow);
         }
-        page.appendChild(goalSec);
-        const goalInput = el('textarea', 'eo-input eo-textarea');
-        goalInput.rows = 3;
-        goalInput.placeholder = '让玩家在揭开前逐步发现车上乘客都与同一桩旧案有关，并理解他们为何共同动手';
-        goalInput.value = prefs.goal || '';
-        goalInput.addEventListener('input', () => { prefs.goal = goalInput.value; persistGenForm(); });
-        goalInput.addEventListener('change', persistGenForm);
-        page.appendChild(goalInput);
         // 2026-11-23 危晓：单事件也要能逐条写走向。
         // 上一轮把 renderGenEndings 挂到了链节点编辑器的 body 上（那里用的是 cur.prefs），
         // 单事件页压根没有这一行——他看着「没看到走向区」就是这个原因。
@@ -3797,20 +3951,23 @@
 
         // 2026-11-22 危晓：这一栏从「建议」改成硬约束，名字跟着改。
         // 支持一行一个桥段，提示词那边会按行拆成编号列表给模型（08-ooc.js）
-        const hintSec = makeSectionLabel('桥段要求',
-            '一行一个桥段，多个桥段用换行分开。');
-        page.appendChild(hintSec);
-        const hintInput = el('textarea', 'eo-input eo-textarea');
-        hintInput.rows = 5;
-        hintInput.placeholder = '开场列车遭遇暴雪被困\n死者身中十二刀\n每个乘客的证词互相印证却彼此矛盾\n结尾靠一枚烧焦的信纸残片把所有人的旧案串起来';
-        hintInput.value = prefs.promptHint || '';
-        hintInput.addEventListener('input', () => { prefs.promptHint = hintInput.value; persistGenForm(); });
-        hintInput.addEventListener('change', persistGenForm);
-        page.appendChild(hintInput);
+        // 2026-12-07：桥段要求抽成 buildHintSection，与链节点编辑器共用。
+        // 注意：下面「开始生成」那段还要读 hintInput.value，所以这里保留同名引用。
+        const hintNodes = buildHintSection(prefs, {
+            rows: 5,
+            placeholder: '开场列车遭遇暴雪被困\n死者身中十二刀\n每个乘客的证词互相印证却彼此矛盾\n结尾靠一枚烧焦的信纸残片把所有人的旧案串起来',
+            onChange: () => persistGenForm(),
+        });
+        for (const node of hintNodes) page.appendChild(node);
+        const hintInput = hintNodes[1];
 
         // 2026-11-27 需求 4.37 §7.5：灵感参考，与走向/委托/节点收获同一套折叠样式。
         // 纯展示：不进提示词、不写进 prefs、不参与校验与「沿用上次」；展开后内容不可交互。
-        page.appendChild(renderNsfwInspiration());
+        // 2026-12-07 修：这一块是 NSFW 专属，原先无条件渲染，日常杂务等类型下也会出现。
+        if (String(prefs.eventMainType || '').trim() === 'NSFW') {
+            page.appendChild(renderNsfwInspiration());
+        }
+
 
 
 

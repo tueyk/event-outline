@@ -625,8 +625,6 @@
         战斗目标: 'objectives', 目标: 'objectives',
         地形: 'terrain', 援军: 'reinforcements', 增援: 'reinforcements',
         撤退: 'retreat', 撤退条件: 'retreat', 伤亡: 'casualty', 伤亡与俘虏: 'casualty',
-        事先准备: 'preparation', 战前准备: 'preparation', 准备: 'preparation',
-        物资: 'supplies', 陷阱: 'traps', 情报: 'intel', 盟友: 'allies', 出发时间: 'depart_time',
         兵力: 'strength', 等级: 'level', 战术: 'tactic', 士气: 'morale',
         掩体: 'cover', 高低差: 'elevation', 狭窄处: 'chokepoint',
         波次: 'wave', 到达时间: 'arrive', 规模: 'size',
@@ -1287,14 +1285,8 @@
             const r = checkEndings(o.endings, '走向', { open: true });
             for (const e of r.errors) missing.push(e);
             for (const w of r.warns) warnings.push(w);
-            const list = Array.isArray(o.endings) ? o.endings : [];
-            if (list.length) {
-                const hasExpect = list.some(e => e && (e.expect === true
-                    || String(e.expect == null ? '' : e.expect).toLowerCase() === 'true'));
-                if (!hasExpect) {
-                    missing.push('走向里没有一条标 expect——「期望结局」应写成第一条');
-                }
-            }
+            // 2026-12-07 危晓：expect 字段撤掉，「走向里有没有标 expect」这条校验一并删除。
+            // 期望结局由位置决定（第一条），不再需要模型标记。
         }
 
         // ---------- 内层：按主类型的软校验 ----------
@@ -1408,26 +1400,9 @@
             }
         }
 
-        // 战斗的战前准备（2026-11-06 M3 补）：文档要求「要么五项都写，要么整块不写」。
-        // 之前这句话只写在 prompt 里，模型只写两项也不会报任何问题——
-        // 只写物资不写出发时间，等于没写准备，但界面上看起来是齐的。
-        // 现在补上校验：写了 preparation 就得五项齐全，整个不写则不算错
-        // （遭遇战、伏击没有准备阶段，那是正常的）。
+        // 2026-12-07（危晓）：战前准备整个撤掉，原先「五项要么都写、要么整块不写」的校验一并删除。
+        // 战斗事件不再要求输出 preparation，也不假定玩家准备过什么。
         if (mainType === '战斗冲突') {
-            const prep = innerVal('preparation');
-            if (prep && typeof prep === 'object' && !Array.isArray(prep) && Object.keys(prep).length) {
-                const prepKeys = ['supplies', 'traps', 'intel', 'allies', 'depart_time'];
-                const lack = prepKeys.filter(k => {
-                    const v = prep[k];
-                    return v == null || (typeof v === 'string' && !v.trim());
-                });
-                if (lack.length && lack.length < prepKeys.length) {
-                    // 一项都没有 = 整块没写，不算错；写了一部分才是问题
-                    warnings.push(`战前准备写了 ${prepKeys.length - lack.length} 项，`
-                        + `缺 ${lack.map(k => labelOf(k)).join('、')}；五项要么都写、要么整块不写`);
-                }
-            }
-
             // enemy_forces 里混进非敌人（2026-11-06 真机）。
             // 模型找不到第三个敌人时，会把「夜里的岔道与浅沟」这种地形塞进来，
             // level 和 morale 填「不适用」凑够四项——界面上一眼看上去是三条敌人编制，
@@ -1553,10 +1528,7 @@
             + `推理必需节点 ${Array.isArray(minNodes) ? minNodes.length : 0} 个`;
         if (mainType === '战斗冲突') {
             const objsN = (() => { const v = innerField(o, 'objectives'); return Array.isArray(v) ? v.length : 0; })();
-            const prep = innerField(o, 'preparation');
-            const prepN = (prep && typeof prep === 'object' && !Array.isArray(prep))
-                ? Object.keys(prep).length : 0;
-            mid = `战斗目标 ${objsN} 个` + (prepN ? `、战前准备 ${prepN} 项` : '、无战前准备');
+            mid = `战斗目标 ${objsN} 个`;
         } else if (!nodeN && !charN && !(Array.isArray(minNodes) && minNodes.length)) {
             // 既无节点也无角色：不是案件，就别报案件的三项计数
             mid = '';

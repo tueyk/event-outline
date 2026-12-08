@@ -282,12 +282,6 @@
         '    chokepoint: ""                   # 哪里能卡住人',
         '    note: ""                         # 其他地形要素',
 
-        '  preparation:                       # 仅当本事件存在准备阶段时填写，五项一并写全',
-        '    supplies: ""                     # 带了什么',
-        '    traps: ""                        # 布了什么陷阱',
-        '    intel: ""                        # 打听过什么',
-        '    allies: ""                       # 谁在帮忙',
-        '    depart_time: ""                  # 备好多久之后动身，不写钟点',
         '  reinforcements:                    # 仅当有援军时填写，否则本行连同子项一并省略',
         '    - wave: ""                       # 第几波',
         '      arrive: ""                     # 什么条件下到场',
@@ -305,8 +299,7 @@
         'endings:                             # 这一仗可能收在哪几种局面，2-4 条；条数与 when / result 的写法见下方走向规则',
         '  - when: ""                         # 什么局面下走这条',
         '    result: ""                       # 这种局面下最后怎么收',
-        '    expect: ""                       # 期望结局写 true，其余写 false',
-        '    likelihood: ""                   # 宽裕、紧迫或苛刻',
+        '    likelihood: ""                   # 必写：顺理成章、须费周章或条件苛刻三档之一',
     ].join('\n');
 
     // ---- 二期 M9（2026-11-09）：谈判交涉 ----
@@ -508,7 +501,7 @@
 
 
     // ---- 二期 M13（2026-11-09）：日常杂务 ----
-    // 骨架要点：steps 一到三步就够，deliverable.accept 要能当场判定。
+    // 骨架要点：steps 一到三步就够，每步写明完成条件与时间约束。
     // 这类型的价值在「办成一件小事」，写成大冒险就串味了。
     const OUTLINE_SKELETON_CHORE = [
         "event_name: \"\"                       # 一句话说清这件活是什么，4-12 字",
@@ -516,32 +509,30 @@
         "event_type:                          # 主类型与次类型",
         "  primary: 日常杂务                  # 本次主类型，固定这个",
         "  secondary:                         # 0-3 个次类型；无需时整块删除",
-        "    - \"\"                             # 次类型名，写氛围词（跑腿 / 验收 / 磕碰这类）",
+        "    - \"\"                             # 次类型名，用氛围词概括这件活的额外色彩",
         "time_pressure:                       # 期限与拖延代价",
-        "  countdown: \"\"                      # 必须在哪个时点前交活，写场景里看得见的信号（摊子收摊、饭点）",
+        "  countdown: \"\"                      # 这件事的截止写在世界给出的信号上",
         "  duration: \"\"                       # 按戏内量级写要花多久",
         "  timeout_result: \"\"                 # 交晚了会怎样，一句话",
         "  delay_cost: \"\"                     # 每耽搁一段，谁先不耐烦",
         "danger:                              # 办砸了会怎样",
-        "  lethality: \"\"                      # 低 / 中 / 高；这一类不该死人，写成低",
+        "  lethality: \"\"                      # 低 / 中 / 高；这一类保持低",
         "  failure: \"\"                        # 办砸了会怎样，一句话",
         "  tolerance: \"\"                      # 容错次数",
         "  threat_source: \"\"                  # 麻烦来自谁或什么",
         "forbidden:                           # 禁止出现的走向",
-        "  - \"\"                               # 用「不得……」句式，3-5 条，管住「事情办着办着变成大战」",
+        "  - \"\"                               # 用「不得……」句式写，3-5 条，把这件事可能跑偏的方向框住",
         "structure:                           # 本次类型特有的结构",
-        "  steps:                             # 一件活拆成几步，一步一段；按顺序做，跳步就得回头重来；带验收的活，最后一步是当面交货",
+        "  steps:                             # 一件活拆成几步，按先后排；带验收的活，末步是当面交货",
         "    - step: 1                        # 从 1 连续编号",
         "      what: \"\"                       # 这一步做什么",
         "      where: \"\"                      # 在哪儿做",
-        "      deadline: \"\"                   # 这一步最晚到什么时候，可写自然语言",
-        "  deliverable:                       # 交上去的东西长什么样；带验收的活要把「怎样才算过关」写实，别写让人满意这种空话",
-        "    what: \"\"                         # 交出去的是什么",
-        "    accept: \"\"                       # 怎样才算过关",
+        "      done_when: \"\"                  # 本步完成条件，写可当场判定的结果",
+        "      time_limit: \"\"                 # 本步的时间约束，写世界给出的时间与这件事的截止；不受约束则写「无」",
         "  complications:                     # 半路会碰上的岔子，几个写几条",
         "    - what: \"\"                       # 出了什么事",
         "      how: \"\"                        # 怎么处理，或者不处理会怎样",
-        "  moral: \"\"                          # 是否存在需要选择之处；无则如实写「无」，不得虚构",
+
     ].join('\n');
 
 
@@ -995,7 +986,7 @@
     const ENDINGS_HINT_MAX = 8;
     // 2026-11-25 危晓：这个数组不再参与校验（用词约束全在提示词里），只作为三档的标准写法
     // 留给界面与提示词引用。改这里之前先想清楚：校验层已经不认它了，加词不会放宽任何限制。
-    const ENDING_LIKELIHOODS = ['宽裕', '紧迫', '苛刻'];
+    const ENDING_LIKELIHOODS = ['顺理成章', '须费周章', '条件苛刻'];
 
     /**
      * 「这一环还有没有别的走向」——**唯一真源**，界面与生成侧都数它。
@@ -1327,7 +1318,7 @@
      */
     const KNOWN_OUTLINE_BLOCKS = [
         'event_name', 'event_brief', 'event_type', 'time_pressure', 'danger',
-        'forbidden', 'structure', 'contract', 'endings', 'preparation',
+        'forbidden', 'structure', 'contract', 'endings',
         'reinforcements', 'retreat', 'casualty', 'countdown', 'duration',
     ];
     function misplacedBlockOf(problem) {
@@ -1471,10 +1462,10 @@
 
         '战斗冲突': {
             progress: { field: 'objectives' },
-            // 渲染顺序（2026-11-09 二期）：不写的话 required 先于 optional，
-            // 「事先准备」会被挤到最后。战前准备 → 交战要素 → 战后结果，按叙事时序读更顺。
-            order: ['enemy_forces', 'objectives', 'terrain', 'preparation',
-                'reinforcements', 'retreat', 'casualty'],
+            // 渲染顺序（2026-11-09 二期）：不写的话 required 先于 optional。
+            // 交战要素 → 战后结果，按叙事时序读更顺（2026-12-08：战前准备字段已撤掉）。
+            order: ['enemy_forces', 'objectives', 'terrain', 'reinforcements',
+                'retreat', 'casualty'],
             required: {
                 enemy_forces: {
                     kind: 'list',
@@ -1535,19 +1526,13 @@
                 // 2026-11-26：伤亡这一格原先叫 expect，与走向的 expect（期望结局）同名不同义，
                 // 看代码容易串。改叫 forecast（预计伤亡）；老数据由 migrateCasualtyExpect 搬过来。
                 casualty: { kind: 'map', keys: ['note', 'forecast'] },
-                preparation: {
-                    // M3：只有事先准备过的战斗才有。写成必填会逼模型给每场遭遇战硬凑物资清单。
-                    kind: 'map',
-                    keys: ['supplies', 'traps', 'intel', 'allies', 'depart_time'],
-                    when: '仅当此战存在准备阶段时填写',
-                    not_when: '遭遇战、突袭、伏击没有准备阶段，整块省略',
-                },
+
             },
             // 类型级的规则说明（不属于某个字段的约束写在这里）。
             // 2026-11-07 M6.2：这几条原来错写在 preparation 字段内部，
             // validateSpecMeta 一查就报「map 不认识 rules」——规则说明不是字段属性。
             rules: [
-                '填写 preparation 时五项须齐全，否则整块省略',
+
                 'enemy_forces 仅列会主动对抗者，地形与天气写入 terrain',
             ],
         },
@@ -1844,7 +1829,7 @@
         // 一旦超过就说明作者把这件小事写成大冒险了。
         '日常杂务': {
             progress: { field: 'steps' },
-            order: ['steps', 'deliverable', 'complications', 'moral'],
+            order: ['steps', 'complications'],
             required: {
                 steps: {
                     kind: 'list', min: 1, max: 3, refable: true,
@@ -1852,16 +1837,9 @@
                         step: { kind: 'int', seq: true },
                         what: { kind: 'text', note: '这一步做什么' },
                         where: { kind: 'text', note: '在哪做' },
-                        deadline: { kind: 'text', note: '什么时候前要做完' },
+                        done_when: { kind: 'text', note: '这一步怎样才算做完——写可当场判定的结果，不写时刻' },
+                        time_limit: { kind: 'text', note: '这一步的时间约束——写世界给出的时间与这件事的截止；不受约束写「无」' },
                         gain: { kind: 'text', note: '本步可获得什么——写明取得条件，不写具体数值' },
-                    },
-                },
-                deliverable: {
-                    kind: 'map',
-                    keys: ['what', 'accept'],
-                    sub: {
-                        what: { kind: 'text', required: true, note: '要交出去的东西' },
-                        accept: { kind: 'text', required: true, note: '怎么算验收通过——要能当场判定' },
                     },
                 },
             },
@@ -1874,16 +1852,10 @@
                     },
                     when: '仅当会出小岔子时填写；不填即表示此事顺利',
                 },
-                moral: {
-                    kind: 'text',
-                    note: '是否存在需要选择之处；无则如实写「无」，不得虚构',
-                },
             },
             rules: [
                 'steps 一到三步，超过三步说明这件事已经不是杂务了',
-                'deliverable.accept 要能当场判定，不能靠事后追认',
                 'complications 要有生活气息，不能是致命威胁',
-                'moral 无则写「无」，不得硬造道德困境',
                 '委托关系写在外层 contract，不要塞进 structure',
                 '不得把这类事件升级成生死危机；不得牵扯进主线阴谋',
             ],
@@ -2372,7 +2344,7 @@
      * 口径来自需求 §3.1 / §3.5 / §3.6 / §4.1：
      *   · 3–5 条（「开放」模式由调用方传 min 放宽下限、不查上限）；
      *   · when 必须当场可判、result 必须写怎么收；
-         *   · `likelihood` 三选一，可不填。
+      *   · `likelihood` 三选一；生成时必须给出一档（2026-12-07 定），用户手填时可留空。
      *
      * @param {Array} endings 走向清单
      * @param {string} where 报错时的前缀（如「走向」「第 2 个节点的走向」）
@@ -2850,7 +2822,6 @@
                     result: String(e.result || '').trim(),
                     to,
                     likelihood: String(e.likelihood || '').trim(),
-                    expect: e.expect === true,
                 };
             }).filter(Boolean);
         });
@@ -2878,12 +2849,12 @@
             const goal = String(p.goal || '').trim();
             const gt = String(p.goalTo || '').trim();
             const target = (gt && gt !== 'end') ? gt : String(i + 2);
+            // 2026-12-07 危晓：expect 字段撤掉，期望结局就是第一条；这里补的那条放最前面即可。
             const expectOne = {
                 when: '玩家按期望走通',
                 result: goal || '这一环按期望收尾',
                 to: target,
-                likelihood: '宽裕',
-                expect: true,
+                likelihood: '顺理成章',
             };
             nd.endings = nd.endings.length ? [expectOne].concat(nd.endings) : [expectOne];
             changes.push(`节点 ${i + 1} 没有通向后续节点的走向，已按期望结局补一条接到节点 ${target}`);
@@ -3294,7 +3265,7 @@
                 + 'fail 必须写，模型要据此判断「已失败」而不是「未达成」',
             terrain: '哪怕是一片平地也要写一句，地形影响走位与掩体。'
                 + '天气、地形、路况都写进 terrain，不要塞进 enemy_forces——那里只放会主动对抗的东西',
-            preparation: '仅当存在准备阶段时填写；五项要么全写，要么整块省略',
+
             reinforcements: '写波次与到达时间',
             retreat: '写条件与代价',
             casualty: '伤亡与俘虏',
@@ -3329,10 +3300,9 @@
             reputation: '写观感如何变化——做什么会升、做什么会降',
         },
         '日常杂务': {
-            steps: '这类是低结构、低风险，步骤控制在 1-3 步，不要写成大冒险',
-            deliverable: '验收要能当场判定，不能靠事后追认',
+            steps: '这类是低结构、低风险，步骤控制在 1-3 步，不要写成大冒险。每步写 done_when（做到什么算完，当场能判定）与 time_limit（这一步的时间约束）：说清先后与完成条件。time_limit 只写世界给出的时间与这件事的截止，例如某人或某处几点收工、关门，或什么条件一过就来不及；主角几时动身、先做哪一步由玩家自己定，框架只说明来不及会怎样',
+
             complications: '写可能出岔子的小事，应该有幽默感或生活气息，不是致命威胁',
-            moral: '没有也照实写「无」，不要硬造道德困境',
         },
         '禁忌秘辛': {
             taboo: '一句话说清「什么不能说、不能做」。必须是具体的，不能是「有些事不能说」这种空话',
@@ -3475,7 +3445,7 @@
      * 现在字段名与顺序一律由 spec 给，表里只留中文说明，新增类型只改 spec 一处。
      *
      * 输出形如：
-     *   1. 步骤 steps：每一步写 step（序号）、what（这一步做什么）、where（在哪做）、deadline（什么时候前做完）
+     *   1. 步骤 steps：每一步写 step（序号）、what（这一步做什么）、where（在哪做）、done_when（做到什么算完）、time_limit（时间约束）
      * 冒号后面那段中文说明来自 OUTLINE_TYPE_ITEMS_HINT，没有就只写字段名。
      */
     function typeFieldLines(mainType) {
@@ -4008,6 +3978,15 @@
             if (v) lines.push('  · ' + f.label + '（' + f.key + '）：' + v);
         }
         lines.push('用户没填的项就省略，不要自己编一个补齐。');
+        // 2026-12-07（真机三次踩到）：委托凭据的时序必须写死，靠模型从属性反推推不出来。
+        // 实况：模型让村长在「问明详情」那一步就签了名，而凭据其实发生在验收之后。
+        // 三条只讲顺序，不涉及具体情节。
+        lines.push('');
+        lines.push('委托的分寸：');
+        lines.push('  · 凭据在验收之后产生。委托做到「验收」所写的那一步，凭据才成立；'
+            + ' steps 里任何一步都只写到办成验收条件为止。');
+        lines.push('  · 接委托那一步写领到委托与委托纸本身，凭据形式留给收尾。');
+        lines.push('  · 凭据写进收尾那一步的完成条件，或写进 exit_state；执行中的步骤只写做了什么。');
         return lines;
     }
 
@@ -4033,26 +4012,18 @@
     }
 
     /**
-     * 走向第一条必须是「期望结局」（expect: true）。
+     * 2026-12-07 危晓：expect 字段整个撤掉。
      *
-     * 2026-11-26 真机：模型写了 3 条走向，一条都没标 expect，校验当场判
-     * 「这份大纲结构不完整：走向里没有一条标 expect」，事件卡在那里用不了。
-     * 提示词里那句话（「第一条写进 endings 并标 expect: true」）管不住模型——
-     * 按「约束要落在代码层」的口径，这里做兜底：第一条就是期望结局，没标就补上。
+     * 原先它是「哪一条是期望结局」的标记，模型要标、代码要补、校验要查。
+     * 但真正决定期望结局的是 prefs.goal（用户在生成页填的那条），代码把它固定放第一条，
+     * 位置本身就说明了它是哪一条；标记成了多余的一层，模型还频频标错（三条全标 true）。
+     * 现在期望结局与其他走向在底层没有区别，区别只体现在界面上——按位置标「期望」。
      *
-     * @returns {boolean} 是否补标了
+     * 这个函数保留为兼容壳：老调用点仍在调，但它不再做任何事，总是返回 false。
+     * @returns {boolean} 恒为 false
      */
-    function ensureExpectEnding(outline) {
-        const o = outline || {};
-        const list = Array.isArray(o.endings) ? o.endings : null;
-        if (!list || !list.length) return false;
-        const has = list.some(e => e && (e.expect === true
-            || String(e.expect == null ? '' : e.expect).toLowerCase() === 'true'));
-        if (has) return false;
-        const first = list[0];
-        if (!first || typeof first !== 'object') return false;
-        first.expect = true;
-        return true;
+    function ensureExpectEnding() {
+        return false;
     }
 
     /**

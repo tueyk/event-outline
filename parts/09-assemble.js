@@ -361,11 +361,13 @@
                 // 角色表按专名筛过之后要说清筛掉了谁，否则用户只看到字数变少
                 if (state.charFilter) {
                     const cf = state.charFilter;
+                    const namedN = typeof cf.named === 'number' ? cf.named : 0;
                     const howText = {
-                        keyword: '按事件里的关键词命中',
-                        present: '没命中关键词，退回在场的',
-                        all: '关键词与在场都没命中，全带',
+                        'named+present': `事件点名 ${namedN} 人 + 在场 ${cf.kept - namedN} 人`,
+                        present: '事件没点名谁，带回在场的',
+                        all: '事件没点名、也认不出谁在场，全带',
                     }[cf.how] || cf.how;
+                    // 2026-12-08：改筛选算法时把这一行误删了，howText 算了却没处用。
                     log(`重要角色表：${cf.total} 人 → ${cf.kept} 人（${howText}）`);
                 }
                 if (jy.mode === 'summary') {
