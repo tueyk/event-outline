@@ -3421,7 +3421,7 @@
      *
      * 编辑框与展示大纲同序，依据是渲染器的段落顺序（`11-flow.js` 的 `renderOutlineText`）：
      *   简介 → 事件类型 → 走向 → 核心真相 → 阶段 → 信息节点 → 推理必需 → 参与角色 → 推进路径
-     *   → 该类型 spec.order 声明的字段 → 结构包 → 约定条件 → 时间压力 → 危险 → 禁止事项。
+     *   → 该类型 spec.order 声明的字段 → 结构包 → 委托 → 时间压力 → 危险 → 禁止事项。
      *
      * 内层字段不另立清单：顺序直接取 `specOfType(type).order`，只有渲染器先渲染的那几个
      * （core_truth / phases / nodes / characters / paths 等）排在它前面。这样新增类型只改 spec 一处。
@@ -4000,26 +4000,10 @@
         return lines;
     }
 
-    /**
-     * 世界书条目里的委托段（需求 4.32 1E）。
-     * 位置由调用方保证在状态卡之后、禁止事项之前；这里只管拼与截。
-     * 超预算时**只截这一段自己**，不去挤后面的阶段与内层摘要。
-     */
-    function contractEntryLine(c, budget) {
-        const parts = [];
-        for (const f of CONTRACT_FORM_FIELDS) {
-            const v = contractFieldText(c && c[f.key]);
-            if (v) parts.push(f.label + '：' + v);
-        }
-        if (!parts.length) return '';
-        const head = '约定条件：';
-        const limit = Math.max(40, parseInt(budget, 10) || 200);
-        let body = parts.join('；');
-        if (head.length + body.length > limit) {
-            body = body.slice(0, Math.max(20, limit - head.length - 1)) + '…';
-        }
-        return head + body;
-    }
+    // 2026-12-08 危晓：contractEntryLine 整个删掉。
+    // 它只在 buildEntryContent 里给世界书条目拼「约定条件：」段，而状态卡已经在写同一份
+    // outline.contract，条目里因此出现两段逐字相同的委托内容。调用点删掉后它没有引用，
+    // 连同 200 字截断上限一起去掉（失效的不只上限，是整段世界书渲染）。
 
     /**
      * 2026-12-07 危晓：expect 字段整个撤掉。

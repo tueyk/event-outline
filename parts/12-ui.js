@@ -4836,120 +4836,101 @@
         page.appendChild(dbgRow);
         if (!s.debug) return;
 
-        // ==================== 测试工具（2026-11-27 危晓要求） ====================
-        // 原来在世界书段、只写一条占位文本；现在挪到这里，改成写一条真正的「事件格式」条目
-        // 并配一张测试事件卡——这样对账、状态卡、盘点这些路径都能拿它试。
-        const TEST_MARK = '测试条目（可删）';
-        const TEST_ID = 'evt-test-write';
-        const out = el('div', 'eo-hint');
+        // 2026-12-09 危晓：原来的「写入测试 / 删除测试」整段删除。
+        // 理由：造单事件 / 造事件链已经能直接出待选卡，走采用与废弃就能验完整的
+        // 写入与删除链路，那两个按钮多造一条只能常亮、还得手工删的测试条目，重复且有残留风险。
+        // 节点状态调整（调状态）工具在下面，不受影响。
 
-        const rowTest = el('div', 'eo-row');
-        const btnTest = el('button', 'eo-btn', '写入测试');
-        const btnClean = el('button', 'eo-btn', '删除测试');
-        btnTest.addEventListener('click', async () => {
-            await withButtonBusy(btnTest, async () => {
-                out.className = 'eo-hint';
-                out.textContent = '写入中…';
-                try {
-                    const target = (getCurrentEvent() || {}).worldBook || pickWriteWorldBook().book;
-                    if (!target) throw new Error(pickWriteWorldBook().reason || '没有可写入的世界书');
-                    const meta = getMeta();
-                    if (meta.events[TEST_ID]) {
-                        out.textContent = '已经有一条测试条目/测试卡了，要重来请先点「删除测试」。';
-                        return;
-                    }
-                    // 与真事件走同一条路：同一套 buildEntryContent 生成正文，同一张卡结构
-                    const chatId = (ctx() || {}).chatId || '';
-                    const ev = {
-                        id: TEST_ID,
-                        name: TEST_MARK,
-                        status: 'active',
-                        worldBook: target,
-                        chatId,
-                        entryVersion: 1,
-                        createdAt: new Date().toISOString(),
-                        outline: {
-                            forbidden: '这是测试事件，不要真的当成剧情推进',
-                            structure: {
-                                characters: { helpers: ['测试路人'] },
-                                phases: [{ goal: '第一段：确认世界书里能读到这条事件条目' }],
-                            },
-                        },
-                        inventories: [],
-                    };
-                    ensureTracker(ev);
-                    const content = buildEntryContent(ev, 0, 'active');
-                    const res = await upsertEventEntry(target, content, `${ENTRY_PREFIX}${TEST_MARK}`, null, ev);
-                    ev.entryUid = res.uid;
-                    ev.floorBase = countFloors();
-                    meta.events[TEST_ID] = ev;
-                    saveMeta();
-                    out.className = 'eo-ok';
-                    out.textContent = `已写入事件格式的测试条目（uid=${res.uid}），并挂了一张测试卡；`
-                        + '现在点对账能扫到它。';
-                    log(`写入测试：${target}，uid=${res.uid}，测试卡 id=${TEST_ID}`);
-                } catch (e) {
-                    out.className = 'eo-bad';
-                    out.textContent = '写入失败：' + (e && e.message || e);
-                    error('写入测试失败：', e);
-                }
-            }, 400);
-        });
-        btnClean.addEventListener('click', async () => {
-            await withButtonBusy(btnClean, async () => {
-                out.className = 'eo-hint';
-                out.textContent = '删除中…';
-                try {
-                    const target = (getCurrentEvent() || {}).worldBook || pickWriteWorldBook().book;
-                    let removed = 0;
-                    if (target) {
-                        const data = await readWorldBook(target);
-                        const targets = Object.entries((data && data.entries) || {})
-                            .filter(([, e]) => String(e && e.comment || '') === `${ENTRY_PREFIX}${TEST_MARK}`)
-                            .map(([uid]) => uid);
-                        for (const uid of targets) { await deleteEventEntry(target, uid); removed++; }
-                    }
-                    const meta = getMeta();
-                    if (meta.events[TEST_ID]) {
-                        delete meta.events[TEST_ID];
-                        if (meta.currentEventId === TEST_ID) meta.currentEventId = null;
-                        saveMeta();
-                    }
-                    out.className = 'eo-ok';
-                    out.textContent = `已删掉 ${removed} 条测试条目，测试卡也一并清掉。`;
-                    log(`删除测试：条目 ${removed} 条，测试卡已清`);
-                } catch (e) {
-                    out.className = 'eo-bad';
-                    out.textContent = '删除失败：' + (e && e.message || e);
-                    error('删除测试失败：', e);
-                }
-            }, 400);
-        });
-        rowTest.appendChild(btnTest);
-        rowTest.appendChild(btnClean);
-        page.appendChild(rowTest);
-        page.appendChild(out);
+        // ---- 造模拟内容（2026-11-27 危晓要；2026-12-09 可选中类型、链按节选类型）----
+        // 造出来的每个键的值是「该类型骨架示例里那句说明」，方便对骨架与渲染。
+        // 2026-12-09 危晓：这三排控件原来平铺在页面上，看不出哪几样是一组的，重排成两个小段：
+        // 「造单事件」一行标签+类型+按钮；「造事件链」一行标签+节数+按钮，逐节类型另起一行并带序号。
+        const MOCK_TYPES = ['案件推理', '战斗冲突', '谈判交涉', '生存危机', '探险探索', '社交博弈',
+            '日常杂务', '禁忌秘辛', 'NSFW', '追捕搜索', '灾难事故', '政治程序', '经营周期'];
+        const mkTypeSel = (defVal) => {
+            const s = el('select', 'eo-sel');
+            for (const t of MOCK_TYPES) {
+                const o = el('option', null, t);
+                o.value = t;
+                if (t === defVal) o.selected = true;
+                s.appendChild(o);
+            }
+            return s;
+        };
 
-        // ---- 造模拟内容（2026-11-27 危晓：用来试采用 / 接续 / 对账）----
+        page.appendChild(el('div', 'eo-subsec', '造模拟内容'));
+
+        // 单事件：标签 + 类型 + 按钮，一行放得下
         const rowMock = el('div', 'eo-row');
+        rowMock.appendChild(el('label', null, '单事件'));
+        const selTypeOne = mkTypeSel('案件推理');
+        selTypeOne.setAttribute('title', '造出来的事件类型');
         const btnMockOne = el('button', 'eo-btn', '造单事件');
-        const btnMockChain = el('button', 'eo-btn', '造事件链');
+        rowMock.appendChild(selTypeOne);
+        rowMock.appendChild(btnMockOne);
+        page.appendChild(rowMock);
+
+        // 事件链：标签 + 节数 + 按钮
+        const rowChain = el('div', 'eo-row');
+        rowChain.appendChild(el('label', null, '事件链'));
         const selNodes = el('select', 'eo-sel');
         for (const k of [2, 3, 4, 5]) {
             const o = el('option', null, `${k} 节`);
             o.value = k;
+            if (k === 3) o.selected = true;
             selNodes.appendChild(o);
         }
+        selNodes.setAttribute('title', '这条链有几节');
+        const btnMockChain = el('button', 'eo-btn', '造事件链');
+        rowChain.appendChild(selNodes);
+        rowChain.appendChild(btnMockChain);
+        page.appendChild(rowChain);
+
+        // 逐节类型：缩进一级、带序号，一望即知哪个下拉对应第几节
+        const rowNodeTypes = el('div', 'eo-row eo-subdesc');
+        const nodeTypeSels = [];
+        // 记住上一次链首节选的类型，新增下拉默认继承它（声明放在 paintNodeTypes 之前）
+        let lastChainType = '案件推理';
+        const paintNodeTypes = () => {
+            rowNodeTypes.innerHTML = '';
+            nodeTypeSels.length = 0;
+            const need = Number(selNodes.value) || 3;
+            const prev = lastChainType;
+            for (let i = 0; i < need; i++) {
+                const lab = el('span', 'eo-hint', `第 ${i + 1} 节`);
+                lab.style.paddingTop = '0';
+                rowNodeTypes.appendChild(lab);
+                const sel = mkTypeSel(prev || '案件推理');
+                sel.setAttribute('title', `第 ${i + 1} 节的类型`);
+                nodeTypeSels.push(sel);
+                rowNodeTypes.appendChild(sel);
+            }
+        };
+        selNodes.addEventListener('change', paintNodeTypes);
+        paintNodeTypes();
+        page.appendChild(rowNodeTypes);
+
         const mockOut = el('div', 'eo-hint');
         const goMock = async (kind) => {
             const pf = getDraftPrefs();
             pf.__genMode = kind === 'chain' ? 'chain' : 'single';
             persistGenForm();
+            let types;
+            if (kind === 'chain') {
+                types = nodeTypeSels.map(s => s.value);
+                lastChainType = types[0] || '案件推理';
+            } else {
+                types = [selTypeOne.value || '案件推理'];
+            }
             const nodes = kind === 'chain' ? Number(selNodes.value) : 1;
-            const r = makeMockDrafts(kind, nodes);
+            const r = makeMockDrafts(kind, nodes, { types });
+            // 记下这次造了哪些类型，flash 里说清楚
+            const typeTxt = kind === 'chain'
+                ? types.map((t, i) => `第${i + 1}节=${t}`).join('、')
+                : types[0];
             setDebugFlash = kind === 'chain'
-                ? `已造好一条 ${r.count} 节的模拟链（替换了 ${r.cleared} 张旧模拟卡）。去「生成」页的待选区查看。`
-                : `已造好 1 个模拟单事件（清除了 ${r.cleared} 张旧模拟卡）。去「生成」页的待选区查看。`;
+                ? `已造好一条 ${r.count} 节的模拟链（${typeTxt}，替换了 ${r.cleared} 张旧模拟卡）。去「生成」页的待选区查看。`
+                : `已造好 1 个模拟单事件（${typeTxt}，清除了 ${r.cleared} 张旧模拟卡）。去「生成」页的待选区查看。`;
             toast('模拟内容已生成，去「生成」页看待选');
             repaintPage();
         };
@@ -4959,10 +4940,6 @@
         btnMockChain.addEventListener('click', async () => {
             await withButtonBusy(btnMockChain, async () => goMock('chain'), 200);
         });
-        rowMock.appendChild(btnMockOne);
-        rowMock.appendChild(btnMockChain);
-        rowMock.appendChild(selNodes);
-        page.appendChild(rowMock);
         page.appendChild(mockOut);
         if (setDebugFlash) {
             page.appendChild(el('div', 'eo-ok', setDebugFlash));
@@ -7147,7 +7124,7 @@
      * 几条已被链条后面的节点取代、几条只是编号漂移，分别是谁。
      * 用户看到名单并按确认之后才落状态（P2①：手动触发，不做自动跑）。
      * 落状态只改事件卡，不动世界书（P5①）。
-     * 调试模式下还带着写入/删除测试（2026-11-27 危晓要求挪到这里）。
+     * （2026-12-09：原在此段落的「写入/删除测试」两个按钮已随调试段一起删除，见该处注释。）
      */
     function renderSetMaint(page, s) {
         const mSec = el('div', 'eo-sec eo-sec-inline');
@@ -7486,7 +7463,7 @@
         // --- 世界书自检 ---
     }
 
-    /** 设置页：世界书（自检、写入测试） */
+    /** 设置页：世界书（条目顺序、恢复默认） */
     function renderSetBook(page, s) {
         page.appendChild(el('div', 'eo-sec', '世界书'));
 

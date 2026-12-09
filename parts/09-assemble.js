@@ -158,7 +158,13 @@
                 if (taken.has(k) || isBlankValue(v)) continue;
                 parts.push(`${keyText(k)}：${scalarText(v)}`);
             }
-            if (parts.length) lines.push(`委托：${parts.join('；')}`);
+            if (parts.length) {
+                // 2026-12-09 危晓：子项各占一行并缩进。原来八项用「；」串成一行（真机 124 字）。
+                // 状态卡有多个消费方（条目首段、生成上下文 stateCard），都按纯文本多行处理，
+                // 没有按行数或单行格式解析的地方。
+                lines.push('委托：');
+                for (const p of parts) lines.push(`  ${p}`);
+            }
         }
 
         const coreTruth = inner('core_truth');
@@ -195,9 +201,11 @@
                 // 模型分不清「还没做到」和「已经失败」，盘点会把失败报成进度为零。
                 const fail = (x && typeof x === 'object') ? String(x.fail || '').trim() : '';
                 const mark = doneProg.has('obj:' + i) ? '已达成' : '未达成';
-                const tail = [cond ? `达成条件：${cond}` : '', fail ? `失败后果：${fail}` : '']
-                    .filter(Boolean).join('；');
-                lines.push(` ${i + 1}. ${name} —— ${mark}${tail ? `（${tail}）` : ''}`);
+                // 2026-12-09：达成条件与失败后果各占一行、缩进四格。
+                // 原来两者用「；」串在标题后面的括号里（真机单行 46-56 字）。
+                lines.push(` ${i + 1}. ${name} —— ${mark}`);
+                if (cond) lines.push(`    达成条件：${cond}`);
+                if (fail) lines.push(`    失败后果：${fail}`);
             });
         }
         const stagesCard = inner('phases');
@@ -211,31 +219,39 @@
                 const mark = doneProg.has('stage:' + i) ? '已走完' : '未走完';
                 // 2026-12-08 危晓：状态卡原只取退场条件，入场、可跳过、这一段里的东西全丢，
                 // 模型看不出每段怎么进、什么情况能跳过。补齐成与展示大纲一致的读法。
-                const bits = [];
+                // 2026-12-09：这些子项各占一行、缩进四格。原来全塞进标题后一个括号里用「；」串，
+                // 真机单段 33-77 字，而且「这一段」自己的子键名也会出现在值里，串起来断不开。
+                lines.push(` ${i + 1}. ${goal} —— ${mark}`);
+                const sub = [];
                 if (st && typeof st === 'object') {
-                    if (st.entry) bits.push(`从：${String(st.entry).trim()}`);
+                    if (st.entry) lines.push(`    从：${String(st.entry).trim()}`);
                     const exit = String(st.exit || '').trim();
-                    if (exit) bits.push(`退场条件：${exit}`);
+                    if (exit) lines.push(`    退场条件：${exit}`);
                     const opt = (st.optional === true || String(st.optional).toLowerCase() === 'true'
                         || st.optional === '是' || st.optional === '可跳过');
                     if (opt) {
-                        bits.push('可跳过');
-                        if (st.avoid_condition) bits.push(`跳过条件：${String(st.avoid_condition).trim()}`);
+                        lines.push('    可跳过');
+                        if (st.avoid_condition) lines.push(`    跳过条件：${String(st.avoid_condition).trim()}`);
                     }
                     if (st.fields && typeof st.fields === 'object' && !Array.isArray(st.fields)) {
-                        const sub = [];
                         for (const [k, v] of Object.entries(st.fields)) {
                             if (v == null || v === '') continue;
                             const s2 = (typeof v === 'object') ? JSON.stringify(v) : String(v).trim();
                             if (s2) sub.push(`${labelOf(k)}：${s2}`);
                         }
-                        if (sub.length) bits.push(`这一段：${sub.join('；')}`);
                     } else if (Array.isArray(st.fields)) {
-                        const sub = st.fields.filter(x => x != null && x !== '').map(x => String(x).trim());
-                        if (sub.length) bits.push(`这一段：${sub.join('；')}`);
+                        for (const x of st.fields) {
+                            if (x == null || x === '') continue;
+                            const s2 = String(x).trim();
+                            if (s2) sub.push(s2);
+                        }
                     }
                 }
-                lines.push(` ${i + 1}. ${goal} —— ${mark}${bits.length ? `（${bits.join('；')}）` : ''}`);
+                // 「这一段」的子项再缩进一级，跟阶段自身的子项区分开
+                if (sub.length) {
+                    lines.push('    这一段：');
+                    for (const s3 of sub) lines.push(`      ${s3}`);
+                }
             });
         }
         const refuted = (event.tracker && event.tracker.refutedMisleads) || [];

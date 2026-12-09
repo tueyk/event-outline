@@ -3449,7 +3449,7 @@
      *
      * 编辑框与展示大纲同序，依据是渲染器的段落顺序（`11-flow.js` 的 `renderOutlineText`）：
      *   简介 → 事件类型 → 走向 → 核心真相 → 阶段 → 信息节点 → 推理必需 → 参与角色 → 推进路径
-     *   → 该类型 spec.order 声明的字段 → 结构包 → 约定条件 → 时间压力 → 危险 → 禁止事项。
+     *   → 该类型 spec.order 声明的字段 → 结构包 → 委托 → 时间压力 → 危险 → 禁止事项。
      *
      * 内层字段不另立清单：顺序直接取 `specOfType(type).order`，只有渲染器先渲染的那几个
      * （core_truth / phases / nodes / characters / paths 等）排在它前面。这样新增类型只改 spec 一处。
@@ -4028,26 +4028,10 @@
         return lines;
     }
 
-    /**
-     * 世界书条目里的委托段（需求 4.32 1E）。
-     * 位置由调用方保证在状态卡之后、禁止事项之前；这里只管拼与截。
-     * 超预算时**只截这一段自己**，不去挤后面的阶段与内层摘要。
-     */
-    function contractEntryLine(c, budget) {
-        const parts = [];
-        for (const f of CONTRACT_FORM_FIELDS) {
-            const v = contractFieldText(c && c[f.key]);
-            if (v) parts.push(f.label + '：' + v);
-        }
-        if (!parts.length) return '';
-        const head = '约定条件：';
-        const limit = Math.max(40, parseInt(budget, 10) || 200);
-        let body = parts.join('；');
-        if (head.length + body.length > limit) {
-            body = body.slice(0, Math.max(20, limit - head.length - 1)) + '…';
-        }
-        return head + body;
-    }
+    // 2026-12-08 危晓：contractEntryLine 整个删掉。
+    // 它只在 buildEntryContent 里给世界书条目拼「约定条件：」段，而状态卡已经在写同一份
+    // outline.contract，条目里因此出现两段逐字相同的委托内容。调用点删掉后它没有引用，
+    // 连同 200 字截断上限一起去掉（失效的不只上限，是整段世界书渲染）。
 
     /**
      * 2026-12-07 危晓：expect 字段整个撤掉。
@@ -10976,7 +10960,13 @@
                 if (taken.has(k) || isBlankValue(v)) continue;
                 parts.push(`${keyText(k)}：${scalarText(v)}`);
             }
-            if (parts.length) lines.push(`委托：${parts.join('；')}`);
+            if (parts.length) {
+                // 2026-12-09 危晓：子项各占一行并缩进。原来八项用「；」串成一行（真机 124 字）。
+                // 状态卡有多个消费方（条目首段、生成上下文 stateCard），都按纯文本多行处理，
+                // 没有按行数或单行格式解析的地方。
+                lines.push('委托：');
+                for (const p of parts) lines.push(`  ${p}`);
+            }
         }
 
         const coreTruth = inner('core_truth');
@@ -11013,9 +11003,11 @@
                 // 模型分不清「还没做到」和「已经失败」，盘点会把失败报成进度为零。
                 const fail = (x && typeof x === 'object') ? String(x.fail || '').trim() : '';
                 const mark = doneProg.has('obj:' + i) ? '已达成' : '未达成';
-                const tail = [cond ? `达成条件：${cond}` : '', fail ? `失败后果：${fail}` : '']
-                    .filter(Boolean).join('；');
-                lines.push(` ${i + 1}. ${name} —— ${mark}${tail ? `（${tail}）` : ''}`);
+                // 2026-12-09：达成条件与失败后果各占一行、缩进四格。
+                // 原来两者用「；」串在标题后面的括号里（真机单行 46-56 字）。
+                lines.push(` ${i + 1}. ${name} —— ${mark}`);
+                if (cond) lines.push(`    达成条件：${cond}`);
+                if (fail) lines.push(`    失败后果：${fail}`);
             });
         }
         const stagesCard = inner('phases');
@@ -11029,31 +11021,39 @@
                 const mark = doneProg.has('stage:' + i) ? '已走完' : '未走完';
                 // 2026-12-08 危晓：状态卡原只取退场条件，入场、可跳过、这一段里的东西全丢，
                 // 模型看不出每段怎么进、什么情况能跳过。补齐成与展示大纲一致的读法。
-                const bits = [];
+                // 2026-12-09：这些子项各占一行、缩进四格。原来全塞进标题后一个括号里用「；」串，
+                // 真机单段 33-77 字，而且「这一段」自己的子键名也会出现在值里，串起来断不开。
+                lines.push(` ${i + 1}. ${goal} —— ${mark}`);
+                const sub = [];
                 if (st && typeof st === 'object') {
-                    if (st.entry) bits.push(`从：${String(st.entry).trim()}`);
+                    if (st.entry) lines.push(`    从：${String(st.entry).trim()}`);
                     const exit = String(st.exit || '').trim();
-                    if (exit) bits.push(`退场条件：${exit}`);
+                    if (exit) lines.push(`    退场条件：${exit}`);
                     const opt = (st.optional === true || String(st.optional).toLowerCase() === 'true'
                         || st.optional === '是' || st.optional === '可跳过');
                     if (opt) {
-                        bits.push('可跳过');
-                        if (st.avoid_condition) bits.push(`跳过条件：${String(st.avoid_condition).trim()}`);
+                        lines.push('    可跳过');
+                        if (st.avoid_condition) lines.push(`    跳过条件：${String(st.avoid_condition).trim()}`);
                     }
                     if (st.fields && typeof st.fields === 'object' && !Array.isArray(st.fields)) {
-                        const sub = [];
                         for (const [k, v] of Object.entries(st.fields)) {
                             if (v == null || v === '') continue;
                             const s2 = (typeof v === 'object') ? JSON.stringify(v) : String(v).trim();
                             if (s2) sub.push(`${labelOf(k)}：${s2}`);
                         }
-                        if (sub.length) bits.push(`这一段：${sub.join('；')}`);
                     } else if (Array.isArray(st.fields)) {
-                        const sub = st.fields.filter(x => x != null && x !== '').map(x => String(x).trim());
-                        if (sub.length) bits.push(`这一段：${sub.join('；')}`);
+                        for (const x of st.fields) {
+                            if (x == null || x === '') continue;
+                            const s2 = String(x).trim();
+                            if (s2) sub.push(s2);
+                        }
                     }
                 }
-                lines.push(` ${i + 1}. ${goal} —— ${mark}${bits.length ? `（${bits.join('；')}）` : ''}`);
+                // 「这一段」的子项再缩进一级，跟阶段自身的子项区分开
+                if (sub.length) {
+                    lines.push('    这一段：');
+                    for (const s3 of sub) lines.push(`      ${s3}`);
+                }
             });
         }
         const refuted = (event.tracker && event.tracker.refutedMisleads) || [];
@@ -13864,9 +13864,10 @@
         }
 
         // contract（外层可选）：事先约定的条件，不分类型，有就渲染
+        // 2026-12-08 危晓：标题由「约定条件」改成「委托」，与世界书条目里状态卡那行统一叫法。
         if (outline.contract) {
             lines.push('');
-            lines.push('约定条件：');
+            lines.push('委托：');
             const c = outline.contract;
             if (typeof c === 'string') lines.push('  ' + c.trim());
             else if (typeof c === 'object') {
@@ -14110,28 +14111,32 @@
         lines.push(buildStateCard(event, statusOverride));
         if (round) lines.push(`盘点轮次：${round}`);
         const o = event.outline || {};
-        // 2026-11-26 需求 4.32（1E）：委托段固定在状态卡之后、禁止事项之前——它是模型下一楼
-        // 最需要遵守的约束，放后面会被整条 1500 字硬截吃掉。超预算只截这一段自己（200 字）。
-        const contractLine = contractEntryLine(o.contract, 200);
-        if (contractLine) lines.push(contractLine);
+        // 2026-12-08 危晓：条目里不再单独渲染委托段。
+        // 状态卡（buildStateCard，09-assemble.js:146-162）本来就按 CONTRACT_FIELDS 把
+        // outline.contract 逐项写成「委托：委托人：…；诉求：…」，这里再调 contractEntryLine
+        // 拼一段「约定条件：」是把同一份 contract 连写两遍——真机条目里那两段逐字相同。
+        // 4.32 当时以为条目不渲染 contract，实际 11-09（b1fa650）起状态卡就在渲染了。
+        // 连同 contractEntryLine 的 200 字上限一起去掉：不再有第二遍，也就没有截断的对象。
         // 2026-12-08 危晓：时间压力与危险程度必须进条目。
         // 它们原来一个字都没进去（这是外层字段，下面的内层摘要只处理 structure 里面的东西），
         // 于是模型看不到「没有硬期限」，自己给委托编了一个限期；也看不到致死性是「低」，
         // 容易把威胁写重。这两块是模型每一楼都要照办的基调，漏了就会各自发挥。
         {
-            const groupLine = (obj, title) => {
-                if (!obj || typeof obj !== 'object') return '';
-                const bits = [];
+            // 2026-12-09 危晓：子字段各占一行并缩进。原来把「倒计时／时长／超时后果／拖延代价」
+            // 用「；」串成一行（真机 142 字），中文里「。」与「；」混在一起根本断不开句子。
+            const groupBlock = (obj, title) => {
+                if (!obj || typeof obj !== 'object') return;
+                const rows = [];
                 for (const [k, v] of Object.entries(obj)) {
                     if (v == null || !String(v).trim()) continue;
-                    bits.push(`${keyText(k)}：${Array.isArray(v) ? v.join('、') : String(v).trim()}`);
+                    rows.push(`  ${keyText(k)}：${Array.isArray(v) ? v.join('、') : String(v).trim()}`);
                 }
-                return bits.length ? `${title}：${bits.join('；')}` : '';
+                if (!rows.length) return;
+                lines.push(`${title}：`);
+                lines.push(...rows);
             };
-            const tp = groupLine(o.time_pressure, '时间压力');
-            if (tp) lines.push(tp);
-            const dg = groupLine(o.danger, '危险程度');
-            if (dg) lines.push(dg);
+            groupBlock(o.time_pressure, '时间压力');
+            groupBlock(o.danger, '危险程度');
         }
         // 2026-12-08 危晓：走向全部进条目，模型要知道这件事可能收在哪几处。
         {
@@ -14152,7 +14157,18 @@
         }
         // forbidden 在外层，直接读；characters 属于内层（2026-11-05 M2 评审 4.3）：
         // M2 之后它在 structure.characters，按顶层读恒为 undefined，世界书条目会缺一整块。
-        if (o.forbidden) lines.push(`禁止事项：${typeof o.forbidden === 'string' ? o.forbidden : JSON.stringify(o.forbidden)}`);
+        if (o.forbidden) {
+            // 2026-12-09 危晓：一条一项各占一行。原来数组直接 JSON.stringify 进一行
+            // （真机 225 字，满屏引号和逗号），条目里既难读，模型也分不清哪条到哪条为止。
+            const list = Array.isArray(o.forbidden)
+                ? o.forbidden
+                : String(o.forbidden).split('\n');
+            const items = list.map(x => String(x == null ? '' : x).trim()).filter(Boolean);
+            if (items.length) {
+                lines.push('禁止事项：');
+                for (const it of items) lines.push(`  - ${it}`);
+            }
+        }
         const chars = innerField(o, 'characters');
         if (chars) {
             // 老形状可能是字符串，新形状是 {helpers/obstructers/informants/behind_scenes} 分组对象。
@@ -14167,13 +14183,21 @@
                         .filter(Boolean);
                     if (names.length) groups.push(`${labelOf(group)}：${names.join('、')}`);
                 }
-                if (groups.length) lines.push(`角色：${groups.join('；')}`);
+                // 2026-12-09：每个立场一组、各占一行缩进两格。原来四组用「；」串成一行（真机 44 字）。
+                // 组内的人名仍用「、」连——那是同一个立场下的并列，不是要分行读的子字段。
+                if (groups.length) {
+                    lines.push('角色：');
+                    for (const g of groups) lines.push(`  ${g}`);
+                }
             }
         }
         // 2026-11-05 M3：其余内层字段兜一段摘要。
         // 案件靠 nodes/characters 已经够了，跳过它们免得重复；战斗的敌方编制、目标、
         // 地形、准备全靠这段落地——不写的话战斗事件在世界书里是个空条目。
-        // core_truth 是剧透，绝不进世界书（模型知道真相就会在正文里说漏）。
+        // core_truth 在这一段里跳过，因为它已经由状态卡（buildStateCard）以
+        // 「核心真相：〔禁止透露〕…」写进条目首段了，这里再取一次就是同一句写两遍。
+        // 2026-12-09 危晓裁定：真相进条目是既定行为，这里**不是**拦截——真正决定
+        // 它出不出现的是状态卡那一行，别把这条当「真相不进世界书」的依据。
         // phases 单独写一段处理，这里跳过免得被压成一行数组。
         // 2026-12-08：steps 也加进跳过表——下面单独渲染它，带上完成条件与时间约束，
         // 不再走这里「只取做什么」的压缩路径。
@@ -14196,11 +14220,14 @@
                 const done = String(s.done_when || '').trim();
                 const tlim = String(s.time_limit || '').trim();
                 if (!what && !done) return;
-                const bits = [`${i + 1}. 做什么：${what || '（由你判断）'}`];
-                if (where) bits.push(`地点：${where}`);
-                if (done) bits.push(`完成条件：${done}`);
-                if (tlim) bits.push(`时间约束：${tlim}`);
-                rows.push('  ' + bits.join('；'));
+                // 2026-12-09 危晓：编号独占一行，其下各项各占一行并缩进。
+                // 原来四个子项用「；」串成一行（真机单步 180-222 字），而且子项正文自己
+                // 就以「。」「；」结尾，与分隔符混在一起，模型和人都不容易分开读到。
+                rows.push(`  ${i + 1}.`);
+                rows.push(`    做什么：${what || '（由你判断）'}`);
+                if (where) rows.push(`    地点：${where}`);
+                if (done) rows.push(`    完成条件：${done}`);
+                if (tlim) rows.push(`    时间约束：${tlim}`);
             });
             if (rows.length) {
                 lines.push('步骤：');
@@ -14235,7 +14262,7 @@
      * 标量→原样），键名走 labelOf 翻中文，任何类型的骨架都能落下来。
      *
      * 跳过已经单独写过的字段：characters（上面有分组的可读写法）、nodes（状态卡里有清单）、
-     * 以及剧情真相类不该进世界书的（core_truth 剧透）。
+     * core_truth（状态卡里已以「核心真相：〔禁止透露〕…」写进条目，这里跳过只为去重）。
      *
      * @param {object} outline 大纲
      * @param {string[]} skip 已单独处理的键
@@ -14285,7 +14312,12 @@
                     const items = v.map(x => (x && typeof x === 'object')
                         ? String(x.name || x['名称'] || x.title || x.what || '').trim()
                         : String(x || '').trim()).filter(Boolean);
-                    if (items.length) out.push(`${label}：${items.join('、')}`);
+                    // 2026-12-09 危晓：数组一条一项各占一行。原来用「、」串成一行，
+                    // 真机「变数」五项串成 294 字，每项本身就带「；」，串起来断不开。
+                    if (items.length) {
+                        out.push(`${label}：`);
+                        for (const it of items) out.push(`  ${it}`);
+                    }
                 } else if (typeof v === 'object') {
                     const subs = [];
                     for (const [sk, sv] of Object.entries(v)) {
@@ -14293,7 +14325,11 @@
                         const s = (typeof sv === 'object') ? JSON.stringify(sv) : String(sv).trim();
                         if (s) subs.push(`${labelOf(sk)}：${s}`);
                     }
-                    if (subs.length) out.push(`${label}：${subs.join('；')}`);
+                    // 2026-12-09：对象型表外字段的子键各占一行缩进两格，不再用「；」串成一行。
+                    if (subs.length) {
+                        out.push(`${label}：`);
+                        for (const s2 of subs) out.push(`  ${s2}`);
+                    }
                 } else {
                     out.push(`${label}：${String(v).trim()}`);
                 }
@@ -15058,6 +15094,62 @@
     }
 
     /**
+     * 按某个主类型的骨架示例，造一份「值是说明文字」的 YAML（2026-12-09 危晓要）。
+     *
+     * 做法：直接拿该类型的骨架文本，把每个空白值（`""`、`- 0` 之外的空位）换成
+     * 该行 `#` 后面的说明；结构（层级、键名、列表形状）一字不改。
+     * 这样产出的 YAML 再走一遍 parseOutline，就是与真生成同一条解析路径。
+     *
+     * @param {string} mainType 主类型名
+     * @returns {{yaml:string, noteCount:number}|null}
+     */
+    function buildSkeletonSampleYaml(mainType) {
+        const t = String(mainType || '').trim();
+        if (!t) return null;
+        let skel = null;
+        try { skel = skeletonForType(t, {}); } catch (e) { skel = null; }
+        if (!skel || !skel.main) return null;
+        // skeletonForType 返回的 main 是字符串（骨架常量都以 ].join('\n') 结尾），
+        // 不是数组。这里统一成行数组再处理，别假定形状。
+        const lines = Array.isArray(skel.main) ? skel.main : String(skel.main).split('\n');
+        if (!lines.length) return null;
+        let noteCount = 0;
+        // 最近一条见过的说明：列表项（如 `- ""`）自己那行常常没有注释，
+        // 说明写在上面的父键行上（如 `secondary:  # 0-3 个次类型`）。
+        let lastNote = '';
+        const out = lines.map(raw => {
+            if (typeof raw !== 'string') return raw;
+            const hashAt = raw.lastIndexOf('#');
+            const note = hashAt >= 0 ? raw.slice(hashAt + 1).trim() : '';
+            const head = hashAt >= 0 ? raw.slice(0, hashAt) : raw;
+            if (!note) {
+                // 没有注释的行：若是 `- ""` 这种空列表项，用最近一条说明补上
+                if (/^\s*-\s*""\s*$/.test(head) && lastNote) {
+                    noteCount++;
+                    return head.replace(/""(\s*)$/, '"' + lastNote.replace(/"/g, "'") + '"$1');
+                }
+                return head.replace(/\s+$/, '');
+            }
+            lastNote = note;
+            // 把值位置换成说明。三种写法都要认：
+            //   `key: ""`      → key: "说明"
+            //   `- ""`         → - "说明"（列表项，说明挂在上一行或本行）
+            //   `key: 0` / `- 0` → 编号/引用占位，不能塞文字，保留原值
+            let line = head;
+            if (/^\s*-\s*0\s*$/.test(line) || /:\s*0\s*$/.test(line)) return line;
+            const quoted = line.replace(/:\s*""\s*$/, ': "' + note.replace(/"/g, "'") + '"');
+            if (quoted !== line) { noteCount++; return quoted; }
+            // 列表项 `- ""`：说明在这一行自己的 # 后面才有；本行没注释时沿用同块的说明
+            const itemQuoted = line.replace(/^(\s*)-\s*""\s*$/, (mm, sp) => sp + '- "' + note.replace(/"/g, "'") + '"');
+            if (itemQuoted !== line) { noteCount++; return itemQuoted; }
+            // `key:` 后面还有结构（对象/列表头），说明作为注释挂在行尾
+            if (/:\s*$/.test(line)) return line + '   # ' + note;
+            return line;
+        });
+        return { yaml: out.join('\n'), noteCount };
+    }
+
+    /**
      * 造模拟内容（2026-11-27 危晓要，只在调试模式露面）。
      *
      * 目的：在生成页的「待选」里直接看到与真生成同形状的卡，
@@ -15066,12 +15158,21 @@
      *
      * kind：'single' 造 nodeCount 张单事件待选；'chain' 造一条 nodeCount 节的链待选。
      * 每次先清掉上一批模拟卡（id 前缀 evt-mock-），免得连点几次堆成一片。
+     *
+     * 2026-12-09 危晓：可以选造哪种类型；链支持每节各自选类型。
+     * opts.types 是类型名数组——单事件取第一个（造多张时逐张轮转），链按节取。
+     * 每个键的值不填真实剧情，填该类型骨架示例里对应那句说明（见 buildSkeletonSampleYaml）。
      */
-    function makeMockDrafts(kind, nodeCount) {
+    function makeMockDrafts(kind, nodeCount, opts) {
         const meta = getMeta();
         const chatId = (ctx() || {}).chatId || '';
         const book = (getCurrentEvent() || {}).worldBook || (pickWriteWorldBook() || {}).book || '';
         const n = Math.max(1, Math.min(8, Math.round(Number(nodeCount) || 1)));
+        // 2026-12-09：类型表。没给或给空就退回原来的案件推理，保持旧调用的行为。
+        const typeList = (Array.isArray(opts && opts.types) && opts.types.length)
+            ? opts.types.map(x => String(x || '').trim()).filter(Boolean)
+            : ['案件推理'];
+        const typeAt = (i) => typeList[(i - 1) % typeList.length] || '案件推理';
         const stamp = Date.now().toString(36);
         const chainId = 'chain_mock_' + stamp;
         // 2026-11-27：名字带上造出来的时刻。原来名字是固定的，两次造同节点的链一字不差，
@@ -15110,43 +15211,53 @@
         for (let i = 1; i <= n; i++) {
             const isChain = kind === 'chain';
             const id = `evt-mock-${stamp}-${i}`;
-            const name = isChain ? `${chainName}·第 ${i} 节` : `模拟事件 ${i}@${hhmmss}`;
-            const outline = {
-                event_name: name,
-                event_brief: isChain
-                    ? `模拟链第 ${i} 节的梗概：查明村东夜间异响的来源`
-                    : '模拟事件的梗概：查明村东夜间异响的来源',
-                event_type: { primary: '案件推理', secondary: [] },
-                time_pressure: '当夜之内查清，天亮前得给个说法',
-                danger: '低：村里只有口角，但夜里有野兽踪迹',
-                forbidden: ['不得提前说出真相'],
-                structure: {
-                    core_truth: '响声系守夜人以铁桶惊退狼群所致，其目的在于掩盖私卖存粮',
-                    nodes: [
-                        { id: 1, type: '物证', trigger: '看村口的车辙', info: '车辙是新的，往粮仓方向', gain: '往粮仓查' },
-                        { id: 2, type: '证言', trigger: '问守夜人老柯', info: '他说什么都没听见', gain: '知道他在替谁遮掩' },
-                        { id: 3, type: '环境', trigger: '进粮仓看', info: '粮囤少了两成', gain: '怀疑私卖' },
-                        { id: 4, type: '时间线', trigger: '对夜里的时辰', info: '响声与换班同时', gain: '锁定换班的人' },
-                        { id: 5, type: '关系', trigger: '问管事梅森的账', info: '账上写的是鼠耗', gain: '对上私卖那条线' },
-                    ],
-                    min_nodes_for_deduction: [1, 2, 3],
-                    suspects: [
-                        { name: '守夜人老柯', motive: '贴补家用', alibi: '说整夜在岗', lie: '说没听见响' },
-                        { name: '管事梅森', motive: '抹平亏空', alibi: '说在屋里算账', lie: '账上写鼠耗' },
-                    ],
-                    characters: { helpers: ['村里的猎户'], obstructers: ['管事梅森'] },
-                    paths: [
-                        { node: 1, desc: '顺着车辙往粮仓走' },
-                        { node: 4, desc: '先对时辰再问人' },
-                    ],
-                    phases: [{ goal: '开场：接到报信' }, { goal: '推进：现场踏查' }, { goal: '收束：指认' }],
-                },
-            };
+            const mainType = typeAt(i);
+            const name = isChain
+                ? `${chainName}·第 ${i} 节·${mainType}`
+                : `模拟事件 ${i}·${mainType}@${hhmmss}`;
+            // 2026-12-09 危晓：按选定类型出「骨架示例」——每个键的值填该类型骨架里那句
+            // # 说明，而不是编一个真实剧情。这样待选卡上看的就是「这个键该写什么」。
+            // 走 parseOutline 同一条解析路径，产物与真生成同形状。
+            const sample = buildSkeletonSampleYaml(mainType);
+            let outline = null;
+            if (sample) {
+                try {
+                    // parseOutline 返回 { parsed, raw, fromFallback, quality }。
+                    // 注意：这里**不用**它返回的 quality——那是按骨架原文里写死的
+                    // 「primary: 案件推理」判的，类型覆盖成实际选中的之后就不再作数，
+                    // 下面统一用 checkOutlineQualityFor(outline, mainType) 重算。
+                    const r = parseOutline(sample.yaml, { stripContract: false, contractOn: true });
+                    outline = (r && r.parsed) ? r.parsed : null;
+                } catch (e) {
+                    outline = null;
+                    warn(`造骨架示例解析失败：${mainType}`, e);
+                }
+            }
+            // 解析不出来（类型没有骨架、或骨架本身不合法）时退回最小外框，
+            // 保证「造卡」这个动作本身不会因为某个类型而失效。
+            if (!outline || typeof outline !== 'object') {
+                outline = {
+                    event_name: name,
+                    event_brief: '（该类型没有骨架示例，仅造出外层空框）',
+                    event_type: { primary: mainType, secondary: [] },
+                    forbidden: ['不得提前说出真相'],
+                    structure: {},
+                };
+            }
+            // 名字与类型以本函数为准：骨架里的 event_name 是说明文字，不能当卡名。
+            // 骨架文本里写死的 primary 也一律覆盖成实际选的类型。
+            outline.event_name = name;
+            outline.event_type = { primary: mainType, secondary: [] };
+            // 2026-12-09 自查修：quality 要按**实际选中的类型**判，不能用骨架里那句写死的
+            // 「primary: 案件推理」。parseOutline 返回的 quality 是按骨架原文判的，
+            // 造日常杂务时会拿案件的内层字段去量，报出一堆 core_truth / nodes 之类的缺失。
+            // 这里覆盖类型后重算一次，并把类型作为 hint 传进去。
+            const quality = checkOutlineQualityFor(outline, mainType);
             const ev = {
                 id,
                 name,
                 autoNamed: false,
-                brief: outline.event_brief,
+                brief: String(outline.event_brief || ''),
                 status: 'draft',
                 createdAt: new Date(Date.now() + i * 1000).toISOString(),
                 closedAt: null,
@@ -15158,16 +15269,8 @@
                 floorBaseNarration: false,
                 prefs: {},
                 outline,
-                outlineRaw: `# 大纲原文\nevent_name: ${name}\n`
-                    + `event_brief: ${outline.event_brief}\nevent_type:\n  primary: 案件推理\n`
-                    + 'time_pressure: 当夜之内查清，天亮前得给个说法\n'
-                    + 'danger: 低：村里只有口角，但夜里有野兽踪迹\n'
-                    + 'forbidden:\n  - 不得提前说出真相\n'
-                    + 'structure:\n  core_truth: 响声是守夜人拿铁桶吓狼弄出来的\n'
-                    + '  nodes:\n    - id: 1\n      type: 物证\n      info: 车辙是新的\n'
-                    + '  min_nodes_for_deduction: [1, 2, 3]\n'
-                    + '  paths:\n    - node: 1\n      desc: 顺着车辙往粮仓走\n',
-                parseQuality: { ok: true, missing: [] },
+                outlineRaw: sample ? sample.yaml : '',
+                parseQuality: quality || checkOutlineQuality(outline),
             };
             if (isChain) {
                 ev.chain = { id: chainId, name: chainName, pos: i, total: n };
@@ -22313,120 +22416,101 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         page.appendChild(dbgRow);
         if (!s.debug) return;
 
-        // ==================== 测试工具（2026-11-27 危晓要求） ====================
-        // 原来在世界书段、只写一条占位文本；现在挪到这里，改成写一条真正的「事件格式」条目
-        // 并配一张测试事件卡——这样对账、状态卡、盘点这些路径都能拿它试。
-        const TEST_MARK = '测试条目（可删）';
-        const TEST_ID = 'evt-test-write';
-        const out = el('div', 'eo-hint');
+        // 2026-12-09 危晓：原来的「写入测试 / 删除测试」整段删除。
+        // 理由：造单事件 / 造事件链已经能直接出待选卡，走采用与废弃就能验完整的
+        // 写入与删除链路，那两个按钮多造一条只能常亮、还得手工删的测试条目，重复且有残留风险。
+        // 节点状态调整（调状态）工具在下面，不受影响。
 
-        const rowTest = el('div', 'eo-row');
-        const btnTest = el('button', 'eo-btn', '写入测试');
-        const btnClean = el('button', 'eo-btn', '删除测试');
-        btnTest.addEventListener('click', async () => {
-            await withButtonBusy(btnTest, async () => {
-                out.className = 'eo-hint';
-                out.textContent = '写入中…';
-                try {
-                    const target = (getCurrentEvent() || {}).worldBook || pickWriteWorldBook().book;
-                    if (!target) throw new Error(pickWriteWorldBook().reason || '没有可写入的世界书');
-                    const meta = getMeta();
-                    if (meta.events[TEST_ID]) {
-                        out.textContent = '已经有一条测试条目/测试卡了，要重来请先点「删除测试」。';
-                        return;
-                    }
-                    // 与真事件走同一条路：同一套 buildEntryContent 生成正文，同一张卡结构
-                    const chatId = (ctx() || {}).chatId || '';
-                    const ev = {
-                        id: TEST_ID,
-                        name: TEST_MARK,
-                        status: 'active',
-                        worldBook: target,
-                        chatId,
-                        entryVersion: 1,
-                        createdAt: new Date().toISOString(),
-                        outline: {
-                            forbidden: '这是测试事件，不要真的当成剧情推进',
-                            structure: {
-                                characters: { helpers: ['测试路人'] },
-                                phases: [{ goal: '第一段：确认世界书里能读到这条事件条目' }],
-                            },
-                        },
-                        inventories: [],
-                    };
-                    ensureTracker(ev);
-                    const content = buildEntryContent(ev, 0, 'active');
-                    const res = await upsertEventEntry(target, content, `${ENTRY_PREFIX}${TEST_MARK}`, null, ev);
-                    ev.entryUid = res.uid;
-                    ev.floorBase = countFloors();
-                    meta.events[TEST_ID] = ev;
-                    saveMeta();
-                    out.className = 'eo-ok';
-                    out.textContent = `已写入事件格式的测试条目（uid=${res.uid}），并挂了一张测试卡；`
-                        + '现在点对账能扫到它。';
-                    log(`写入测试：${target}，uid=${res.uid}，测试卡 id=${TEST_ID}`);
-                } catch (e) {
-                    out.className = 'eo-bad';
-                    out.textContent = '写入失败：' + (e && e.message || e);
-                    error('写入测试失败：', e);
-                }
-            }, 400);
-        });
-        btnClean.addEventListener('click', async () => {
-            await withButtonBusy(btnClean, async () => {
-                out.className = 'eo-hint';
-                out.textContent = '删除中…';
-                try {
-                    const target = (getCurrentEvent() || {}).worldBook || pickWriteWorldBook().book;
-                    let removed = 0;
-                    if (target) {
-                        const data = await readWorldBook(target);
-                        const targets = Object.entries((data && data.entries) || {})
-                            .filter(([, e]) => String(e && e.comment || '') === `${ENTRY_PREFIX}${TEST_MARK}`)
-                            .map(([uid]) => uid);
-                        for (const uid of targets) { await deleteEventEntry(target, uid); removed++; }
-                    }
-                    const meta = getMeta();
-                    if (meta.events[TEST_ID]) {
-                        delete meta.events[TEST_ID];
-                        if (meta.currentEventId === TEST_ID) meta.currentEventId = null;
-                        saveMeta();
-                    }
-                    out.className = 'eo-ok';
-                    out.textContent = `已删掉 ${removed} 条测试条目，测试卡也一并清掉。`;
-                    log(`删除测试：条目 ${removed} 条，测试卡已清`);
-                } catch (e) {
-                    out.className = 'eo-bad';
-                    out.textContent = '删除失败：' + (e && e.message || e);
-                    error('删除测试失败：', e);
-                }
-            }, 400);
-        });
-        rowTest.appendChild(btnTest);
-        rowTest.appendChild(btnClean);
-        page.appendChild(rowTest);
-        page.appendChild(out);
+        // ---- 造模拟内容（2026-11-27 危晓要；2026-12-09 可选中类型、链按节选类型）----
+        // 造出来的每个键的值是「该类型骨架示例里那句说明」，方便对骨架与渲染。
+        // 2026-12-09 危晓：这三排控件原来平铺在页面上，看不出哪几样是一组的，重排成两个小段：
+        // 「造单事件」一行标签+类型+按钮；「造事件链」一行标签+节数+按钮，逐节类型另起一行并带序号。
+        const MOCK_TYPES = ['案件推理', '战斗冲突', '谈判交涉', '生存危机', '探险探索', '社交博弈',
+            '日常杂务', '禁忌秘辛', 'NSFW', '追捕搜索', '灾难事故', '政治程序', '经营周期'];
+        const mkTypeSel = (defVal) => {
+            const s = el('select', 'eo-sel');
+            for (const t of MOCK_TYPES) {
+                const o = el('option', null, t);
+                o.value = t;
+                if (t === defVal) o.selected = true;
+                s.appendChild(o);
+            }
+            return s;
+        };
 
-        // ---- 造模拟内容（2026-11-27 危晓：用来试采用 / 接续 / 对账）----
+        page.appendChild(el('div', 'eo-subsec', '造模拟内容'));
+
+        // 单事件：标签 + 类型 + 按钮，一行放得下
         const rowMock = el('div', 'eo-row');
+        rowMock.appendChild(el('label', null, '单事件'));
+        const selTypeOne = mkTypeSel('案件推理');
+        selTypeOne.setAttribute('title', '造出来的事件类型');
         const btnMockOne = el('button', 'eo-btn', '造单事件');
-        const btnMockChain = el('button', 'eo-btn', '造事件链');
+        rowMock.appendChild(selTypeOne);
+        rowMock.appendChild(btnMockOne);
+        page.appendChild(rowMock);
+
+        // 事件链：标签 + 节数 + 按钮
+        const rowChain = el('div', 'eo-row');
+        rowChain.appendChild(el('label', null, '事件链'));
         const selNodes = el('select', 'eo-sel');
         for (const k of [2, 3, 4, 5]) {
             const o = el('option', null, `${k} 节`);
             o.value = k;
+            if (k === 3) o.selected = true;
             selNodes.appendChild(o);
         }
+        selNodes.setAttribute('title', '这条链有几节');
+        const btnMockChain = el('button', 'eo-btn', '造事件链');
+        rowChain.appendChild(selNodes);
+        rowChain.appendChild(btnMockChain);
+        page.appendChild(rowChain);
+
+        // 逐节类型：缩进一级、带序号，一望即知哪个下拉对应第几节
+        const rowNodeTypes = el('div', 'eo-row eo-subdesc');
+        const nodeTypeSels = [];
+        // 记住上一次链首节选的类型，新增下拉默认继承它（声明放在 paintNodeTypes 之前）
+        let lastChainType = '案件推理';
+        const paintNodeTypes = () => {
+            rowNodeTypes.innerHTML = '';
+            nodeTypeSels.length = 0;
+            const need = Number(selNodes.value) || 3;
+            const prev = lastChainType;
+            for (let i = 0; i < need; i++) {
+                const lab = el('span', 'eo-hint', `第 ${i + 1} 节`);
+                lab.style.paddingTop = '0';
+                rowNodeTypes.appendChild(lab);
+                const sel = mkTypeSel(prev || '案件推理');
+                sel.setAttribute('title', `第 ${i + 1} 节的类型`);
+                nodeTypeSels.push(sel);
+                rowNodeTypes.appendChild(sel);
+            }
+        };
+        selNodes.addEventListener('change', paintNodeTypes);
+        paintNodeTypes();
+        page.appendChild(rowNodeTypes);
+
         const mockOut = el('div', 'eo-hint');
         const goMock = async (kind) => {
             const pf = getDraftPrefs();
             pf.__genMode = kind === 'chain' ? 'chain' : 'single';
             persistGenForm();
+            let types;
+            if (kind === 'chain') {
+                types = nodeTypeSels.map(s => s.value);
+                lastChainType = types[0] || '案件推理';
+            } else {
+                types = [selTypeOne.value || '案件推理'];
+            }
             const nodes = kind === 'chain' ? Number(selNodes.value) : 1;
-            const r = makeMockDrafts(kind, nodes);
+            const r = makeMockDrafts(kind, nodes, { types });
+            // 记下这次造了哪些类型，flash 里说清楚
+            const typeTxt = kind === 'chain'
+                ? types.map((t, i) => `第${i + 1}节=${t}`).join('、')
+                : types[0];
             setDebugFlash = kind === 'chain'
-                ? `已造好一条 ${r.count} 节的模拟链（替换了 ${r.cleared} 张旧模拟卡）。去「生成」页的待选区查看。`
-                : `已造好 1 个模拟单事件（清除了 ${r.cleared} 张旧模拟卡）。去「生成」页的待选区查看。`;
+                ? `已造好一条 ${r.count} 节的模拟链（${typeTxt}，替换了 ${r.cleared} 张旧模拟卡）。去「生成」页的待选区查看。`
+                : `已造好 1 个模拟单事件（${typeTxt}，清除了 ${r.cleared} 张旧模拟卡）。去「生成」页的待选区查看。`;
             toast('模拟内容已生成，去「生成」页看待选');
             repaintPage();
         };
@@ -22436,10 +22520,6 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         btnMockChain.addEventListener('click', async () => {
             await withButtonBusy(btnMockChain, async () => goMock('chain'), 200);
         });
-        rowMock.appendChild(btnMockOne);
-        rowMock.appendChild(btnMockChain);
-        rowMock.appendChild(selNodes);
-        page.appendChild(rowMock);
         page.appendChild(mockOut);
         if (setDebugFlash) {
             page.appendChild(el('div', 'eo-ok', setDebugFlash));
@@ -24624,7 +24704,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
      * 几条已被链条后面的节点取代、几条只是编号漂移，分别是谁。
      * 用户看到名单并按确认之后才落状态（P2①：手动触发，不做自动跑）。
      * 落状态只改事件卡，不动世界书（P5①）。
-     * 调试模式下还带着写入/删除测试（2026-11-27 危晓要求挪到这里）。
+     * （2026-12-09：原在此段落的「写入/删除测试」两个按钮已随调试段一起删除，见该处注释。）
      */
     function renderSetMaint(page, s) {
         const mSec = el('div', 'eo-sec eo-sec-inline');
@@ -24963,7 +25043,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         // --- 世界书自检 ---
     }
 
-    /** 设置页：世界书（自检、写入测试） */
+    /** 设置页：世界书（条目顺序、恢复默认） */
     function renderSetBook(page, s) {
         page.appendChild(el('div', 'eo-sec', '世界书'));
 
