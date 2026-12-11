@@ -237,6 +237,11 @@
         // 2026-12-02（危晓）：目标地址是 opencode 时补一个会话头，其余地址一个字节都不改。
         // 放在用户自定义头之后调：用户自己写了同名头就以他的为准。
         applyOpenCodeHeader(extraHeaders, url);
+        // 2026-12-10 修（真机 t0 is not defined）：下面超时分支要拿「等了多久」，
+        // 原先直接引用 doCallModel 里的 t0——那是另一个函数的作用域，早结束了。
+        // 真超时被掐断时这里先炸 t0 is not defined，把「等了 N 秒没有返回」这句顶掉，
+        // 让人分不清是真超时还是网络断了。计时起点就在本函数里立。
+        const t0 = Date.now();
         // 以前这里没有任何超时：接口挂住就永远等下去，busy 不会解除，只能刷新页面
         const timeoutMs = directTimeoutMs();
         const controller = typeof AbortController === 'function' ? new AbortController() : null;

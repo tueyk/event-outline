@@ -1126,15 +1126,20 @@
             // 2026-12-07（危晓）：原先这里给 hasPreparation 补一堆「写了「有」就五项都要写」的说明。
             // 战前准备整个撤掉了——玩家想准备，自己在前面的事件里做，或自由度行动时自己去做；
             // 框架只说明这一仗怎么起的（encounterKind），不替玩家假定已经准备了什么。
-        }
-        // 遭遇情形不占骨架字段，但要交给模型「先手在谁手上」这一层。
-        {
-            const ek = String((prefs && prefs.encounterKind) || '').trim();
-            if (ek && ek !== SUB_AUTO && ek !== PREF_AUTO_NEW && ek !== PREF_AUTO_BY_NONE) {
-                lines.push(`${indent}遭遇情形：${ek}`);
-                lines.push(`${indent}  这一项不产出字段，只决定开场那一刻双方知不知情、谁先动。`
-                    + '有预兆时可写先察觉或先撤离的余地；正面遇上时双方同时看见对方；'
-                    + '突然袭击时受袭方第一回合处于被动；埋伏时设套方占先手，入套方察觉要付代价。');
+            //
+            // 2026-12-10 修（真机 indent is not defined）：这段「遭遇情形」的解释原先是循环外的独立块，
+            // 用的 ${indent} 是循环里 const 出来的，出循环就丢了作用域——填了遭遇情形即抛
+            // ReferenceError，报在 buildPrefsBlock 的这行上。挪进循环内调用处即解决，
+            // 而且解释紧贴参数项那行，比另起一块更好读。
+            // 触发面：encounterKind 只登记在「战斗冲突」的参数表里（本文件 pd(...)），
+            // 这里只认这个键，put 到别的类型上也只影响别的类型，所以不必再判主类型。
+            if (g.key === 'encounterKind') {
+                const ek = String((prefs && prefs.encounterKind) || '').trim();
+                if (ek && ek !== SUB_AUTO && ek !== PREF_AUTO_NEW && ek !== PREF_AUTO_BY_NONE) {
+                    lines.push(`${indent}  这一项不产出字段，只决定开场那一刻双方知不知情、谁先动。`
+                        + '有预兆时可写先察觉或先撤离的余地；正面遇上时双方同时看见对方；'
+                        + '突然袭击时受袭方第一回合处于被动；埋伏时设套方占先手，入套方察觉要付代价。');
+                }
             }
         }
         // 需求 4.37：精简模式下，参数块里通常一条「自行设定」都没有，
