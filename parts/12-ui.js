@@ -62,6 +62,10 @@
     }
 
     let activeTab = S.activeTab; // 引用指向 S，值统一存 S
+    // 场景模式的要素折叠块是否已给过初始展开状态（2026-12-11）。
+    // 与 openSetSections 分开：那个集合记的是「用户现在开着哪些」，这份只记「给过初始值没有」。
+    // 混用一个集合会让「取消勾选」被误当成「用户要折起来」。
+    const sceneBoxInit = new Set();
     // 正在编辑的待选事件 id；非空时该草稿展开成原文编辑框
     let editingDraftId = S.editingDraftId; // 引用指向 S，值统一存 S
     // 编辑框里的临时值：展开时从事件卡拷一份，取消或换一个草稿就丢
@@ -1441,14 +1445,38 @@
         restoreChainDraft();
         const prefs = getDraftPrefs();
         renderGenModeSwitch(page, prefs);
-        renderGenStatus(page);
-        renderGenDrafts(page, prefs.__genMode || 'single');
+        renderGenStatus(page, prefs);
+        // 待选跟表单分开渲染：事件模式由 renderGenDrafts 出，场景模式另出。
+        // 位置都在表单之上——「待选是主题、表单是附属于它的一次生成」这个次序三种模式一致。
+        const mode = prefs.__genMode || 'single';
+        if (mode === 'scene') {
+            renderSceneDrafts(page);
+        } else {
+            renderGenDrafts(page, mode);
+        }
         renderGenForm(page, prefs);
 
     }
 
     /** 生成页顶部：当前事件状态卡 */
-    function renderGenStatus(page) {
+    function renderGenStatus(page, prefsArg) {
+        const prefs = prefsArg || getDraftPrefs();
+
+        // 场景模式说场景的话，不能拿事件的状态卡套上去——
+        // 原来这里不分模式，界面已经是「场景」了，状态行还在讲「当前没有进行中的事件…填好事件名和偏好」。
+        if ((prefs.__genMode || 'single') === 'scene') {
+            const box = el('div', 'eo-box');
+            const tagS = currentChatTag();
+            const drafts = listSceneDrafts();
+            const adopted = listAdoptedScenes();
+            box.textContent = (drafts.length || adopted.length)
+                ? '对话：' + tagS.label + '　待选 ' + drafts.length + ' 个'
+                    + (adopted.length ? '，已采用 ' + adopted.length + ' 个' : '')
+                : '对话：' + tagS.label + '。填好下方的场景名、任务与要素即可生成。生成后先进待选，满意再采用。';
+            page.appendChild(box);
+            return;
+        }
+
         const ev = getCurrentEvent();
 
         const statusBox = el('div', 'eo-box');
@@ -2775,13 +2803,14 @@
         page.appendChild(el('div', 'eo-sec eo-sec-inline', '生成模式'));
         const row = el('div', 'eo-row eo-chainmode');
         const btns = {};
+        const MODES = [['single', '单事件'], ['chain', '事件链'], ['scene', '场景']];
         const paint = () => {
-            for (const mk of ['single', 'chain']) {
+            for (const mk of ['single', 'chain', 'scene']) {
                 btns[mk].className = 'eo-btn eo-modebtn'
                     + ((prefs.__genMode || 'single') === mk ? ' eo-modebtn-on' : '');
             }
         };
-        for (const [mk, ml] of [['single', '单事件'], ['chain', '事件链']]) {
+        for (const [mk, ml] of MODES) {
             const b = el('button', 'eo-btn eo-modebtn', ml);
             b.type = 'button';
             b.addEventListener('click', (e) => {
@@ -2801,12 +2830,675 @@
         return row;
     }
 
+    /**
+     * 场景模式的生成页（2026-12-11 需求 `20261211-1426`）。
+     *
+     * 最小版：只做单场景 + 七项要素勾选 + 小条文本 + 待选/采用。
+     * 场景链、模板、历史都在后面再加。
+     *
+     * 表单值存在 prefs.__sceneForm 里（跟着对话走，与事件那套参数分开），结构：
+     *   { name: '', task: {client,request,…}, picked: { 'terrain.what': '' , … } }
+     * picked 里键在不在表示勾没勾，值是小条文本。
+     */
+    function renderGenScene(page, prefs) {
+        if (!prefs.__sceneForm || typeof prefs.__sceneForm !== 'object') {
+            prefs.__sceneForm = { name: '', task: {}, picked: {} };
+        }
+        const sf = prefs.__sceneForm;
+        if (!sf.task || typeof sf.task !== 'object') sf.task = {};
+        if (!sf.picked || typeof sf.picked !== 'object') sf.picked = {};
+
+        const save = () => { persistGenForm(); };
+
+        // ---- 场景名 ----
+        page.appendChild(el('div', 'eo-sec eo-sec-inline', '场景'));
+        page.appendChild(formRow('场景名', inputField({
+            value: sf.name,
+            placeholder: '留空则依任务诉求取名',
+            onCommit: v => { sf.name = v; save(); },
+        })));
+
+        // ---- 任务 ----
+        page.appendChild(el('div', 'eo-sec eo-sec-inline', '任务'));
+        renderSceneTask(page, sf, save);
+
+        // ---- 要素 ----
+        page.appendChild(el('div', 'eo-sec eo-sec-inline', '场景要素'));
+        renderSceneElements(page, sf, save);
+
+        const genRow = el('div', 'eo-row');
+        // eo-row 只有下边距、没有上边距，按钮会顶到上面那个框的下沿，视觉上贴住了。
+        genRow.style.marginTop = '8px';
+        const genBtn = el('button', 'eo-btn eo-primary eo-press', '生成场景');
+        genBtn.type = 'button';
+        genBtn.addEventListener('click', async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            try {
+                const picked = {};
+                for (const elDef of SCENE_ELEMENTS) {
+                    // 列表型（NPC / 怪物）：整份数组原样带走。
+                    // 2026-12-11 修：这里原先只收「要素.小条」这种扁平键，
+                    // 而列表型存的是 `picked.monster = [...]` 这种数组、不带点号，
+                    // 于是加了怪物却一条都没进提示词——界面看得见，生成时是空的。
+                    if (elDef.list) {
+                        const arr = sf.picked[elDef.key];
+                        if (Array.isArray(arr) && arr.length) picked[elDef.key] = arr;
+                        continue;
+                    }
+                    for (const it of elDef.items) {
+                        const k = elDef.key + '.' + it.key;
+                        if (sf.picked[k] !== undefined) picked[k] = sf.picked[k];
+                    }
+                }
+                // 推进规则与要素共用同一份 picked（键是 rules.<key>）
+                for (const f of SCENE_RULE_FIELDS) {
+                    const k = 'rules.' + f.key;
+                    if (sf.picked[k] !== undefined) picked[k] = sf.picked[k];
+                }
+                await createScene({ name: sf.name, task: sf.task, picked });
+                repaintPage();
+            } catch (err) {
+                failProgress(err && err.message || String(err));
+                error('生成场景失败：' + (err && err.message || err));
+            }
+        });
+        genRow.appendChild(genBtn);
+        page.appendChild(genRow);
+
+        // 进度条锚点：与单事件、事件链、盘点页同一个写法——紧跟按钮行放一个空 div。
+        // 没有这个锚点时 renderProgress 会退回面板顶部，进度条就跑到标题下面去了。
+        const ph = el('div');
+        ph.id = 'eo_progress_host';
+        page.appendChild(ph);
+        if (S.progress.steps.length) renderProgress();
+    }
+
+    /**
+     * 任务块。样式照单事件页的委托块（renderGenContract）：
+     * 折叠壳用 eo-nodetrig / eo-nodetrig-sum，必填星号走 var(--eo-danger)。
+     */
+    function renderSceneTask(page, sf, save) {
+        for (const f of TASK_FIELDS) {
+            const row = el('div', 'eo-row');
+            const lab = el('span', null, f.label);
+            if (f.required === true) {
+                const star = el('span', null, '*');
+                star.style.color = 'var(--eo-danger)';
+                star.style.marginLeft = '1px';
+                lab.appendChild(star);
+                lab.title = '必填';
+            }
+            row.appendChild(lab);
+            const inp = el('input', 'eo-input');
+            inp.type = 'text';
+            inp.placeholder = f.hint || '';
+            inp.value = String(sf.task[f.key] || '');
+            inp.addEventListener('input', () => {
+                sf.task[f.key] = inp.value;
+                save();
+            });
+            row.appendChild(inp);
+            page.appendChild(row);
+        }
+    }
+
+    /** 七项要素。整块用虚线框圈起（同事件链节点框的外观），框内每项可折。 */
+    /**
+     * 列表型要素的渲染：NPC 与怪物。
+     *
+     * 2026-12-11（危晓定）：一个场景里可能同时有几个人和几头野兽，
+     * 固定字段只能把两造混成一段话。改成一组可增删的条目：
+     *   · 每个条目一组字段，各占一个折叠块，标题取标了 title 的那一栏
+     *   · 最少 0 个、不设上限
+     *   · 不逐条勾选：条目里各栏自己填，留空由模型写
+     */
+    function renderSceneObjectList(frame, elDef, sf, save) {
+        if (!Array.isArray(sf.picked[elDef.key])) sf.picked[elDef.key] = [];
+        const list = sf.picked[elDef.key];
+        const keyName = elDef.key;
+
+        // 「对象（N）」本身也是一个折叠块，样式沿用本页既存的折叠块，
+        // 标题字体由 eo-setsec-title 决定，与周围各项一致。
+        const name = 'scene-list-' + keyName;
+        const group = appendCollapsibleSection(frame, name, elDef.label + '（' + list.length + '）', '');
+        if (!sceneBoxInit.has(name)) {
+            sceneBoxInit.add(name);
+            setSectionOpen(group, name, list.length > 0);
+        }
+
+        // 添加按钮放在折叠块里面
+        const headRow = el('div', 'eo-row');
+        const addBtn = el('button', 'eo-btn eo-btn-toggle', '添加');
+        addBtn.type = 'button';
+        addBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            list.push({ id: keyName + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5) });
+            save();
+            repaintPage();
+        });
+        headRow.appendChild(addBtn);
+        group.appendChild(headRow);
+        const wrap = group;
+
+        list.forEach((obj, idx) => {
+            if (!obj || typeof obj !== 'object') return;
+            const itemName = 'scene-item-' + keyName + '-' + (obj.id || idx);
+            const box = appendCollapsibleSection(wrap, itemName, sceneObjectTitle(obj, idx, elDef), '');
+            if (!sceneBoxInit.has(itemName)) {
+                sceneBoxInit.add(itemName);
+                setSectionOpen(box, itemName, true);
+            }
+
+            // 删除本条目
+            const delRow = el('div', 'eo-row');
+            const delBtn = el('button', 'eo-btn', '删除此对象');
+            delBtn.type = 'button';
+            delBtn.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const at = list.indexOf(obj);
+                if (at >= 0) list.splice(at, 1);
+                save();
+                repaintPage();
+            });
+            delRow.appendChild(delBtn);
+            box.appendChild(delRow);
+
+            for (const it of elDef.items) {
+                // optional 的栏目（如物件的「特别之处」）带一个勾选框：
+                // 不勾就整条不送出，勾了就是必填——勾了空着不让生成。
+                // 这是本扩展里第三种勾选规则，与普通要素（勾了留空由模型写）不同。
+                const isOpt = it.optional === true;
+                const hasVal = String(obj[it.key] || '').trim() !== '';
+                const on = isOpt ? (obj.__on && obj.__on[it.key] === true) : true;
+
+                const labRow = el('div', 'eo-row');
+                labRow.style.display = 'flex';
+                labRow.style.alignItems = 'center';
+                labRow.style.gap = '6px';
+                if (isOpt) {
+                    const cb = document.createElement('input');
+                    cb.type = 'checkbox';
+                    cb.checked = on;
+                    cb.style.width = '15px';
+                    cb.style.height = '15px';
+                    cb.style.margin = '0';
+                    cb.addEventListener('change', () => {
+                        if (!obj.__on) obj.__on = {};
+                        if (cb.checked) obj.__on[it.key] = true;
+                        else {
+                            delete obj.__on[it.key];
+                            delete obj[it.key];       // 取消勾选就把内容一并清掉
+                        }
+                        save();
+                        repaintPage();
+                    });
+                    labRow.appendChild(cb);
+                }
+                labRow.appendChild(el('span', null, it.label + (isOpt && on ? ' *' : '')));
+                box.appendChild(labRow);
+
+                if (!isOpt || on) {
+                    const inpRow = el('div', 'eo-row');
+                    inpRow.style.marginLeft = '21px';
+                    inpRow.appendChild(inputField({
+                        value: String(obj[it.key] || ''),
+                        placeholder: it.hint,
+                        multi: true,
+                        rows: 1,
+                        onCommit: v => {
+                            obj[it.key] = v;
+                            // 2026-12-11 修：这里原先只改内存对象、没存盘，
+                            // 刷新后列表条目的每一栏都变回空的（勾选框因为自己调了 save 才活下来）。
+                            save();
+                            // 标题跟着 title 那一栏走，改完要重绘才看得到
+                            if (it.title) repaintPage();
+                        },
+                    }));
+                    box.appendChild(inpRow);
+                }
+            }
+        });
+    }
+
+    function renderSceneElements(page, sf, save) {
+        const frame = el('div', 'eo-chaindraft');
+        page.appendChild(frame);
+
+        for (const elDef of SCENE_ELEMENTS) {
+            // 列表型要素（对象）走另一套渲染：一组可增删的条目，每个条目自己一组字段，不逐条勾选。
+            if (elDef.list) {
+                renderSceneObjectList(frame, elDef, sf, save);
+                continue;
+            }
+            const allOn = elDef.items.every(it => sf.picked[elDef.key + '.' + it.key] !== undefined);
+            const someOn = elDef.items.some(it => sf.picked[elDef.key + '.' + it.key] !== undefined);
+            const name = 'scene-' + elDef.key;
+
+            const group = appendCollapsibleSection(frame, name, elDef.label, '');
+            // 展开状态只由用户手动开合决定（记在 openSetSections 里）。
+            // 2026-12-11 修：原来每次都按「有没有勾选」强制设置，于是取消掉最后一个
+            // 小条时 someOn 变假，整个大类当场折上——用户点的是小条，被折的是大类。
+            // 现在只在第一次见到这个块时按勾选情况给初始值，之后一律尊重用户的选择。
+            if (!sceneBoxInit.has(name)) {
+                sceneBoxInit.add(name);
+                setSectionOpen(group, name, someOn || allOn);
+            }
+
+            // 整项开关放在折叠块里面
+            const bulkRow = el('div', 'eo-row');
+            const bulk = el('button', 'eo-btn eo-btn-toggle' + (allOn ? ' eo-on' : ''),
+                allOn ? '全部取消' : '全部勾选');
+            bulk.type = 'button';
+            bulk.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (allOn) elDef.items.forEach(it => { delete sf.picked[elDef.key + '.' + it.key]; });
+                else elDef.items.forEach(it => {
+                    const k = elDef.key + '.' + it.key;
+                    if (sf.picked[k] === undefined) sf.picked[k] = '';
+                });
+                save();
+                repaintPage();
+            });
+            bulkRow.appendChild(bulk);
+            group.appendChild(bulkRow);
+
+            for (const it of elDef.items) {
+                const k = elDef.key + '.' + it.key;
+                const on = sf.picked[k] !== undefined;
+
+                // 第一行：勾选框与文字同行，框在左
+                const labRow = el('div', 'eo-row');
+                labRow.style.display = 'flex';
+                labRow.style.alignItems = 'center';
+                labRow.style.gap = '6px';
+                const cb = document.createElement('input');
+                cb.type = 'checkbox';
+                cb.checked = on;
+                cb.style.width = '15px';
+                cb.style.height = '15px';
+                cb.style.margin = '0';
+                cb.addEventListener('change', () => {
+                    if (cb.checked) {
+                        if (sf.picked[k] === undefined) sf.picked[k] = '';
+                    } else {
+                        delete sf.picked[k];
+                    }
+                    save();
+                    repaintPage();
+                });
+                labRow.appendChild(cb);
+                labRow.appendChild(el('span', null, it.label));
+                group.appendChild(labRow);
+
+                // 第二行：勾上之后才出现的输入框，单独一行、缩进对齐文字
+                if (on) {
+                    const inpRow = el('div', 'eo-row');
+                    inpRow.style.marginLeft = '21px';
+                    inpRow.appendChild(inputField({
+                        value: sf.picked[k] || '',
+                        placeholder: it.hint,
+                        multi: true,
+                        rows: 1,
+                        // 2026-12-11 修：填完内容要立刻存盘，原先只改内存对象，刷新即丢。
+                        onCommit: v => { sf.picked[k] = v; save(); },
+                    }));
+                    group.appendChild(inpRow);
+                }
+            }
+        }
+
+        // 推进规则：与上面七项同一套勾选与填写逻辑（2026-12-11 改）。
+        // 它原先是「固定出现、不给框」，用户完全没法填——而节奏快慢、何时恶化最该由人定。
+        const ruleName = 'scene-rules';
+        const ruleAllOn = SCENE_RULE_FIELDS.every(f => sf.picked['rules.' + f.key] !== undefined);
+        const ruleSomeOn = SCENE_RULE_FIELDS.some(f => sf.picked['rules.' + f.key] !== undefined);
+        const ruleGroup = appendCollapsibleSection(frame, ruleName, '推进规则', '');
+        if (!sceneBoxInit.has(ruleName)) {
+            sceneBoxInit.add(ruleName);
+            setSectionOpen(ruleGroup, ruleName, ruleSomeOn);
+        }
+        const ruleBulkRow = el('div', 'eo-row');
+        const ruleBulk = el('button', 'eo-btn eo-btn-toggle' + (ruleAllOn ? ' eo-on' : ''),
+            ruleAllOn ? '全部取消' : '全部勾选');
+        ruleBulk.type = 'button';
+        ruleBulk.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            SCENE_RULE_FIELDS.forEach(f => {
+                const k = 'rules.' + f.key;
+                if (ruleAllOn) delete sf.picked[k];
+                else if (sf.picked[k] === undefined) sf.picked[k] = '';
+            });
+            save();
+            repaintPage();
+        });
+        ruleBulkRow.appendChild(ruleBulk);
+        ruleGroup.appendChild(ruleBulkRow);
+
+        for (const f of SCENE_RULE_FIELDS) {
+            const k = 'rules.' + f.key;
+            const on = sf.picked[k] !== undefined;
+
+            const labRow = el('div', 'eo-row');
+            labRow.style.display = 'flex';
+            labRow.style.alignItems = 'center';
+            labRow.style.gap = '6px';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.checked = on;
+            cb.style.width = '15px';
+            cb.style.height = '15px';
+            cb.style.margin = '0';
+            cb.addEventListener('change', () => {
+                if (cb.checked) {
+                    if (sf.picked[k] === undefined) sf.picked[k] = '';
+                } else {
+                    delete sf.picked[k];
+                }
+                save();
+                repaintPage();
+            });
+            labRow.appendChild(cb);
+            labRow.appendChild(el('span', null, f.label));
+            ruleGroup.appendChild(labRow);
+
+            if (on) {
+                const inpRow = el('div', 'eo-row');
+                inpRow.style.marginLeft = '21px';
+                inpRow.appendChild(inputField({
+                    value: sf.picked[k] || '',
+                    placeholder: f.hint,
+                    multi: true,
+                    rows: 1,
+                    // 2026-12-11 修：同样要存盘，否则填完刷新即丢
+                    onCommit: v => { sf.picked[k] = v; save(); },
+                }));
+                ruleGroup.appendChild(inpRow);
+            }
+        }
+    }
+
+    /** 待选场景列表：沿用待选事件卡片的骨架与按钮分组 */
+    /**
+     * 待选场景的编辑框（需求 §2.7 第 24 条）。
+     *
+     * 与事件草稿的编辑不同：事件是改一份 YAML 原文再重新解析，场景按字段直接改——
+     * 结构只有「名 + 简介 + 要素 + 两条规则」，逐字段编辑更稳，
+     * 也不会因为改坏缩进把整份内容废掉。保存只动待选记录，不碰世界书。
+     */
+    function renderSceneEditBox(d) {
+        const buf = S.draftEditBuf || makeSceneEditBuf(d);
+        S.draftEditBuf = buf;
+        const wrap = el('div', 'eo-draft-body eo-draft-edit');
+
+        wrap.appendChild(el('div', 'eo-hint',
+            '所改者为这一份待选稿，采用之后方写入世界书。'));
+
+        wrap.appendChild(formRow('场景名', inputField({
+            value: buf.name,
+            onCommit: v => { buf.name = v; },
+        })));
+        wrap.appendChild(formRow('简述', inputField({
+            value: buf.brief,
+            multi: true,
+            rows: 2,
+            onCommit: v => { buf.brief = v; },
+        })));
+
+        // 要素：只列这一份里实际写出来的条，没写的说明模型没产出，这里也不硬塞空框
+        for (const elDef of SCENE_ELEMENTS) {
+            const block = buf.elements[elDef.key];
+            if (!block) continue;
+
+            // 列表型（对象）：每个对象单列一段，用名字当小标题
+            if (elDef.list) {
+                if (!Array.isArray(block) || !block.length) continue;
+                wrap.appendChild(el('div', 'eo-sec eo-sec-inline', elDef.label));
+                block.forEach((obj, i) => {
+                    if (!obj || typeof obj !== 'object') return;
+                    // 标题取该要素里标了 title 的那一栏：NPC/怪物是 who，物件是 what。
+                    // 2026-12-12 修：这里原先是写死的 obj.who，物件没有 who，
+                    // 编辑时每个物件都显示成「对象 1」这种序号，看不出是哪个。
+                    const titleIt = elDef.items.find(x => x.title) || elDef.items[0];
+                    const who = String(obj[titleIt.key] || '').trim();
+                    wrap.appendChild(el('div', 'eo-hint', '· ' + (who || ('第 ' + (i + 1) + ' 个'))));
+                    for (const it of elDef.items) {
+                        if (it.key === titleIt.key) continue;
+                        wrap.appendChild(formRow(it.label, inputField({
+                            value: obj[it.key] || '',
+                            multi: true,
+                            rows: 1,
+                            onCommit: v => { obj[it.key] = v; },
+                        })));
+                    }
+                });
+                continue;
+            }
+
+            wrap.appendChild(el('div', 'eo-sec eo-sec-inline', elDef.label));
+            for (const it of elDef.items) {
+                if (block[it.key] == null) continue;
+                wrap.appendChild(formRow(it.label, inputField({
+                    value: block[it.key],
+                    multi: true,
+                    rows: 1,
+                    onCommit: v => { block[it.key] = v; },
+                })));
+            }
+        }
+
+        // 只渲染这份稿子里实际有的规则——没勾的那条生成时就没要，编辑时也不该冒出来
+        const ruleKeys = SCENE_RULE_FIELDS.filter(f => buf.rules[f.key] != null && buf.rules[f.key] !== '');
+        if (ruleKeys.length) {
+            wrap.appendChild(el('div', 'eo-sec eo-sec-inline', '推进规则'));
+            for (const f of ruleKeys) {
+                wrap.appendChild(formRow(f.label, inputField({
+                    value: buf.rules[f.key] || '',
+                    multi: true,
+                    rows: 1,
+                    onCommit: v => { buf.rules[f.key] = v; },
+                })));
+            }
+        }
+
+        wrap.appendChild(el('div', 'eo-sec eo-sec-inline', '任务'));
+        for (const f of TASK_FIELDS) {
+            wrap.appendChild(formRow(f.label + (f.required ? ' *' : ''), inputField({
+                value: buf.task[f.key] || '',
+                onCommit: v => { buf.task[f.key] = v; },
+            })));
+        }
+
+        const row = el('div', 'eo-row');
+        const btnSave = el('button', 'eo-btn eo-primary eo-press', '保存编辑');
+        btnSave.type = 'button';
+        btnSave.addEventListener('click', async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            try {
+                saveSceneEdit(d.id, buf);
+                S.editingDraftId = null;
+                S.draftEditBuf = null;
+                repaintPage();
+            } catch (err) {
+                toast('保存失败：' + (err && err.message || err));
+            }
+        });
+        row.appendChild(btnSave);
+
+        const btnCancel = el('button', 'eo-btn', '取消');
+        btnCancel.type = 'button';
+        btnCancel.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            S.editingDraftId = null;
+            S.draftEditBuf = null;
+            repaintPage();
+        });
+        row.appendChild(btnCancel);
+        wrap.appendChild(row);
+        return wrap;
+    }
+
+    /** 场景区：待选（草稿）与已采用两块，卡片渲染共用一份 */
+    function renderSceneDrafts(page) {
+        const drafts = listSceneDrafts();
+        if (drafts.length) {
+            page.appendChild(el('div', 'eo-sec eo-sec-inline', '待选场景'));
+            for (const d of drafts) page.appendChild(renderSceneCard(d, 'draft'));
+        }
+
+        const adopted = listAdoptedScenes();
+        if (adopted.length) {
+            page.appendChild(el('div', 'eo-sec eo-sec-inline', '已采用场景'));
+            for (const d of adopted) page.appendChild(renderSceneCard(d, 'active'));
+        }
+    }
+
+    /**
+     * 一张场景卡片。mode 决定右侧那组按钮：
+     *   'draft'  → 废弃 / 采用
+     *   'active' → 撤销（删掉世界书里那两条）
+     */
+    function renderSceneCard(d, mode) {
+        const isDraft = mode === 'draft';
+        const item = el('div', 'eo-draft');
+        const head = el('div', 'eo-draft-head');
+        head.appendChild(el('span', 'eo-draft-name', d.name));
+        const nEl = Object.keys((d.scene && d.scene.elements) || {}).length;
+        const stamp = isDraft ? d.createdAt : (d.adoptedAt || d.createdAt);
+        head.appendChild(el('span', 'eo-draft-meta',
+            nEl + ' 项　' + String(stamp || '').slice(0, 19).replace('T', ' ')));
+        // 勾了却漏写的条目：卡片上标出来，别等人自己去翻日志才发现少了一块
+        if (d.missing && d.missing.length) {
+            const flag = el('span', 'eo-bad-flag', '漏写');
+            flag.title = d.missing.join('\n');
+            head.appendChild(flag);
+        }
+        item.appendChild(head);
+
+        if (d.scene && d.scene.brief) item.appendChild(el('div', 'eo-draft-brief', d.scene.brief));
+
+        const acts = el('div', 'eo-draft-acts');
+        const lookActs = el('div', 'eo-draft-acts-look');
+        const useActs = el('div', 'eo-draft-acts-use');
+
+        const btnLook = el('button', 'eo-btn eo-btn-toggle' + (d.__showBody ? ' eo-on' : ''), '看正文');
+        btnLook.type = 'button';
+        btnLook.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            d.__showBody = !d.__showBody;
+            repaintPage();
+        });
+        lookActs.appendChild(btnLook);
+
+        // 编辑只对待选开放：已采用的已经写进世界书，改这边不会同步过去，宁可不让改。
+        if (isDraft) {
+            const editing = S.editingDraftId === d.id;
+            const btnEdit = el('button', 'eo-btn eo-btn-toggle' + (editing ? ' eo-on' : ''),
+                editing ? '收起编辑' : '编辑');
+            btnEdit.type = 'button';
+            btnEdit.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (editing) {
+                    S.editingDraftId = null;
+                    S.draftEditBuf = null;
+                } else {
+                    S.editingDraftId = d.id;
+                    S.draftEditBuf = makeSceneEditBuf(d);
+                }
+                repaintPage();
+            });
+            lookActs.appendChild(btnEdit);
+            if (editing) {
+                acts.appendChild(lookActs);
+                acts.appendChild(useActs);
+                item.appendChild(acts);
+                item.appendChild(renderSceneEditBox(d));
+                return item;
+            }
+        }
+
+        if (isDraft) {
+            const btnDel = el('button', 'eo-btn', '废弃');
+            btnDel.type = 'button';
+            btnDel.addEventListener('click', async (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const ok = await askConfirm('废弃待选场景「' + d.name + '」？此操作不可撤回。');
+                if (!ok) return;
+                try {
+                    discardSceneDraft(d.id);
+                    repaintPage();
+                } catch (err) {
+                    error('废弃场景失败：' + (err && err.message || err));
+                }
+            });
+            useActs.appendChild(btnDel);
+
+            const btnUse = el('button', 'eo-btn eo-primary eo-press', '采用');
+            btnUse.type = 'button';
+            btnUse.addEventListener('click', async (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                try {
+                    await adoptSceneDraft(d.id);
+                    repaintPage();
+                } catch (err) {
+                    error('采用场景失败：' + (err && err.message || err));
+                    toast('采用失败：' + (err && err.message || err));
+                }
+            });
+            useActs.appendChild(btnUse);
+        } else {
+            const btnRevoke = el('button', 'eo-btn', '撤销');
+            btnRevoke.type = 'button';
+            btnRevoke.addEventListener('click', async (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const ok = await askConfirm('撤销「' + d.name + '」？世界书里的场景条目'
+                    + '（若链中无其他场景在用，任务条目亦一并删除）将被删去，且不可还原。');
+                if (!ok) return;
+                try {
+                    await revokeSceneDraft(d.id);
+                    repaintPage();
+                } catch (err) {
+                    error('撤销场景失败：' + (err && err.message || err));
+                    toast('撤销失败：' + (err && err.message || err));
+                }
+            });
+            useActs.appendChild(btnRevoke);
+        }
+
+        acts.appendChild(lookActs);
+        acts.appendChild(useActs);
+        item.appendChild(acts);
+
+        if (d.__showBody) {
+            const body = el('div', 'eo-draft-body');
+            const txt = el('div', 'eo-outline-text');
+            txt.textContent = buildSceneEntryContent(d.task, d.scene, d.name);
+            body.appendChild(txt);
+            item.appendChild(body);
+        }
+        return item;
+    }
     function renderGenForm(page, prefsArg) {
         const prefs = prefsArg || getDraftPrefs();
         // 2026-11-10 危晓：生成模式开关已上移到 renderGenPage 的整页最顶部，
         // 这里不再渲染，避免出现两个开关。
-        if ((prefs.__genMode || 'single') === 'chain') {
+        // 2026-12-11：加入第三档「场景」，它有自己的表单，与两种事件表单并列。
+        const mode = prefs.__genMode || 'single';
+        if (mode === 'chain') {
             renderGenChain(page, prefs);
+        } else if (mode === 'scene') {
+            renderGenScene(page, prefs);
         } else {
             renderGenSingle(page);
         }

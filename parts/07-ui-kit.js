@@ -230,6 +230,20 @@
         return box;
     }
 
+    /**
+     * 按程序设定折叠块的展开状态，并且**同步记进 openSetSections**。
+     *
+     * 2026-12-11 修：直接写 `box.open = true` 只改了当前这一个 DOM，状态集里没有这个 name，
+     * 下一次重绘 appendCollapsibleSection 又按集合把它设回 false——表现就是
+     * 「取消一个小条，整个大类自己折上了」。凡是要在代码里控制展开的，都走这个函数。
+     */
+    function setSectionOpen(box, name, open) {
+        if (!box) return box;
+        box.open = !!open;
+        if (open) openSetSections.add(name); else openSetSections.delete(name);
+        return box;
+    }
+
     // ---------- 重绘时的滚动与焦点保持（2026-11-02 C1 止血版） ----------
     // 整页重绘会把 #eo_body 整个清空重建，浏览器随之把滚动位置归零、焦点丢到 body。
     // 这里在重绘前记下「滚到哪」「焦点在哪个关键元素、光标在第几个字」，重绘后按稳定 key 找回来。

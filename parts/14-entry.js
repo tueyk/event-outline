@@ -182,5 +182,27 @@
                 return '（生成提示词出错：' + (e && e.message || e) + '）';
             }
         },
+        // 场景模式（2026-12-11）：单场景最小链路的调试与测试入口。
+        // createScene 会真的发请求，测试里别乱调；其余几个是纯函数，可直接核。
+        scene: {
+            elements: SCENE_ELEMENTS,
+            itemCount: () => SCENE_ITEM_COUNT,
+            pickedList: scenePickedList,
+            buildPrompt: buildScenePrompt,
+            buildSystemPrompt: buildSceneSystemPrompt,
+            parse: parseScene,
+            entryContent: buildSceneEntryContent,
+            taskContent: buildTaskEntryContent,
+            taskMissing: taskMissingRequired,
+            create: createScene,
+            list: listSceneDrafts,
+            listAdopted: listAdoptedScenes,
+            get: getSceneDraft,
+            discard: discardSceneDraft,
+            adopt: adoptSceneDraft,
+            revoke: revokeSceneDraft,
+            editBuf: makeSceneEditBuf,
+            save: saveSceneEdit,
+        },
     };
     init();
