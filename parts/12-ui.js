@@ -1451,6 +1451,8 @@
         const mode = prefs.__genMode || 'single';
         if (mode === 'scene') {
             renderSceneDrafts(page);
+        } else if (mode === 'npc') {
+            renderNpcDrafts(page);
         } else {
             renderGenDrafts(page, mode);
         }
@@ -1464,6 +1466,19 @@
 
         // 场景模式说场景的话，不能拿事件的状态卡套上去——
         // 原来这里不分模式，界面已经是「场景」了，状态行还在讲「当前没有进行中的事件…填好事件名和偏好」。
+        if ((prefs.__genMode || 'single') === 'npc') {
+            const box = el('div', 'eo-box');
+            const tagN = currentChatTag();
+            const draftsN = listNpcDrafts();
+            const adoptedN = listAdoptedNpcs();
+            box.textContent = (draftsN.length || adoptedN.length)
+                ? '对话：' + tagN.label + '　待选 ' + draftsN.length + ' 个'
+                    + (adoptedN.length ? '，已采用 ' + adoptedN.length + ' 个' : '')
+                : '对话：' + tagN.label + '。选好档位、填上已知的部分即可生成。生成后先进待选，满意再采用。';
+            page.appendChild(box);
+            return;
+        }
+
         if ((prefs.__genMode || 'single') === 'scene') {
             const box = el('div', 'eo-box');
             const tagS = currentChatTag();
@@ -2803,9 +2818,9 @@
         page.appendChild(el('div', 'eo-sec eo-sec-inline', '生成模式'));
         const row = el('div', 'eo-row eo-chainmode');
         const btns = {};
-        const MODES = [['single', '单事件'], ['chain', '事件链'], ['scene', '场景']];
+        const MODES = [['single', '单事件'], ['chain', '事件链'], ['scene', '场景'], ['npc', 'NPC']];
         const paint = () => {
-            for (const mk of ['single', 'chain', 'scene']) {
+            for (const mk of ['single', 'chain', 'scene', 'npc']) {
                 btns[mk].className = 'eo-btn eo-modebtn'
                     + ((prefs.__genMode || 'single') === mk ? ' eo-modebtn-on' : '');
             }
@@ -2828,6 +2843,187 @@
         page.appendChild(row);
         if (hint) page.appendChild(el('div', 'eo-hint', hint));
         return row;
+    }
+
+    /**
+     * NPC 模式的生成页（2026-12-13 危晓定）。
+     *
+     * 与场景页的差别：没有要素勾选那套。NPC 的字段就那么几条，
+     * 档位决定显示哪几条，用户能填多少填多少，空着交给模型。
+     *
+     * 表单值存在 prefs.__npcForm 里（跟着对话走），结构：
+     *   { name: ', fields: { alignMain, alignSub, motive, … } }
+     */
+    function renderGenNpc(page, prefs) {
+        if (!prefs.__npcForm || typeof prefs.__npcForm !== 'object') {
+            prefs.__npcForm = { name: '', fields: {} };
+        }
+        const nf = prefs.__npcForm;
+        if (!nf.fields || typeof nf.fields !== 'object') nf.fields = {};
+        const save = () => { persistGenForm(); };
+
+        // 2026-12-13 危晓定：取消「配角/重要」两档，页面直接从「角色」开始。
+        // 原来这里有一排档位按钮，现在字段全给，不再分档。
+
+        // ---- 字段 ----
+        page.appendChild(el('div', 'eo-sec eo-sec-inline', '角色'));
+        const wanted = npcFieldsOf(null);
+        for (const f of wanted) {
+            if (f.key === 'name') {
+                // 名字不标星：必填是从用户角度说的，指「不填就没法继续」。
+                // 名字可以留空由模型起，用户不填也能生成，所以不算必填。
+                page.appendChild(formRow('名字', inputField({
+                    value: nf.name,
+                    placeholder: '可留空，由模型起名',
+                    onCommit: v => { nf.name = v; save(); },
+                }), { hint: '留空则自动起名' }));
+                continue;
+            }
+            if (f.key === 'alignMain' || f.key === 'alignSub') {
+                renderNpcAlignRow(page, nf, f, save);
+                // 2026-12-13 危晓：副格下面放一块可折叠的九宫格解释，紧接着才是核心动机。
+                // 折着的时候只占一行，要对照再展开。
+                if (f.key === 'alignSub') renderNpcAlignNotes(page);
+                continue;
+            }
+            page.appendChild(formRow(f.label, inputField({
+                value: nf.fields[f.key] || '',
+                multi: true,
+                rows: 2,
+                placeholder: NPC_FIELD_PLACEHOLDERS[f.key] || '',
+                onCommit: v => { nf.fields[f.key] = v; save(); },
+            }), f.hint));
+        }
+
+        // ---- 生成 ----
+        const genRow = el('div', 'eo-row');
+        genRow.style.marginTop = '8px';
+        const genBtn = el('button', 'eo-btn eo-primary eo-press', '生成 NPC');
+        genBtn.type = 'button';
+        genBtn.addEventListener('click', async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            try {
+                const fields = {};
+                for (const k of Object.keys(nf.fields)) {
+                    const v = String(nf.fields[k] || '').trim();
+                    if (v) fields[k] = v;
+                }
+                await createNpc({ name: nf.name, fields });
+                repaintPage();
+            } catch (err) {
+                toast(String(err && err.message || err), { ms: 6000 });
+            }
+        });
+        genRow.appendChild(genBtn);
+        page.appendChild(genRow);
+
+        // 进度条锚点：与单事件、事件链、场景同一个写法——紧跟按钮行放一个空 div。
+        // 2026-12-13 修：这一页原先没有锚点，renderProgress 退回面板顶部，
+        // 进度条跑到整页最上面去了，看着像一直停在顶部不再往下动。
+        const ph = el('div');
+        ph.id = 'eo_progress_host';
+        page.appendChild(ph);
+        if (S.progress.steps.length) renderProgress();
+    }
+
+    /**
+     * 行事取向那一行：主格与副格两个下拉。
+     *
+     * 2026-12-13 危晓定「做成下拉框」——好处是根本选不出矛盾的组合：
+     * 副格的选项由主格推出来，只有同轴与相邻的格子。
+     */
+    function renderNpcAlignRow(page, nf, f, save) {
+        const isMain = f.key === 'alignMain';
+        const row = el('div', 'eo-row');
+        const cur = nf.fields[f.key] || '';
+
+        if (isMain) {
+            const opts = [{ value: '', label: NPC_ALIGNMENT_NONE_LABEL }]
+                .concat(NPC_ALIGNMENTS.map(a => ({ value: a.key, label: a.label })));
+            makeSelect(row, '行事取向（主）', opts, cur, (v) => {
+                nf.fields.alignMain = v;
+                // 换了主格，原来那个副格可能不再相邻，顺手清掉
+                if (nf.fields.alignSub && v
+                    && !npcAlignNeighbors(v).some(a => a.key === nf.fields.alignSub)) {
+                    nf.fields.alignSub = '';
+                }
+                save();
+                repaintPage();
+            });
+            page.appendChild(row);
+            return;
+        }
+
+        // 副格：主格没选时整个不给选
+        const mainKey = nf.fields.alignMain || '';
+        const nbrs = mainKey ? npcAlignNeighbors(mainKey) : [];
+        const opts = [{ value: '', label: mainKey ? '不填' : '先选主格' }]
+            .concat(nbrs.map(a => ({ value: a.key, label: a.label })));
+        makeSelect(row, '行事取向（副）', opts, cur, (v) => {
+            nf.fields.alignSub = v;
+            save();
+        });
+        if (!mainKey) {
+            const sel = row.querySelector('select');
+            if (sel) sel.disabled = true;
+        }
+        page.appendChild(row);
+    }
+
+    /**
+     * 九宫格说明，折起来放一块（2026-12-13 危晓定）。
+     *
+     * 位置：行事取向（副）与核心动机之间。折着时不占地方，要对照再展开。
+     * 内容取自 `NPC_ALIGNMENT_NOTES`，与九格一一对应，逐格给出关键词、典型、优点、局限。
+     */
+    function renderNpcAlignNotes(page) {
+        const box = appendCollapsibleSection(page, 'npc-align-notes', '九宫格说明');
+        const wrap = el('div', 'eo-align-notes');
+        wrap.style.padding = '4px 2px 2px';
+
+        // 2026-12-13：先给一组「怎么选」的三问，再列九格各自的解释。
+        // 起因：心里已经知道这个 NPC 要干什么（比如「在委托里对主角下手」），
+        // 但九宫格回答的是「他平时怎么做事」，两者对不上，于是选不出来。
+        // 三问把「凭感觉挑格子」换成「回答三个问题」，落格子就有据可依。
+        const howto = el('div', 'eo-align-howto');
+        howto.style.marginBottom = '10px';
+        howto.style.paddingBottom = '8px';
+        howto.style.borderBottom = '1px dashed var(--eo-line)';
+        const hh = el('div', 'eo-align-note-name', '怎么选：回答三个问题');
+        hh.style.fontWeight = '600';
+        howto.appendChild(hh);
+        const steps = [
+            '一、他会不会为了目的伤人？不会——善良一侧；不在乎——看下一问。',
+            '二、他守不守规矩、讲不讲信用？讲——守序一侧；看情况——中立；不讲——混乱一侧。',
+            '三、两问都答不上来，就选绝对中立。',
+        ];
+        for (const s of steps) {
+            const p = el('div', 'eo-hint', s);
+            p.style.marginTop = '2px';
+            p.style.lineHeight = '1.6';
+            howto.appendChild(p);
+        }
+        const tip = el('div', 'eo-hint',
+            '想不出也可以留空——按其他几栏由模型推定，生成后再改。');
+        tip.style.marginTop = '4px';
+        tip.style.fontStyle = 'italic';
+        howto.appendChild(tip);
+        wrap.appendChild(howto);
+
+        for (const note of NPC_ALIGNMENT_NOTES) {
+            const one = el('div', 'eo-align-note');
+            one.style.marginBottom = '8px';
+            const h = el('div', 'eo-align-note-name', note.name);
+            h.style.fontWeight = '600';
+            one.appendChild(h);
+            const p = el('div', 'eo-hint', note.body);
+            p.style.marginTop = '2px';
+            p.style.lineHeight = '1.6';
+            one.appendChild(p);
+            wrap.appendChild(one);
+        }
+        box.appendChild(wrap);
     }
 
     /**
@@ -3307,10 +3503,10 @@
 
         wrap.appendChild(el('div', 'eo-sec eo-sec-inline', '任务'));
         for (const f of TASK_FIELDS) {
-            wrap.appendChild(formRow(f.label + (f.required ? ' *' : ''), inputField({
+            wrap.appendChild(formRow(f.label, inputField({
                 value: buf.task[f.key] || '',
                 onCommit: v => { buf.task[f.key] = v; },
-            })));
+            }), { required: !!f.required }));
         }
 
         const row = el('div', 'eo-row');
@@ -3345,6 +3541,232 @@
     }
 
     /** 场景区：待选（草稿）与已采用两块，卡片渲染共用一份 */
+    /**
+     * NPC 模式的待选与已采用两栏（2026-12-13）。
+     *
+     * 卡片结构照着场景那套：标题行、正文开关、右侧按钮组。
+     * 差别在按钮与显示内容——NPC 没有任务条目，也没有「几条要素」这种计数。
+     */
+    function renderNpcDrafts(page) {
+        const drafts = listNpcDrafts();
+        if (drafts.length) {
+            page.appendChild(el('div', 'eo-sec eo-sec-inline', '待选 NPC'));
+            for (const d of drafts) page.appendChild(renderNpcCard(d, 'draft'));
+        }
+        const adopted = listAdoptedNpcs();
+        if (adopted.length) {
+            page.appendChild(el('div', 'eo-sec eo-sec-inline', '已采用 NPC'));
+            for (const d of adopted) page.appendChild(renderNpcCard(d, 'active'));
+        }
+    }
+
+    /**
+     * 一张 NPC 卡片。
+     *   'draft'  → 编辑 / 废弃 / 采用
+     *   'active' → 撤销（删掉世界书里那一条）
+     */
+    function renderNpcCard(d, mode) {
+        const isDraft = mode === 'draft';
+        const item = el('div', 'eo-draft');
+        const head = el('div', 'eo-draft-head');
+
+        head.appendChild(el('span', 'eo-draft-name', d.name || '未命名'));
+
+        const align = npcAlignText(d.npc);
+        const stamp = isDraft ? d.createdAt : (d.adoptedAt || d.createdAt);
+        head.appendChild(el('span', 'eo-draft-meta',
+            (align ? '　' + align : '')
+            + '　' + String(stamp || '').slice(0, 19).replace('T', ' ')));
+        if (d.missing && d.missing.length) {
+            const flag = el('span', 'eo-bad-flag', '漏写');
+            flag.title = d.missing.join('\n');
+            head.appendChild(flag);
+        }
+        item.appendChild(head);
+
+        // 摘一句概括，重要 NPC 才有
+        const oneshot = String((d.npc && d.npc.oneshot) || '').trim();
+        if (oneshot) item.appendChild(el('div', 'eo-draft-brief', oneshot));
+
+        const acts = el('div', 'eo-draft-acts');
+        const lookActs = el('div', 'eo-draft-acts-look');
+        const useActs = el('div', 'eo-draft-acts-use');
+
+        const btnLook = el('button', 'eo-btn eo-btn-toggle' + (d.__showBody ? ' eo-on' : ''), '看正文');
+        btnLook.type = 'button';
+        btnLook.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            d.__showBody = !d.__showBody;
+            repaintPage();
+        });
+        lookActs.appendChild(btnLook);
+
+        if (isDraft) {
+            const btnEdit = el('button', 'eo-btn eo-btn-toggle' + (d.__editing ? ' eo-on' : ''), '编辑');
+            btnEdit.type = 'button';
+            btnEdit.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                d.__editing = !d.__editing;
+                if (d.__editing) d.__editBuf = null;
+                repaintPage();
+            });
+            lookActs.appendChild(btnEdit);
+
+            const btnDrop = el('button', 'eo-btn', '废弃');
+            btnDrop.type = 'button';
+            btnDrop.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                try {
+                    discardNpcDraft(d.id);
+                    repaintPage();
+                } catch (err) {
+                    toast(String(err && err.message || err), { ms: 5000 });
+                }
+            });
+            useActs.appendChild(btnDrop);
+
+            const btnAdopt = el('button', 'eo-btn eo-primary eo-press', '采用');
+            btnAdopt.type = 'button';
+            btnAdopt.addEventListener('click', async (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                try {
+                    await adoptNpcDraft(d.id);
+                    repaintPage();
+                } catch (err) {
+                    toast(String(err && err.message || err), { ms: 6000 });
+                }
+            });
+            useActs.appendChild(btnAdopt);
+        } else {
+            const btnRevoke = el('button', 'eo-btn', '撤销');
+            btnRevoke.type = 'button';
+            btnRevoke.title = '删掉世界书里这一条，记录一并移除';
+            btnRevoke.addEventListener('click', async (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                try {
+                    await revokeNpcDraft(d.id);
+                    repaintPage();
+                } catch (err) {
+                    toast(String(err && err.message || err), { ms: 6000 });
+                }
+            });
+            useActs.appendChild(btnRevoke);
+        }
+
+        acts.appendChild(lookActs);
+        acts.appendChild(useActs);
+        item.appendChild(acts);
+
+        if (d.__showBody) {
+            const body = el('div', 'eo-draft-body');
+            const pre = el('div', 'eo-outline-text');
+            pre.textContent = buildNpcEntryContent(d.npc);
+            body.appendChild(pre);
+            item.appendChild(body);
+        }
+
+        if (isDraft && d.__editing) {
+            item.appendChild(renderNpcEditBox(d));
+        }
+
+        return item;
+    }
+
+    /** 待选 NPC 的编辑框：逐字段给输入框，行事取向照旧用下拉 */
+    function renderNpcEditBox(d) {
+
+        if (!d.__editBuf || typeof d.__editBuf !== 'object') {
+            const buf = {};
+            for (const f of npcFieldsOf(null)) {
+                buf[f.key] = String((d.npc && d.npc[f.key]) || '');
+            }
+            d.__editBuf = buf;
+        }
+        const buf = d.__editBuf;
+        const wrap = el('div', 'eo-draft-body eo-draft-edit');
+        wrap.appendChild(el('div', 'eo-hint', '所改者为这一份待选稿，采用之后方写入世界书。'));
+
+        for (const f of npcFieldsOf(null)) {
+            if (f.key === 'alignMain' || f.key === 'alignSub') {
+                const row = el('div', 'eo-row');
+                if (f.key === 'alignMain') {
+                    const opts = [{ value: '', label: NPC_ALIGNMENT_NONE_LABEL }]
+                        .concat(NPC_ALIGNMENTS.map(a => ({ value: a.key, label: a.label })));
+                    makeSelect(row, f.label, opts, buf.alignMain || '', (v) => {
+                        buf.alignMain = v;
+                        if (buf.alignSub && v && !npcAlignNeighbors(v).some(a => a.key === buf.alignSub)) {
+                            buf.alignSub = '';
+                        }
+                        repaintPage();
+                    }, f.hint);
+                } else {
+                    const mainKey = buf.alignMain || '';
+                    const nbrs = mainKey ? npcAlignNeighbors(mainKey) : [];
+                    const opts = [{ value: '', label: mainKey ? '不填' : '先选主格' }]
+                        .concat(nbrs.map(a => ({ value: a.key, label: a.label })));
+                    const sel = makeSelect(row, f.label, opts, buf.alignSub || '', (v) => {
+                        buf.alignSub = v;
+                    }, f.hint);
+                    if (!mainKey) sel.disabled = true;
+                }
+                wrap.appendChild(row);
+                continue;
+            }
+
+            const value = f.key === 'name' ? (d.name || '') : (buf[f.key] || '');
+            wrap.appendChild(formRow(f.label, inputField({
+                value,
+                multi: true,
+                rows: 1,
+                onCommit: (v) => {
+                    if (f.key === 'name') buf.name = v;
+                    else buf[f.key] = v;
+                },
+            }), { hint: f.hint }));
+        }
+
+        const rowBtns = el('div', 'eo-row');
+        rowBtns.style.marginTop = '8px';
+        const btnSave = el('button', 'eo-btn eo-primary eo-press', '保存修改');
+        btnSave.type = 'button';
+        btnSave.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            try {
+                // 名字那一栏单独处理：它既在 buf 里、也是 draft.name
+                const patch = Object.assign({}, buf);
+                patch.name = buf.name || d.name;
+                saveNpcEdit(d.id, patch);
+                d.__editing = false;
+                d.__editBuf = null;
+                toast('已保存');
+                repaintPage();
+            } catch (err) {
+                toast(String(err && err.message || err), { ms: 6000 });
+            }
+        });
+        rowBtns.appendChild(btnSave);
+
+        const btnCancel = el('button', 'eo-btn', '放弃修改');
+        btnCancel.type = 'button';
+        btnCancel.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            d.__editing = false;
+            d.__editBuf = null;
+            repaintPage();
+        });
+        rowBtns.appendChild(btnCancel);
+        wrap.appendChild(rowBtns);
+
+        return wrap;
+    }
+
     function renderSceneDrafts(page) {
         const drafts = listSceneDrafts();
         if (drafts.length) {
@@ -3499,6 +3921,8 @@
             renderGenChain(page, prefs);
         } else if (mode === 'scene') {
             renderGenScene(page, prefs);
+        } else if (mode === 'npc') {
+            renderGenNpc(page, prefs);
         } else {
             renderGenSingle(page);
         }

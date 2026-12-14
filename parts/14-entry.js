@@ -204,5 +204,66 @@
             editBuf: makeSceneEditBuf,
             save: saveSceneEdit,
         },
+        // NPC 模式（2026-12-13）：调试与测试入口。
+        // 与 scene 同一个写法：会真发请求的只有 create，其余纯函数可直接调。
+        npc: {
+            fields: NPC_FIELDS,
+            alignments: NPC_ALIGNMENTS,
+            alignNeighbors: npcAlignNeighbors,
+            placeholders: NPC_FIELD_PLACEHOLDERS,
+            buildPrompt: buildNpcPrompt,
+            buildSystemPrompt: buildNpcSystemPrompt,
+            parse: parseNpc,
+            entryContent: buildNpcEntryContent,
+            expand: npcExpandForPrompt,
+            create: createNpc,
+            list: listNpcDrafts,
+            listAdopted: listAdoptedNpcs,
+            get: getNpcDraft,
+            discard: discardNpcDraft,
+            adopt: adoptNpcDraft,
+            revoke: revokeNpcDraft,
+            save: saveNpcEdit,
+            // 量提示词用的只读入口：按当前设置与上下文，拼一份和真实生成时
+            // 一模一样的提示词，并给出各段字数。
+            //
+            // 2026-12-13 加：查「哪些语料进了 NPC 提示词、有没有多余的」时，
+            // 光看代码猜不准——上下文是 gatherContext 拼的，里面好几处按设置分流。
+            // 这个入口不改任何状态，也不发请求，只把结果吐出来。
+            promptDump: async (opts) => {
+                const o = opts || {};
+                const context = ctx();
+                if (!context) return { error: '未取到酒馆上下文' };
+                // 与 createNpc 用同一组裁剪，否则量出来的不是真实发出去的那份
+                const ctxParts = await gatherContext(null, { eventName: o.name || '' }, {
+                    skipStateTables: true,
+                    floors: 2,
+                    skipProperNounRule: true,
+                });
+                const ctxText = buildOutlineContextText(ctxParts, null, { skipProperNounRule: true });
+                const sysPrompt = buildNpcSystemPrompt();
+                const userPrompt = buildNpcPrompt({
+                    name: o.name,
+                    fields: o.fields || {},
+                    ctxText,
+                });
+                const seg = (label, text) => ({ label, chars: String(text || '').length });
+                return {
+                    total: String(sysPrompt).length + String(userPrompt).length,
+                    systemChars: String(sysPrompt).length,
+                    userChars: String(userPrompt).length,
+                    segments: [
+                        seg('状态表', ctxParts.stateTables),
+                        seg('纪要概览', ctxParts.jiyaoList),
+                        seg('纪要正文', ctxParts.jiyaoDetail),
+                        seg('最近剧情', ctxParts.recentChat),
+                        seg('世界书', ctxParts.worldBook),
+                        seg('上下文合计', ctxText),
+                    ],
+                    systemPrompt: sysPrompt,
+                    userPrompt: userPrompt,
+                };
+            },
+        },
     };
     init();

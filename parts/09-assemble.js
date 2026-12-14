@@ -265,8 +265,22 @@
         return lines.join('\n');
     }
 
-    /** 收集上下文三个部分 */
-    async function gatherContext(event, prefs) {
+    /**
+     * 收集上下文三个部分。
+     *
+     * @param {object|null} event 当前事件（可为空）
+     * @param {object} prefs      生成参数，用于抽专名进语料
+     * @param {object} [opts]     本轮取用的裁剪开关（2026-12-13 加，为 NPC 生成而设）
+     *   - skipStateTables   true 表示不带「当前状态」那几张表
+     *   - floors            覆盖设置里的最近楼层数
+     *   - skipProperNounRule true 表示不带上下文末尾那段【地名与专名】规则
+     *
+     *   事件与场景沿用原行为（不传 opts 即一切照旧）；只有 NPC 生成用这套裁剪，
+     *   理由见 `16-npc.js` 里 createNpc 的注释：NPC 是静态档案，
+     *   状态表讲的是主角此刻如何、地名规则约束的是地名，两者都与「这人是谁」无关。
+     */
+    async function gatherContext(event, prefs, opts) {
+        const o = opts || {};
         const s = getSettings();
         const resolved = resolveAdapter();
         debug(`拼装上下文：适配器=${resolved.adapter.id}，降级=${!!resolved.degraded}`);
@@ -282,6 +296,8 @@
             recentChat: '',
             adapterId: resolved.adapter.id,
             worldBookInfo: null,
+            // 体检用：记下这一轮实际用了什么裁法，调用方拼完提示词可以核对
+            __opts: { skipStateTables: !!o.skipStateTables, floors: o.floors, skipProperNounRule: !!o.skipProperNounRule },
         };
 
         // 扫描语料：事件名 / 框架提示 / 目的 三项不依赖异步，先算好。
@@ -397,7 +413,11 @@
                 // 专名从状态表里抽（人名、地点），角色表按它筛行、纪要按它加权（2026-11-22）
                 const proper = collectProperNouns(sheets);
                 const packed = packJiyaoForEvent(event, () => ({
-                    state: buildStateTablesText(sheets, corpusParts),
+                    // 2026-12-13：NPC 生成不带状态表。那几张表写的是主角此刻在哪、
+                    // 身上多少钱、当前任务做到哪一步，与「这个人是谁」无关。
+                    state: o.skipStateTables
+                        ? { text: '', tables: [], charFilter: null }
+                        : buildStateTablesText(sheets, corpusParts),
                     jy: buildJiyaoContext(rows, { shujukuMode, corpusParts, proper }),
                 }));
                 const state = packed.state;
@@ -451,7 +471,8 @@
 
         // 第三层：最近楼层
         // 读楼也走同一套规整：手改过设置文件、存了个 0 或 9999，这里也要收在 1..100
-        const floors = clampFloors(s.memory.recentFloors);
+        // 2026-12-13：调用方可用 opts.floors 覆盖（NPC 生成只要 2 楼）。
+        const floors = clampFloors(o.floors != null ? o.floors : s.memory.recentFloors);
         const narration = !!(s.memory && s.memory.narrationMode);
         step(narration ? `读取最近 ${floors} 楼（转述模式，只取 AI 楼）` : `读取最近 ${floors} 楼`);
         // 2026-12-08：读层之前先看信号，这是最后一段耗时步骤

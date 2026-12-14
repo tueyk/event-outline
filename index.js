@@ -4344,6 +4344,201 @@
     const SCENE_CHAIN_COUNT_CHOICES = CHAIN_NODE_CHOICES.slice();
     const SCENE_CHAIN_COUNT_DEFAULT = CHAIN_NODE_DEFAULT;
 
+    // ==================== NPC 模式（2026-12-13 危晓定）====================
+    //
+    // 第四个生成模式，与单事件、事件链、场景并列。生成的 NPC 走「待选 → 采用 → 写世界书」，
+    // 与场景同一条链路；采用后可被「任务」与「场景」两处引用（2026-12-13 定：先做这两处）。
+    //
+    // 字段依据外部资料 `05_讨论/20261213-1247-危晓-NPC构建模板参考/`。资料给三层：
+    //   重要 NPC 六项 / 中间层（配角）三项 / 路人只写标签与反应规则。
+    // 本模式的落法（2026-12-13 逐条裁定）：
+    //   - 路人**不进**本模式，仍是场景要素之一（`SCENE_ELEMENTS` 的 npc 项），保持三条。
+    //   - 配角三项、重要五项；重要多的两项是「破格点」与「一句话概括」。
+    //   - 资料第六项「对玩家/委托的态度」**砍掉**——它问的是「主角来了会怎样」，
+    //     与当初删场景 NPC「初始态度」同一个理由；场景不认识主角，写了没法检验。
+    //   - 资料第七类「桌上速演三句」**不要**——那是正文模型自己会写的，写死在档案里反而绑住它。
+
+    /** NPC 条目名前缀。等级不进名字：以后配角升成重要角色，条目不必改名 */
+    const NPC_PREFIX = 'event-outline｜NPC｜';
+
+    // 2026-12-13 危晓定：取消「配角/重要」两档，字段全给。
+    // 原来这里有一张 NPC_TIERS 表，现在不用了——档位既不影响字段，也不影响命名，
+    // 留着只会让人以为还有两条分支。历史草稿里若存了 tier，读的时候忽略即可。
+
+    /**
+     * 九宫格行事取向。
+     *
+     * 2026-12-13 危晓定：**这是扩展自己的设计，不看角色卡里有没有**。
+     * 所以这里的九格是固定的，与任何角色卡的设定无关。
+     *
+     * 顺序按「守序→混乱」为行、「善良→邪恶」为列排，与常见的九宫格画法一致。
+     * `axis` 用于判断副格是否允许：资料警告过「守序 + 混乱硬配会自相矛盾」，
+     * 所以副格只能选与主格**同轴或相邻**的格子（见 `npcAlignNeighbors`）。
+     */
+    const NPC_ALIGNMENTS = [
+        { key: 'lg', label: '守序善良', law: 0, good: 0 },
+        { key: 'ng', label: '中立善良', law: 1, good: 0 },
+        { key: 'cg', label: '混乱善良', law: 2, good: 0 },
+        { key: 'ln', label: '守序中立', law: 0, good: 1 },
+        { key: 'n', label: '绝对中立', law: 1, good: 1 },
+        { key: 'cn', label: '混乱中立', law: 2, good: 1 },
+        { key: 'le', label: '守序邪恶', law: 0, good: 2 },
+        { key: 'ne', label: '中立邪恶', law: 1, good: 2 },
+        { key: 'ce', label: '混乱邪恶', law: 2, good: 2 },
+    ];
+
+    const NPC_ALIGNMENT_NONE = '';
+    const NPC_ALIGNMENT_NONE_LABEL = '不填';
+
+    /**
+     * 九格各自的解释，生成页里折起来放一块，供用户选阵营时对照。
+     *
+     * 2026-12-13 危晓给的原文，逐格照录（关键词、典型形象、优点、局限）。
+     * 与 `NPC_ALIGNMENTS` 的 key 一一对应；顺序沿用上面那张表的顺序（善良在上、邪恶在下）。
+     * 这一段只用于界面显示，不进提示词——提示词里只让模型从九个中文名里选一个。
+     */
+    const NPC_ALIGNMENT_NOTES = [
+        {
+            key: 'lg', name: '守序善良（Lawful Good）',
+            body: '关键词：规则 + 利他。相信通过正当规则和秩序去保护他人、维护公义。典型形象是遵纪守法、有荣誉感的骑士或执法者。优点是可靠、有原则；局限是有时显得教条，可能为了"程序正确"牺牲灵活变通。',
+        },
+        {
+            key: 'ng', name: '中立善良（Neutral Good）',
+            body: '关键词：善意优先，规则其次。愿意帮助别人，但不把守规则或反规则当成核心信条。规则有用就用，碍事就绕。优点是务实、有同情心；局限是立场不够鲜明，容易被两边拉扯。',
+        },
+        {
+            key: 'cg', name: '混乱善良（Chaotic Good）',
+            body: '关键词：自由 + 利他。有强烈的正义感和同情心，但讨厌被规矩束缚，常以个人方式行善。典型是侠盗、反叛者。优点是灵活、有温度；局限是可能不守程序、好心办坏事，或与体制冲突。',
+        },
+        {
+            key: 'ln', name: '守序中立（Lawful Neutral）',
+            body: '关键词：秩序本身即价值。重视规则、传统、契约和稳定，不特别偏向善或恶。典型是严格按章程办事的官员、法官、士兵。优点是稳定可预期；局限是可能冷漠，把规则置于人之上。',
+        },
+        {
+            key: 'n', name: '绝对中立（True Neutral）',
+            body: '关键词：平衡与不站队。不主动偏向守序/混乱或善/恶，常表现为随大流、明哲保身，或刻意维持平衡。优点是中立客观、少惹事；局限是可能显得没原则、缺乏驱动力。',
+        },
+        {
+            key: 'cn', name: '混乱中立（Chaotic Neutral）',
+            body: '关键词：自由至上，随性而为。极度重视个人自由，不愿被规则约束，但也没有固定害人或助人的立场。行为难以预测，常被形容为"我行我素""看心情"。优点是独立、不受束缚；局限是不可靠、难合作。',
+        },
+        {
+            key: 'le', name: '守序邪恶（Lawful Evil）',
+            body: '关键词：用规则作恶。在秩序框架内谋取私利，利用法律、制度、契约压迫他人，但通常不公然破坏体系。典型是精于算计的暴君、腐败官僚、契约恶魔。优点是自律、有章法；局限是冷酷、剥削性强。',
+        },
+        {
+            key: 'ne', name: '中立邪恶（Neutral Evil）',
+            body: '关键词：纯粹自利，不忌手段。不太在乎规则，也不以制造混乱为目的，核心是"对自己有利"。典型是自私的佣兵、投机者、冷血罪犯。优点是务实；局限是缺乏底线、难以信任。',
+        },
+        {
+            key: 'ce', name: '混乱邪恶（Chaotic Evil）',
+            body: '关键词：随心所欲地破坏。既蔑视规则，也漠视他人，常以暴力、混乱、满足私欲为乐。典型是疯狂破坏者、无差别作恶者。优点是难以预测；局限是几乎无法长期合作，通常被视为最危险的一格。',
+        },
+    ];
+
+    /**
+     * 主格允许的副格：同轴或相邻（含主格本身之外的其余八格中，与主格在任一轴上相差不超过 1）。
+     * 资料原文：「副格最好选同轴或相邻轴：别搞『守序+混乱』硬配，容易自相矛盾。」
+     */
+    function npcAlignNeighbors(mainKey) {
+        const main = NPC_ALIGNMENTS.find(a => a.key === mainKey);
+        if (!main) return [];
+        return NPC_ALIGNMENTS.filter(a => a.key !== mainKey
+            && Math.abs(a.law - main.law) <= 1 && Math.abs(a.good - main.good) <= 1);
+    }
+
+    function npcAlignLabel(key) {
+        if (!key) return '';
+        const a = NPC_ALIGNMENTS.find(x => x.key === key);
+        return a ? a.label : '';
+    }
+
+    /**
+     * NPC 字段。
+     *
+     * 2026-12-13 危晓定：**不再分配角与重要两档**，字段全给。理由：
+     *   · 两档的差别只有「破格点」与「为人」两条，为此多一套分支不划算；
+     *   · 等级会变——今天觉得是跑腿的，写几次成了关键人物，两档就得重生成一遍；
+     *   · 这两条本就该写：没有破格点的配角永远只是功能，有了才活。
+     * 想写得简短，在生成时把握即可，不必靠砍字段。
+     *
+     * 顺序（2026-12-13 危晓定）：先认人（名字、身份、为人），再定取向与所求。
+     *
+     * 除两条下拉（`control` 非空）外，其余与场景要素同构：`key/label/hint`。
+     */
+    const NPC_FIELDS = [
+        {
+            key: 'name', label: '名字', title: true,
+            hint: '可留空由模型起；起完可改',
+        },
+        {
+            key: 'identity', label: '身份',
+            hint: '名字之外的：性别、年龄、职业、来历一类，一句写完',
+        },
+        {
+            key: 'oneshot', label: '为人',
+            hint: '一句话说他的性子，与身份相对：一个答「他是干什么的」，一个答「他这人怎么样」',
+        },
+        {
+            key: 'alignMain', label: '行事取向（主）',
+            hint: '九格中取一格，定基调', control: 'alignMain',
+        },
+        {
+            key: 'alignSub', label: '行事取向（副）',
+            hint: '可留空；只能选与主格同轴或相邻的格子', control: 'alignSub',
+        },
+        {
+            key: 'motive', label: '核心动机',
+            hint: '他长期追求什么；一个主动机加一个次要动机，别堆太多',
+        },
+        {
+            key: 'bottomline', label: '底线与禁忌',
+            // 2026-12-13：去掉「什么条件下会破例」——那句归破格点。
+            // 两栏原来都问破例，模型就把答案写进先出现的这一栏，破格点反而空着。
+            hint: '绝不会做什么。这一项决定别人能不能信他',
+        },
+        {
+            key: 'breaking', label: '破格点',
+            hint: '什么情况下他会偏离自己一贯的取向；这是剧情张力所在',
+        },
+    ];
+
+    /** 某档位下的字段（顺序即界面顺序） */
+    function npcFieldsOf(tier) {
+        // 2026-12-13：不再分档，一律全给。tier 参数保留着，旧调用方不必全改；
+        // 传什么都不影响结果，这样旧草稿里的 tier 字段也不会导致读不出字段。
+        return NPC_FIELDS.slice();
+    }
+
+    /**
+     * NPC 必填项。
+     *
+     * 2026-12-13 危晓：**行事取向不再是必填**。你心里常有「这个 NPC 要干什么」，
+     * 但九宫格回答的是「他平时怎么做事」，两者不是一回事——想得出剧情、选不出格子很常见。
+     * 所以留空即可，让模型从身份、为人、动机里推一个，推完再改。
+     */
+    const NPC_REQUIRED_KEYS = ['name'];
+
+    /**
+     * 各栏的占位提示，灰色显示、填了字就消失（2026-12-13 危晓：这两栏不知从何下手）。
+     *
+     * 只给最容易卡住的两栏写——「核心动机」与「底线与禁忌」。
+     * 写法是「问自己一句 + 几个能直接照着改的例子」，不给抽象定义：
+     * 抽象定义（如「他追求什么」）看着懂，落笔仍然写不出具体内容。
+     */
+    const NPC_FIELD_PLACEHOLDERS = {
+        identity: '名字之外的都写在这里：性别、年龄、职业、来历。'
+            + '\n例：女，四十上下，镇上唯一的铁匠，左手少了三根指头',
+        oneshot: '一句话说他的性子，别复述身份。'
+            + '\n例：嘴上不留情，手上从不糊弄活儿',
+        motive: '问自己：他眼下正在忙哪一件事？做不成会怎样？'
+            + '\n例：攒够钱赎回被债主扣住的女儿；做不成，女儿就没了',
+        bottomline: '问自己：什么事他绝不干？给多少钱都不做？'
+            + '\n例：不接屠村的单，不卖队友',
+        breaking: '问自己：什么情况下他会违背自己一贯的取向？'
+            + '\n例：平时守契约，但若雇主害死他的队友，他会毁约报复',
+    };
+
     // ==================== 1. 状态 ====================
     // 界面的可变状态只有这一个对象（评审 B2，2026-11-02 收口）。
     // 新增状态一律加在这里，别在文件各处分头 let——分头写过一次就散成十几处，
@@ -7657,7 +7852,18 @@
     function formRow(label, control, opt) {
         const o = opt || {};
         const row = el('div', 'eo-row');
-        if (label) row.appendChild(el('label', null, label));
+        if (label) {
+            const lab = el('label', null, label);
+            // 2026-12-13 危晓：必填项标红色星号，与提交申请单那排字段同一个写法。
+            if (o.required) {
+                const star = el('span', null, '*');
+                star.style.color = 'var(--eo-danger)';
+                star.style.marginLeft = '1px';
+                lab.appendChild(star);
+                lab.title = '必填';
+            }
+            row.appendChild(lab);
+        }
         row.appendChild(control);
         if (o.help) attachHelp(row, o.help);
         if (o.hint) row.appendChild(el('span', 'eo-hint', o.hint));
@@ -10893,7 +11099,8 @@
         return skel;
     }
 
-    function buildOutlineContextText(ctxParts, extraLines) {
+    function buildOutlineContextText(ctxParts, extraLines, opts) {
+        const o = opts || {};
         const parts = [];
         // 2026-11-22 二期：状态表排在纪要之前（需求 §7.4 的固定顺序：状态表 → 目录 → 命中正文）
         if (ctxParts.stateTables) {
@@ -10918,7 +11125,10 @@
         // 真机：楼 1 的 E 级单写着「东边桦木沟」，结果链骨架、节点走向、节点事件全叫了「桦木沟」。
         // 专名一旦出现在上下文里，最省事的做法就是抓它，所以这条必须写进上下文段本身——
         // 三个入口（链骨架 / 链节点 / 单事件）共用这一份，写一次全覆盖。
-        if (parts.length) {
+        //
+        // 2026-12-13：opts.skipProperNounRule 可跳过（NPC 生成用）。
+        // 这段约束的是地名，NPC 档案里不写地名，带上只是白占一段。
+        if (parts.length && !o.skipProperNounRule) {
             parts.push('【地名与专名】');
             parts.push('上面剧情里出现过的地名、村名、人名，只有用户在本次要求里明确说要用、'
                 + '或本次剧情确实就发生在那里时方可沿用；需新地点时，请自行命名，'
@@ -11309,8 +11519,22 @@
         return lines.join('\n');
     }
 
-    /** 收集上下文三个部分 */
-    async function gatherContext(event, prefs) {
+    /**
+     * 收集上下文三个部分。
+     *
+     * @param {object|null} event 当前事件（可为空）
+     * @param {object} prefs      生成参数，用于抽专名进语料
+     * @param {object} [opts]     本轮取用的裁剪开关（2026-12-13 加，为 NPC 生成而设）
+     *   - skipStateTables   true 表示不带「当前状态」那几张表
+     *   - floors            覆盖设置里的最近楼层数
+     *   - skipProperNounRule true 表示不带上下文末尾那段【地名与专名】规则
+     *
+     *   事件与场景沿用原行为（不传 opts 即一切照旧）；只有 NPC 生成用这套裁剪，
+     *   理由见 `16-npc.js` 里 createNpc 的注释：NPC 是静态档案，
+     *   状态表讲的是主角此刻如何、地名规则约束的是地名，两者都与「这人是谁」无关。
+     */
+    async function gatherContext(event, prefs, opts) {
+        const o = opts || {};
         const s = getSettings();
         const resolved = resolveAdapter();
         debug(`拼装上下文：适配器=${resolved.adapter.id}，降级=${!!resolved.degraded}`);
@@ -11326,6 +11550,8 @@
             recentChat: '',
             adapterId: resolved.adapter.id,
             worldBookInfo: null,
+            // 体检用：记下这一轮实际用了什么裁法，调用方拼完提示词可以核对
+            __opts: { skipStateTables: !!o.skipStateTables, floors: o.floors, skipProperNounRule: !!o.skipProperNounRule },
         };
 
         // 扫描语料：事件名 / 框架提示 / 目的 三项不依赖异步，先算好。
@@ -11441,7 +11667,11 @@
                 // 专名从状态表里抽（人名、地点），角色表按它筛行、纪要按它加权（2026-11-22）
                 const proper = collectProperNouns(sheets);
                 const packed = packJiyaoForEvent(event, () => ({
-                    state: buildStateTablesText(sheets, corpusParts),
+                    // 2026-12-13：NPC 生成不带状态表。那几张表写的是主角此刻在哪、
+                    // 身上多少钱、当前任务做到哪一步，与「这个人是谁」无关。
+                    state: o.skipStateTables
+                        ? { text: '', tables: [], charFilter: null }
+                        : buildStateTablesText(sheets, corpusParts),
                     jy: buildJiyaoContext(rows, { shujukuMode, corpusParts, proper }),
                 }));
                 const state = packed.state;
@@ -11495,7 +11725,8 @@
 
         // 第三层：最近楼层
         // 读楼也走同一套规整：手改过设置文件、存了个 0 或 9999，这里也要收在 1..100
-        const floors = clampFloors(s.memory.recentFloors);
+        // 2026-12-13：调用方可用 opts.floors 覆盖（NPC 生成只要 2 楼）。
+        const floors = clampFloors(o.floors != null ? o.floors : s.memory.recentFloors);
         const narration = !!(s.memory && s.memory.narrationMode);
         step(narration ? `读取最近 ${floors} 楼（转述模式，只取 AI 楼）` : `读取最近 ${floors} 楼`);
         // 2026-12-08：读层之前先看信号，这是最后一段耗时步骤
@@ -19278,6 +19509,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         const mode = prefs.__genMode || 'single';
         if (mode === 'scene') {
             renderSceneDrafts(page);
+        } else if (mode === 'npc') {
+            renderNpcDrafts(page);
         } else {
             renderGenDrafts(page, mode);
         }
@@ -19291,6 +19524,19 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
 
         // 场景模式说场景的话，不能拿事件的状态卡套上去——
         // 原来这里不分模式，界面已经是「场景」了，状态行还在讲「当前没有进行中的事件…填好事件名和偏好」。
+        if ((prefs.__genMode || 'single') === 'npc') {
+            const box = el('div', 'eo-box');
+            const tagN = currentChatTag();
+            const draftsN = listNpcDrafts();
+            const adoptedN = listAdoptedNpcs();
+            box.textContent = (draftsN.length || adoptedN.length)
+                ? '对话：' + tagN.label + '　待选 ' + draftsN.length + ' 个'
+                    + (adoptedN.length ? '，已采用 ' + adoptedN.length + ' 个' : '')
+                : '对话：' + tagN.label + '。选好档位、填上已知的部分即可生成。生成后先进待选，满意再采用。';
+            page.appendChild(box);
+            return;
+        }
+
         if ((prefs.__genMode || 'single') === 'scene') {
             const box = el('div', 'eo-box');
             const tagS = currentChatTag();
@@ -20630,9 +20876,9 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         page.appendChild(el('div', 'eo-sec eo-sec-inline', '生成模式'));
         const row = el('div', 'eo-row eo-chainmode');
         const btns = {};
-        const MODES = [['single', '单事件'], ['chain', '事件链'], ['scene', '场景']];
+        const MODES = [['single', '单事件'], ['chain', '事件链'], ['scene', '场景'], ['npc', 'NPC']];
         const paint = () => {
-            for (const mk of ['single', 'chain', 'scene']) {
+            for (const mk of ['single', 'chain', 'scene', 'npc']) {
                 btns[mk].className = 'eo-btn eo-modebtn'
                     + ((prefs.__genMode || 'single') === mk ? ' eo-modebtn-on' : '');
             }
@@ -20655,6 +20901,187 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         page.appendChild(row);
         if (hint) page.appendChild(el('div', 'eo-hint', hint));
         return row;
+    }
+
+    /**
+     * NPC 模式的生成页（2026-12-13 危晓定）。
+     *
+     * 与场景页的差别：没有要素勾选那套。NPC 的字段就那么几条，
+     * 档位决定显示哪几条，用户能填多少填多少，空着交给模型。
+     *
+     * 表单值存在 prefs.__npcForm 里（跟着对话走），结构：
+     *   { name: ', fields: { alignMain, alignSub, motive, … } }
+     */
+    function renderGenNpc(page, prefs) {
+        if (!prefs.__npcForm || typeof prefs.__npcForm !== 'object') {
+            prefs.__npcForm = { name: '', fields: {} };
+        }
+        const nf = prefs.__npcForm;
+        if (!nf.fields || typeof nf.fields !== 'object') nf.fields = {};
+        const save = () => { persistGenForm(); };
+
+        // 2026-12-13 危晓定：取消「配角/重要」两档，页面直接从「角色」开始。
+        // 原来这里有一排档位按钮，现在字段全给，不再分档。
+
+        // ---- 字段 ----
+        page.appendChild(el('div', 'eo-sec eo-sec-inline', '角色'));
+        const wanted = npcFieldsOf(null);
+        for (const f of wanted) {
+            if (f.key === 'name') {
+                // 名字不标星：必填是从用户角度说的，指「不填就没法继续」。
+                // 名字可以留空由模型起，用户不填也能生成，所以不算必填。
+                page.appendChild(formRow('名字', inputField({
+                    value: nf.name,
+                    placeholder: '可留空，由模型起名',
+                    onCommit: v => { nf.name = v; save(); },
+                }), { hint: '留空则自动起名' }));
+                continue;
+            }
+            if (f.key === 'alignMain' || f.key === 'alignSub') {
+                renderNpcAlignRow(page, nf, f, save);
+                // 2026-12-13 危晓：副格下面放一块可折叠的九宫格解释，紧接着才是核心动机。
+                // 折着的时候只占一行，要对照再展开。
+                if (f.key === 'alignSub') renderNpcAlignNotes(page);
+                continue;
+            }
+            page.appendChild(formRow(f.label, inputField({
+                value: nf.fields[f.key] || '',
+                multi: true,
+                rows: 2,
+                placeholder: NPC_FIELD_PLACEHOLDERS[f.key] || '',
+                onCommit: v => { nf.fields[f.key] = v; save(); },
+            }), f.hint));
+        }
+
+        // ---- 生成 ----
+        const genRow = el('div', 'eo-row');
+        genRow.style.marginTop = '8px';
+        const genBtn = el('button', 'eo-btn eo-primary eo-press', '生成 NPC');
+        genBtn.type = 'button';
+        genBtn.addEventListener('click', async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            try {
+                const fields = {};
+                for (const k of Object.keys(nf.fields)) {
+                    const v = String(nf.fields[k] || '').trim();
+                    if (v) fields[k] = v;
+                }
+                await createNpc({ name: nf.name, fields });
+                repaintPage();
+            } catch (err) {
+                toast(String(err && err.message || err), { ms: 6000 });
+            }
+        });
+        genRow.appendChild(genBtn);
+        page.appendChild(genRow);
+
+        // 进度条锚点：与单事件、事件链、场景同一个写法——紧跟按钮行放一个空 div。
+        // 2026-12-13 修：这一页原先没有锚点，renderProgress 退回面板顶部，
+        // 进度条跑到整页最上面去了，看着像一直停在顶部不再往下动。
+        const ph = el('div');
+        ph.id = 'eo_progress_host';
+        page.appendChild(ph);
+        if (S.progress.steps.length) renderProgress();
+    }
+
+    /**
+     * 行事取向那一行：主格与副格两个下拉。
+     *
+     * 2026-12-13 危晓定「做成下拉框」——好处是根本选不出矛盾的组合：
+     * 副格的选项由主格推出来，只有同轴与相邻的格子。
+     */
+    function renderNpcAlignRow(page, nf, f, save) {
+        const isMain = f.key === 'alignMain';
+        const row = el('div', 'eo-row');
+        const cur = nf.fields[f.key] || '';
+
+        if (isMain) {
+            const opts = [{ value: '', label: NPC_ALIGNMENT_NONE_LABEL }]
+                .concat(NPC_ALIGNMENTS.map(a => ({ value: a.key, label: a.label })));
+            makeSelect(row, '行事取向（主）', opts, cur, (v) => {
+                nf.fields.alignMain = v;
+                // 换了主格，原来那个副格可能不再相邻，顺手清掉
+                if (nf.fields.alignSub && v
+                    && !npcAlignNeighbors(v).some(a => a.key === nf.fields.alignSub)) {
+                    nf.fields.alignSub = '';
+                }
+                save();
+                repaintPage();
+            });
+            page.appendChild(row);
+            return;
+        }
+
+        // 副格：主格没选时整个不给选
+        const mainKey = nf.fields.alignMain || '';
+        const nbrs = mainKey ? npcAlignNeighbors(mainKey) : [];
+        const opts = [{ value: '', label: mainKey ? '不填' : '先选主格' }]
+            .concat(nbrs.map(a => ({ value: a.key, label: a.label })));
+        makeSelect(row, '行事取向（副）', opts, cur, (v) => {
+            nf.fields.alignSub = v;
+            save();
+        });
+        if (!mainKey) {
+            const sel = row.querySelector('select');
+            if (sel) sel.disabled = true;
+        }
+        page.appendChild(row);
+    }
+
+    /**
+     * 九宫格说明，折起来放一块（2026-12-13 危晓定）。
+     *
+     * 位置：行事取向（副）与核心动机之间。折着时不占地方，要对照再展开。
+     * 内容取自 `NPC_ALIGNMENT_NOTES`，与九格一一对应，逐格给出关键词、典型、优点、局限。
+     */
+    function renderNpcAlignNotes(page) {
+        const box = appendCollapsibleSection(page, 'npc-align-notes', '九宫格说明');
+        const wrap = el('div', 'eo-align-notes');
+        wrap.style.padding = '4px 2px 2px';
+
+        // 2026-12-13：先给一组「怎么选」的三问，再列九格各自的解释。
+        // 起因：心里已经知道这个 NPC 要干什么（比如「在委托里对主角下手」），
+        // 但九宫格回答的是「他平时怎么做事」，两者对不上，于是选不出来。
+        // 三问把「凭感觉挑格子」换成「回答三个问题」，落格子就有据可依。
+        const howto = el('div', 'eo-align-howto');
+        howto.style.marginBottom = '10px';
+        howto.style.paddingBottom = '8px';
+        howto.style.borderBottom = '1px dashed var(--eo-line)';
+        const hh = el('div', 'eo-align-note-name', '怎么选：回答三个问题');
+        hh.style.fontWeight = '600';
+        howto.appendChild(hh);
+        const steps = [
+            '一、他会不会为了目的伤人？不会——善良一侧；不在乎——看下一问。',
+            '二、他守不守规矩、讲不讲信用？讲——守序一侧；看情况——中立；不讲——混乱一侧。',
+            '三、两问都答不上来，就选绝对中立。',
+        ];
+        for (const s of steps) {
+            const p = el('div', 'eo-hint', s);
+            p.style.marginTop = '2px';
+            p.style.lineHeight = '1.6';
+            howto.appendChild(p);
+        }
+        const tip = el('div', 'eo-hint',
+            '想不出也可以留空——按其他几栏由模型推定，生成后再改。');
+        tip.style.marginTop = '4px';
+        tip.style.fontStyle = 'italic';
+        howto.appendChild(tip);
+        wrap.appendChild(howto);
+
+        for (const note of NPC_ALIGNMENT_NOTES) {
+            const one = el('div', 'eo-align-note');
+            one.style.marginBottom = '8px';
+            const h = el('div', 'eo-align-note-name', note.name);
+            h.style.fontWeight = '600';
+            one.appendChild(h);
+            const p = el('div', 'eo-hint', note.body);
+            p.style.marginTop = '2px';
+            p.style.lineHeight = '1.6';
+            one.appendChild(p);
+            wrap.appendChild(one);
+        }
+        box.appendChild(wrap);
     }
 
     /**
@@ -21134,10 +21561,10 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
 
         wrap.appendChild(el('div', 'eo-sec eo-sec-inline', '任务'));
         for (const f of TASK_FIELDS) {
-            wrap.appendChild(formRow(f.label + (f.required ? ' *' : ''), inputField({
+            wrap.appendChild(formRow(f.label, inputField({
                 value: buf.task[f.key] || '',
                 onCommit: v => { buf.task[f.key] = v; },
-            })));
+            }), { required: !!f.required }));
         }
 
         const row = el('div', 'eo-row');
@@ -21172,6 +21599,232 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
     }
 
     /** 场景区：待选（草稿）与已采用两块，卡片渲染共用一份 */
+    /**
+     * NPC 模式的待选与已采用两栏（2026-12-13）。
+     *
+     * 卡片结构照着场景那套：标题行、正文开关、右侧按钮组。
+     * 差别在按钮与显示内容——NPC 没有任务条目，也没有「几条要素」这种计数。
+     */
+    function renderNpcDrafts(page) {
+        const drafts = listNpcDrafts();
+        if (drafts.length) {
+            page.appendChild(el('div', 'eo-sec eo-sec-inline', '待选 NPC'));
+            for (const d of drafts) page.appendChild(renderNpcCard(d, 'draft'));
+        }
+        const adopted = listAdoptedNpcs();
+        if (adopted.length) {
+            page.appendChild(el('div', 'eo-sec eo-sec-inline', '已采用 NPC'));
+            for (const d of adopted) page.appendChild(renderNpcCard(d, 'active'));
+        }
+    }
+
+    /**
+     * 一张 NPC 卡片。
+     *   'draft'  → 编辑 / 废弃 / 采用
+     *   'active' → 撤销（删掉世界书里那一条）
+     */
+    function renderNpcCard(d, mode) {
+        const isDraft = mode === 'draft';
+        const item = el('div', 'eo-draft');
+        const head = el('div', 'eo-draft-head');
+
+        head.appendChild(el('span', 'eo-draft-name', d.name || '未命名'));
+
+        const align = npcAlignText(d.npc);
+        const stamp = isDraft ? d.createdAt : (d.adoptedAt || d.createdAt);
+        head.appendChild(el('span', 'eo-draft-meta',
+            (align ? '　' + align : '')
+            + '　' + String(stamp || '').slice(0, 19).replace('T', ' ')));
+        if (d.missing && d.missing.length) {
+            const flag = el('span', 'eo-bad-flag', '漏写');
+            flag.title = d.missing.join('\n');
+            head.appendChild(flag);
+        }
+        item.appendChild(head);
+
+        // 摘一句概括，重要 NPC 才有
+        const oneshot = String((d.npc && d.npc.oneshot) || '').trim();
+        if (oneshot) item.appendChild(el('div', 'eo-draft-brief', oneshot));
+
+        const acts = el('div', 'eo-draft-acts');
+        const lookActs = el('div', 'eo-draft-acts-look');
+        const useActs = el('div', 'eo-draft-acts-use');
+
+        const btnLook = el('button', 'eo-btn eo-btn-toggle' + (d.__showBody ? ' eo-on' : ''), '看正文');
+        btnLook.type = 'button';
+        btnLook.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            d.__showBody = !d.__showBody;
+            repaintPage();
+        });
+        lookActs.appendChild(btnLook);
+
+        if (isDraft) {
+            const btnEdit = el('button', 'eo-btn eo-btn-toggle' + (d.__editing ? ' eo-on' : ''), '编辑');
+            btnEdit.type = 'button';
+            btnEdit.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                d.__editing = !d.__editing;
+                if (d.__editing) d.__editBuf = null;
+                repaintPage();
+            });
+            lookActs.appendChild(btnEdit);
+
+            const btnDrop = el('button', 'eo-btn', '废弃');
+            btnDrop.type = 'button';
+            btnDrop.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                try {
+                    discardNpcDraft(d.id);
+                    repaintPage();
+                } catch (err) {
+                    toast(String(err && err.message || err), { ms: 5000 });
+                }
+            });
+            useActs.appendChild(btnDrop);
+
+            const btnAdopt = el('button', 'eo-btn eo-primary eo-press', '采用');
+            btnAdopt.type = 'button';
+            btnAdopt.addEventListener('click', async (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                try {
+                    await adoptNpcDraft(d.id);
+                    repaintPage();
+                } catch (err) {
+                    toast(String(err && err.message || err), { ms: 6000 });
+                }
+            });
+            useActs.appendChild(btnAdopt);
+        } else {
+            const btnRevoke = el('button', 'eo-btn', '撤销');
+            btnRevoke.type = 'button';
+            btnRevoke.title = '删掉世界书里这一条，记录一并移除';
+            btnRevoke.addEventListener('click', async (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                try {
+                    await revokeNpcDraft(d.id);
+                    repaintPage();
+                } catch (err) {
+                    toast(String(err && err.message || err), { ms: 6000 });
+                }
+            });
+            useActs.appendChild(btnRevoke);
+        }
+
+        acts.appendChild(lookActs);
+        acts.appendChild(useActs);
+        item.appendChild(acts);
+
+        if (d.__showBody) {
+            const body = el('div', 'eo-draft-body');
+            const pre = el('div', 'eo-outline-text');
+            pre.textContent = buildNpcEntryContent(d.npc);
+            body.appendChild(pre);
+            item.appendChild(body);
+        }
+
+        if (isDraft && d.__editing) {
+            item.appendChild(renderNpcEditBox(d));
+        }
+
+        return item;
+    }
+
+    /** 待选 NPC 的编辑框：逐字段给输入框，行事取向照旧用下拉 */
+    function renderNpcEditBox(d) {
+
+        if (!d.__editBuf || typeof d.__editBuf !== 'object') {
+            const buf = {};
+            for (const f of npcFieldsOf(null)) {
+                buf[f.key] = String((d.npc && d.npc[f.key]) || '');
+            }
+            d.__editBuf = buf;
+        }
+        const buf = d.__editBuf;
+        const wrap = el('div', 'eo-draft-body eo-draft-edit');
+        wrap.appendChild(el('div', 'eo-hint', '所改者为这一份待选稿，采用之后方写入世界书。'));
+
+        for (const f of npcFieldsOf(null)) {
+            if (f.key === 'alignMain' || f.key === 'alignSub') {
+                const row = el('div', 'eo-row');
+                if (f.key === 'alignMain') {
+                    const opts = [{ value: '', label: NPC_ALIGNMENT_NONE_LABEL }]
+                        .concat(NPC_ALIGNMENTS.map(a => ({ value: a.key, label: a.label })));
+                    makeSelect(row, f.label, opts, buf.alignMain || '', (v) => {
+                        buf.alignMain = v;
+                        if (buf.alignSub && v && !npcAlignNeighbors(v).some(a => a.key === buf.alignSub)) {
+                            buf.alignSub = '';
+                        }
+                        repaintPage();
+                    }, f.hint);
+                } else {
+                    const mainKey = buf.alignMain || '';
+                    const nbrs = mainKey ? npcAlignNeighbors(mainKey) : [];
+                    const opts = [{ value: '', label: mainKey ? '不填' : '先选主格' }]
+                        .concat(nbrs.map(a => ({ value: a.key, label: a.label })));
+                    const sel = makeSelect(row, f.label, opts, buf.alignSub || '', (v) => {
+                        buf.alignSub = v;
+                    }, f.hint);
+                    if (!mainKey) sel.disabled = true;
+                }
+                wrap.appendChild(row);
+                continue;
+            }
+
+            const value = f.key === 'name' ? (d.name || '') : (buf[f.key] || '');
+            wrap.appendChild(formRow(f.label, inputField({
+                value,
+                multi: true,
+                rows: 1,
+                onCommit: (v) => {
+                    if (f.key === 'name') buf.name = v;
+                    else buf[f.key] = v;
+                },
+            }), { hint: f.hint }));
+        }
+
+        const rowBtns = el('div', 'eo-row');
+        rowBtns.style.marginTop = '8px';
+        const btnSave = el('button', 'eo-btn eo-primary eo-press', '保存修改');
+        btnSave.type = 'button';
+        btnSave.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            try {
+                // 名字那一栏单独处理：它既在 buf 里、也是 draft.name
+                const patch = Object.assign({}, buf);
+                patch.name = buf.name || d.name;
+                saveNpcEdit(d.id, patch);
+                d.__editing = false;
+                d.__editBuf = null;
+                toast('已保存');
+                repaintPage();
+            } catch (err) {
+                toast(String(err && err.message || err), { ms: 6000 });
+            }
+        });
+        rowBtns.appendChild(btnSave);
+
+        const btnCancel = el('button', 'eo-btn', '放弃修改');
+        btnCancel.type = 'button';
+        btnCancel.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            d.__editing = false;
+            d.__editBuf = null;
+            repaintPage();
+        });
+        rowBtns.appendChild(btnCancel);
+        wrap.appendChild(rowBtns);
+
+        return wrap;
+    }
+
     function renderSceneDrafts(page) {
         const drafts = listSceneDrafts();
         if (drafts.length) {
@@ -21326,6 +21979,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
             renderGenChain(page, prefs);
         } else if (mode === 'scene') {
             renderGenScene(page, prefs);
+        } else if (mode === 'npc') {
+            renderGenNpc(page, prefs);
         } else {
             renderGenSingle(page);
         }
@@ -26719,7 +27374,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
      */
     async function upsertSceneEntry(bookName, content, comment, existingUid) {
         const prefix = String(comment || '').startsWith(TASK_PREFIX) ? TASK_PREFIX
-            : (String(comment || '').startsWith(SCENE_PREFIX) ? SCENE_PREFIX : '');
+            : (String(comment || '').startsWith(SCENE_PREFIX) ? SCENE_PREFIX
+                : (String(comment || '').startsWith(NPC_PREFIX) ? NPC_PREFIX : ''));
         if (!prefix) throw new Error('场景条目的注释前缀不合法：' + comment);
 
         return withWriteLock(async () => {
@@ -26917,7 +27573,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
                 return { deleted: false, reason: '条目不存在' };
             }
             const comment = String(entry.comment || '');
-            const mine = comment.startsWith(SCENE_PREFIX) || comment.startsWith(TASK_PREFIX);
+            const mine = comment.startsWith(SCENE_PREFIX) || comment.startsWith(TASK_PREFIX)
+                || comment.startsWith(NPC_PREFIX);
             if (!mine) {
                 error('拒绝删除 uid=' + uid + '：注释「' + comment + '」不是本扩展的场景条目');
                 throw new Error('拒绝删除：该条目不是本扩展创建的');
@@ -27191,6 +27848,558 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         log('待选场景「' + name + '」已保存修改');
         return draft;
     }
+    // ==================== 16. NPC 模式（2026-12-13 危晓定）====================
+    //
+    // 第四个生成模式，与单事件、事件链、场景并列。
+    //
+    // 与场景的关系：场景里的 NPC 要素只写**路人**（三条：是谁、所知与所不知、反应规则），
+    // 本片段生成的是**配角与重要角色**，单独成条目、单独待选、单独采用。
+    //
+    // 链路与场景一致：生成 → 待选 → 编辑 → 采用（写世界书）→ 可撤销。
+    // 差异只在两处：
+    //   一是字段（见 `NPC_FIELDS`），
+    //   二是采用后能被「任务」与「场景」引用（展开式，见 `npcExpandForPrompt`）。
+    //
+    // 不做的：动态字段（态度、好感）、与主角相关的描述、桌上速演台词。
+    // 理由见 `01-const.js` 的 NPC 段注释。
+
+    /** 取 NPC 字段里的一栏；列表型不适用（NPC 不是列表型的） */
+    function npcFieldOf(key) {
+        return NPC_FIELDS.find(f => f.key === key) || null;
+    }
+
+    /** 一档里实际有值的字段（空串视为没填） */
+    function npcFilledOf(obj) {
+        const o = obj || {};
+        const out = {};
+        for (const f of npcFieldsOf(null)) {
+            const v = String(o[f.key] == null ? '' : o[f.key]).trim();
+            if (v) out[f.key] = v;
+        }
+        return out;
+    }
+
+    /** 行事取向写成一句：「中立邪恶，偏守序中立」/「绝对中立」 */
+    function npcAlignText(obj) {
+        const o = obj || {};
+        const main = npcAlignLabel(o.alignMain);
+        const sub = npcAlignLabel(o.alignSub);
+        if (!main) return '';
+        return sub ? main + '，偏' + sub : main;
+    }
+
+    /**
+     * NPC 的 system prompt。
+     *
+     * 与场景那条的区别：场景写「这个世界长什么样」，NPC 写「这个人是个什么人」。
+     * 两者共有一条铁律——**不安排主角**。NPC 的档案只写他自己，
+     * 不写「主角来了他会怎么想」，因为主角是谁这个模式并不知道。
+     */
+    function buildNpcSystemPrompt() {
+        return [
+            '你是跑团主持人的助手，负责把一名「非玩家角色」记述清楚，供后续撰写正文时对照使用。',
+            '',
+            '本文件只描写这个人自身：他的取向、所求、底线，以及在何种情形下会破例。',
+            '本文件**不预设主角**——不写主角如何与他相识、他对主角抱有何种看法、',
+            '也不写他会不会喜欢主角。主角是谁、做了什么，此处一概不知。',
+            '',
+            '人物须能当场演出来：写的每一条都应可直接转化为言行，不写空泛形容。',
+            '',
+            '输出必须为 YAML。除 YAML 外不输出任何说明文字，亦不加代码块标记以外的内容。',
+            '只使用给定之键，不得自增；某项若无内容，则填写空字符串，不得虚构。',
+            ...buildRequirementLines(),
+        ].join('\n');
+    }
+
+    /** 行事取向的九宫格，在提示词里的说明（给模型解释九个格子的含义） */
+    function npcAlignHintLines() {
+        return [
+            '  行事取向之主，只可从下列九者中取其一（写中文名，原样照抄）：',
+            '    守序善良、中立善良、混乱善良、守序中立、绝对中立、混乱中立、守序邪恶、中立邪恶、混乱邪恶',
+            '  行事取向之副，可留空；若填写，须与主相近，不可一守序一混乱地硬配。',
+            '  用户若未指定主格，须由你依据下面其他各栏（身份、为人、动机、底线）推定一格，不得留空。',
+        ].join('\n');
+    }
+
+    /**
+     * NPC 生成的 user prompt。
+     *
+     * @param {object} opts
+     *   （2026-12-13 起不再分档，无 tier 参数）
+     *   - name       用户填的名字，可空（空则让模型起）
+     *   - fields     用户已填的其余字段（与 `NPC_FIELDS` 同键），可空
+     *   - ctxText    楼层与纪要等上下文
+     */
+    function buildNpcPrompt(opts) {
+        const o = opts || {};
+        const fields = o.fields || {};
+        const L = [];
+
+        // 2026-12-13：取消档位。不再告诉模型「这是配角还是重要角色」，
+        // 改为让它按内容自身需要把握详略——字段全给了，写多细由它判断。
+        L.push('【要生成的角色】');
+        L.push('按下面各栏如实写来，该详则详、该略则略，不要为凑字数空泛铺陈。');
+        L.push('');
+
+        L.push('【用户已给定的部分】');
+        L.push(npcAlignHintLines());
+        const given = [];
+        for (const f of npcFieldsOf(null)) {
+            if (f.control) continue;
+            const v = String(fields[f.key] == null ? '' : fields[f.key]).trim();
+            if (v) given.push('  ' + f.label + '：' + v);
+        }
+        if (given.length) {
+            L.push('以下为用户已写下的内容，须照其本义展开，不得违背：');
+            L.push(...given);
+        } else {
+            L.push('用户未填任何内容，全部由你依据上下文拟定。');
+        }
+        const wantName = String(o.name || '').trim();
+        if (wantName) {
+            L.push('  名字：' + wantName + '（已给定，不得更改）');
+        } else {
+            L.push('  名字：留空由你起，须与世界观相合，不用现代常见名。');
+        }
+        L.push('');
+
+        L.push('【输出格式】');
+        L.push('输出一个 YAML 映射，键为下列几个（只写本档位要求的键）：');
+        for (const f of npcFieldsOf(null)) {
+            if (f.control) continue;
+            L.push('  ' + f.key + ':   # ' + f.hint);
+        }
+        L.push('  alignMain:   # 行事取向（主），九选一');
+        L.push('  alignSub:    # 行事取向（副），可留空');
+        L.push('');
+        L.push('要求：');
+        L.push('  每个键只写它那一栏要求的内容，不要把某一栏的内容写到另一栏名下。');
+        L.push('  用户写了「少量」「数人」这类模糊说法时，须据此推定一个具体的量。');
+        L.push('  不写主角对他的看法，不写他会不会喜欢谁。');
+        L.push('');
+
+        const ctxText = String(o.ctxText || '').trim();
+        if (ctxText) {
+            L.push('【世界设定与近期剧情】');
+            L.push(ctxText);
+            L.push('');
+        }
+
+        return L.join('\n');
+    }
+
+    /**
+     * 解析模型给的 NPC YAML。与 `parseScene` 同一套宽松解析，只是键集不同。
+     *
+     * @returns {{ok:boolean, npc:object|null, problems:string[], missingItems:Array}}
+     */
+    function parseNpc(raw, opts) {
+        const o = opts || {};
+
+        const problems = [];
+        const missingItems = [];
+
+        const cleaned = String(raw || '').replace(/^\uFEFF/, '');
+        const body = extractCodeBlock(cleaned);
+        let data = null;
+        try {
+            data = parseSimpleYaml(body || cleaned);
+        } catch (e) {
+            problems.push('YAML 解析失败：' + (e && e.message || e));
+        }
+        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+            if (!problems.length) problems.push('解析结果不是映射');
+            return { ok: false, npc: null, problems, missingItems };
+        }
+
+        const npc = {};
+        const want = npcFieldsOf(null);
+
+        // 行事取向：用户选过的以用户为准，模型写的只作参考。
+        //
+        // 2026-12-13 修：原先让模型的值直接盖上来，于是用户在表单里选「中立邪恶」，
+        // 模型回一个「守序善良」，界面显示的就是守序善良——用户的输入被悄悄改掉了，
+        // 而且那条「不一致」还混进漏写清单，看起来像模型漏写。
+        // 现在：用户选了就锁用户的；模型偏离只记一条提示，不算漏写。
+        const userFieldsIn = o.fields || {};
+        const mainRaw = String(data.alignMain == null ? '' : data.alignMain).trim();
+        let modelMain = '';
+        if (mainRaw) {
+            const hit = NPC_ALIGNMENTS.find(a => a.label === mainRaw);
+            if (hit) modelMain = hit.key;
+            else problems.push('行事取向（主）「' + mainRaw + '」不在九宫格内');
+        }
+        const subRaw = String(data.alignSub == null ? '' : data.alignSub).trim();
+        let modelSub = '';
+        if (subRaw) {
+            const hit = NPC_ALIGNMENTS.find(a => a.label === subRaw);
+            if (hit) modelSub = hit.key;
+            else problems.push('行事取向（副）「' + subRaw + '」不在九宫格内');
+        }
+
+        const userMain = String(userFieldsIn.alignMain || '').trim();
+        const userSub = String(userFieldsIn.alignSub || '').trim();
+        npc.alignMain = userMain || modelMain;
+        npc.alignSub = userSub || modelSub;
+
+        if (userMain && modelMain && userMain !== modelMain) {
+            warn('模型给的行事取向（主）「' + npcAlignLabel(modelMain) + '」与用户所选不符，已按用户所选保留');
+        }
+        // 副格必须与主格同轴或相邻（资料警告过「守序+混乱硬配」）。
+        // 副格是可选项，不合格就丢掉，不值得为它中止整份生成。
+        if (npc.alignSub) {
+            if (!npc.alignMain || !npcAlignNeighbors(npc.alignMain).some(a => a.key === npc.alignSub)) {
+                warn('行事取向（副）「' + npcAlignLabel(npc.alignSub) + '」与主相距过远，已略去');
+                delete npc.alignSub;
+            }
+        }
+
+        // 其余文本字段
+        for (const f of want) {
+            if (f.control) continue;
+            const v = String(data[f.key] == null ? '' : data[f.key]).trim();
+            if (v) npc[f.key] = v;
+        }
+
+        // 用户给定、模型却没写出来的，逐条记下来（与场景同一套判据）
+        //
+        // 2026-12-13 修：行事取向那两栏跳过——它们上面已经单独处理过（用户选了就锁用户的），
+        // 再进这道判据会把「模型没照着选」误报成「漏写」，界面上的「漏写」标记就成了噪声。
+        const userFields = o.fields || {};
+        for (const f of want) {
+            if (f.control) continue;
+            const u = String(userFields[f.key] == null ? '' : userFields[f.key]).trim();
+            if (u && !npc[f.key]) missingItems.push(f.label);
+        }
+
+        // 必填
+        for (const k of NPC_REQUIRED_KEYS) {
+            if (!String(npc[k] || '').trim() && !(k === 'name' && String(o.name || '').trim())) {
+                problems.push('缺少必填项：' + ((npcFieldOf(k) || {}).label || k));
+            }
+        }
+
+        return { ok: problems.length === 0, npc, problems, missingItems };
+    }
+
+    /** NPC 条目正文。等级写进正文开头，名字在标题行 */
+    function buildNpcEntryContent(npc) {
+        const o = npc || {};
+        const t = null;
+        const name = String(o.name || '').trim() || '未命名';
+        const L = [];
+
+        L.push('▸NPC｜' + name);
+        const align = npcAlignText(o);
+        if (align) L.push('行事取向：' + align);
+        L.push('');
+
+        for (const f of npcFieldsOf(t)) {
+            if (f.control) continue;
+            if (f.key === 'name' || f.key === 'alignMain' || f.key === 'alignSub') continue;
+            const v = String(o[f.key] == null ? '' : o[f.key]).trim();
+            if (v) L.push(f.label + '：' + v);
+        }
+
+        return L.join('\n');
+    }
+
+    /**
+     * 把一个已采用的 NPC 展开成可直接拼进提示词的一段。
+     *
+     * 2026-12-13 危晓定「引用用展开」：不是只给出名字让模型自己去找，
+     * 而是把档案正文整段拼进去。理由是酒馆拼提示词只认条目正文，
+     * 给个名字模型未必对得上号——那正是当初事件卡「写了等于没写」的老毛病。
+     */
+    function npcExpandForPrompt(draft) {
+        if (!draft) return '';
+        const npc = draft.npc || {};
+        const name = String(npc.name || draft.name || '').trim() || '未命名';
+        const L = [];
+        L.push('【已定角色：' + name + '】');
+        const align = npcAlignText(npc);
+        if (align) L.push('行事取向：' + align);
+        for (const f of npcFieldsOf(null)) {
+            if (f.control || f.key === 'name') continue;
+            const v = String(npc[f.key] == null ? '' : npc[f.key]).trim();
+            if (v) L.push(f.label + '：' + v);
+        }
+        return L.join('\n');
+    }
+
+
+    // ---------- 存储与生命周期 ----------
+
+    function genNpcId() {
+        return 'npc-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+    }
+
+    /** NPC 草稿存在 chat_metadata 里，与场景草稿并列 */
+    function ensureNpcDrafts(meta) {
+        if (!meta.npcDrafts || typeof meta.npcDrafts !== 'object') meta.npcDrafts = {};
+        return meta.npcDrafts;
+    }
+
+    /** 待选（status=draft），按创建时间倒序 */
+    function listNpcDrafts() {
+        const d = ensureNpcDrafts(getMeta());
+        return Object.values(d)
+            .filter(x => x && x.status === 'draft')
+            .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    }
+
+    /** 已采用（status=active），可被引用 */
+    function listAdoptedNpcs() {
+        const d = ensureNpcDrafts(getMeta());
+        return Object.values(d)
+            .filter(x => x && x.status === 'active')
+            .sort((a, b) => String(b.adoptedAt || b.createdAt).localeCompare(String(a.adoptedAt || a.createdAt)));
+    }
+
+    function getNpcDraft(id) {
+        return ensureNpcDrafts(getMeta())[id] || null;
+    }
+
+    /**
+     * 生成一个 NPC。
+     *
+     * @param {object} opts
+     *   （2026-12-13 起不再分档，无 tier 参数）
+     *   - name    用户填的名字，可空
+     *   - fields  用户已填的其余字段
+     */
+    async function createNpc(opts) {
+        const o = opts || {};
+        const context = ctx();
+        if (!context) throw new Error('未取到酒馆上下文');
+        if (!context.chatId) throw new Error('请先打开一个对话');
+        const pick = pickWriteWorldBook();
+        if (!pick.book) throw new Error(pick.reason);
+
+
+        const fields = o.fields || {};
+
+        // 用户填了取向却不在九宫格里（理论上下拉框挡住了，防一手）
+        if (fields.alignMain && !NPC_ALIGNMENTS.some(a => a.key === fields.alignMain)) {
+            throw new Error('行事取向（主）不合法');
+        }
+        if (fields.alignMain && fields.alignSub) {
+            const ok = npcAlignNeighbors(fields.alignMain).some(a => a.key === fields.alignSub);
+            if (!ok) throw new Error('行事取向（副）与主相距过远，请改选相邻的格子');
+        }
+
+        setBusy(true, false, '正在生成 NPC…', 'gen');
+        try {
+            // 上下文：复用事件那套的拼装，但裁掉三样（2026-12-13 危晓定）。
+            //
+            // 2026-12-13 修：这里原先漏了 await。gatherContext 是异步的，
+            // 少了 await，ctxParts 拿到的是 Promise，buildOutlineContextText 读它的
+            // 属性全是 undefined，于是拼出来的上下文整段是「（无）」——
+            // 进度条照样显示「世界书已载入 N 条」「最近剧情已载入 N 字」（那是函数内部的日志），
+            // 但那些内容一个字都没进提示词。NPC 一直是在没有世界观的情况下凭空生成的。
+            //
+            // 同时给 NPC 单独裁一组：
+            //   · 不要状态表——那几张讲主角此刻在哪、有多少钱、任务做到哪，与「这人是谁」无关；
+            //   · 最近只取 2 楼——原来跟着设置的 4 楼走，一万七千多字，
+            //     而 NPC 只需要知道「现在大概什么情况、周围什么氛围」；
+            //   · 不要地名规则——那段约束的是地名，NPC 档案里不写地名。
+            // 事件与场景不传 opts，行为一切照旧。
+            const ctxParts = await gatherContext(null, { eventName: o.name || '' }, {
+                skipStateTables: true,
+                floors: 2,
+                skipProperNounRule: true,
+            });
+            let prompt = '';
+            let systemPrompt = '';
+
+            startProgress('正在生成 NPC');
+            step('准备提示词');
+            prompt = buildNpcPrompt({
+
+                name: o.name,
+                fields,
+                ctxText: buildOutlineContextText(ctxParts, null, { skipProperNounRule: true }),
+            });
+            systemPrompt = buildNpcSystemPrompt();
+
+            step('请求模型');
+            const raw = await callModel(systemPrompt, prompt, '', null);
+            checkAbort('模型返回之后');
+
+            step('解析 NPC');
+            const res = parseNpc(raw, { fields, name: o.name });
+            if (!res.ok) {
+                // 与场景一致：漏写记警告照常进待选，真解析不出来才拦
+                const fatal = res.problems.filter(p => !/^漏写了 /.test(p) && !/^缺少必填项/.test(p));
+                if (fatal.length) {
+                    error('NPC 解析失败：' + res.problems.join('；'));
+                    throw new Error('NPC 解析未通过：' + res.problems.join('；'));
+                }
+                warn('NPC 解析有问题：' + res.problems.join('；'));
+            }
+            const npc = res.npc;
+            // 用户指定了名字就以用户的为准
+            const wantName = String(o.name || '').trim();
+            if (wantName) npc.name = wantName;
+
+            const meta = getMeta();
+            const drafts = ensureNpcDrafts(meta);
+            const id = genNpcId();
+            drafts[id] = {
+                id,
+
+                name: npc.name || '未命名',
+                chatId: context.chatId,
+                worldBook: pick.book,
+                createdAt: new Date().toISOString(),
+                status: 'draft',
+                fields,          // 用户填的那份，编辑时要用
+                npc,             // 模型产出（已合并用户输入）
+                rawText: String(raw || ''),
+                missing: (res.missingItems || []).slice(),
+            };
+            // 立刻存盘，理由同 createScene：防抖期间会被旧快照覆盖
+            saveMetaNow();
+            log('已生成待选 NPC「' + (npc.name || '未命名') + '」');
+            return drafts[id];
+        } finally {
+            setBusy(false, true, null, 'gen');
+        }
+    }
+
+    /** 废弃一个待选 NPC：只删记录，不碰世界书 */
+    function discardNpcDraft(id) {
+        const meta = getMeta();
+        const d = ensureNpcDrafts(meta);
+        const draft = d[id];
+        if (!draft) throw new Error('未找到该待选 NPC');
+        if (draft.status !== 'draft') throw new Error('该 NPC 已采用，请使用撤销');
+        const nm = draft.name || id;
+        delete d[id];
+        saveMetaNow();
+        log('已废弃待选 NPC「' + nm + '」');
+    }
+
+    /**
+     * 采用一个待选 NPC：写一条世界书条目，状态改 active。
+     *
+     * 只写一条。场景要写两条是因为任务与场景分属用户输入与模型产出，
+     * NPC 只有一份产出，一条就够。
+     */
+    async function adoptNpcDraft(id) {
+        const meta = getMeta();
+        const draft = ensureNpcDrafts(meta)[id];
+        if (!draft) throw new Error('未找到该待选 NPC');
+        if (draft.status !== 'draft') throw new Error('该 NPC 不处于待选状态');
+
+        setBusy(true, false, '正在写入世界书…', 'adopt');
+        try {
+            const book = draft.worldBook || pickWriteWorldBook().book;
+            if (!book) throw new Error('无可写入的世界书');
+
+            const name = String(draft.name || (draft.npc && draft.npc.name) || '未命名').trim();
+            const comment = NPC_PREFIX + name + '｜chatId=' + draft.chatId;
+            const content = buildNpcEntryContent(draft.npc, null);
+
+            const res = await upsertSceneEntry(book, content, comment, draft.entryUid);
+
+            draft.entryUid = res.uid;
+            draft.entryComment = comment;
+            draft.name = name;
+            draft.status = 'active';
+            draft.adoptedAt = new Date().toISOString();
+            saveMetaNow();
+            log('已采用 NPC「' + name + '」，条目 uid=' + res.uid);
+            toast('已写入世界书：「' + name + '」');
+            return draft;
+        } finally {
+            setBusy(false, true, null, 'adopt');
+        }
+    }
+
+    /**
+     * 撤销一个已采用的 NPC：删掉它的世界书条目，记录一并移除。
+     *
+     * 先删条目再删记录——反过来一旦删条目失败，记录没了，书里那条就成了孤儿。
+     */
+    async function revokeNpcDraft(id) {
+        const meta = getMeta();
+        const d = ensureNpcDrafts(meta);
+        const draft = d[id];
+        if (!draft) throw new Error('未找到该 NPC');
+        if (draft.status !== 'active') throw new Error('该 NPC 不处于已采用状态');
+
+        setBusy(true, false, '正在撤销…', 'adopt');
+        try {
+            const book = draft.worldBook || pickWriteWorldBook().book;
+            const problems = [];
+            if (draft.entryUid != null) {
+                try {
+                    await deleteSceneEntry(book, draft.entryUid, draft.entryComment);
+                } catch (e) {
+                    problems.push('条目：' + (e && e.message || e));
+                }
+            }
+            if (problems.length) throw new Error('撤销未完成：' + problems.join('；'));
+
+            delete d[id];
+            saveMetaNow();
+            log('已撤销 NPC「' + (draft.name || id) + '」');
+            toast('已从世界书删除。刷新页面（F5）后世界书面板才会同步', { ms: 9000 });
+        } finally {
+            setBusy(false, true, null, 'adopt');
+        }
+    }
+
+    /**
+     * 保存对某个待选 NPC 的编辑。
+     *
+     * 与场景不同：NPC 只有一个对象，不需要「列表型整体保留」那套处理，
+     * 逐字段取非空值即可。
+     */
+    function saveNpcEdit(id, patch) {
+        const meta = getMeta();
+        const d = ensureNpcDrafts(meta);
+        const draft = d[id];
+        if (!draft) throw new Error('未找到该待选 NPC');
+        if (draft.status !== 'draft') throw new Error('仅可编辑待选 NPC；已采用的请先撤销再改');
+
+        const p = patch || {};
+        const npc = Object.assign({}, draft.npc || {});
+
+
+        for (const f of npcFieldsOf(null)) {
+            if (f.control) continue;
+            if (p[f.key] === undefined) continue;
+            const v = String(p[f.key] == null ? '' : p[f.key]).trim();
+            if (v) npc[f.key] = v;
+            else delete npc[f.key];
+        }
+        if (p.alignMain !== undefined) {
+            if (p.alignMain && !NPC_ALIGNMENTS.some(a => a.key === p.alignMain)) throw new Error('行事取向（主）不合法');
+            if (p.alignMain) npc.alignMain = p.alignMain; else delete npc.alignMain;
+        }
+        if (p.alignSub !== undefined) {
+            if (p.alignSub) {
+                if (!NPC_ALIGNMENTS.some(a => a.key === p.alignSub)) throw new Error('行事取向（副）不合法');
+                if (npc.alignMain && !npcAlignNeighbors(npc.alignMain).some(a => a.key === p.alignSub)) {
+                    throw new Error('行事取向（副）与主相距过远，请改选相邻的格子');
+                }
+                npc.alignSub = p.alignSub;
+            } else {
+                delete npc.alignSub;
+            }
+        }
+
+        const name = String(npc.name || '').trim();
+        if (!name) throw new Error('名字不得为空');
+
+        draft.npc = npc;
+        draft.name = name;
+        saveMetaNow();
+        log('已保存对 NPC「' + name + '」的修改');
+        return draft;
+    }
     // ==================== 13. 入口 ====================
 
     function init() {
@@ -27396,6 +28605,67 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
             revoke: revokeSceneDraft,
             editBuf: makeSceneEditBuf,
             save: saveSceneEdit,
+        },
+        // NPC 模式（2026-12-13）：调试与测试入口。
+        // 与 scene 同一个写法：会真发请求的只有 create，其余纯函数可直接调。
+        npc: {
+            fields: NPC_FIELDS,
+            alignments: NPC_ALIGNMENTS,
+            alignNeighbors: npcAlignNeighbors,
+            placeholders: NPC_FIELD_PLACEHOLDERS,
+            buildPrompt: buildNpcPrompt,
+            buildSystemPrompt: buildNpcSystemPrompt,
+            parse: parseNpc,
+            entryContent: buildNpcEntryContent,
+            expand: npcExpandForPrompt,
+            create: createNpc,
+            list: listNpcDrafts,
+            listAdopted: listAdoptedNpcs,
+            get: getNpcDraft,
+            discard: discardNpcDraft,
+            adopt: adoptNpcDraft,
+            revoke: revokeNpcDraft,
+            save: saveNpcEdit,
+            // 量提示词用的只读入口：按当前设置与上下文，拼一份和真实生成时
+            // 一模一样的提示词，并给出各段字数。
+            //
+            // 2026-12-13 加：查「哪些语料进了 NPC 提示词、有没有多余的」时，
+            // 光看代码猜不准——上下文是 gatherContext 拼的，里面好几处按设置分流。
+            // 这个入口不改任何状态，也不发请求，只把结果吐出来。
+            promptDump: async (opts) => {
+                const o = opts || {};
+                const context = ctx();
+                if (!context) return { error: '未取到酒馆上下文' };
+                // 与 createNpc 用同一组裁剪，否则量出来的不是真实发出去的那份
+                const ctxParts = await gatherContext(null, { eventName: o.name || '' }, {
+                    skipStateTables: true,
+                    floors: 2,
+                    skipProperNounRule: true,
+                });
+                const ctxText = buildOutlineContextText(ctxParts, null, { skipProperNounRule: true });
+                const sysPrompt = buildNpcSystemPrompt();
+                const userPrompt = buildNpcPrompt({
+                    name: o.name,
+                    fields: o.fields || {},
+                    ctxText,
+                });
+                const seg = (label, text) => ({ label, chars: String(text || '').length });
+                return {
+                    total: String(sysPrompt).length + String(userPrompt).length,
+                    systemChars: String(sysPrompt).length,
+                    userChars: String(userPrompt).length,
+                    segments: [
+                        seg('状态表', ctxParts.stateTables),
+                        seg('纪要概览', ctxParts.jiyaoList),
+                        seg('纪要正文', ctxParts.jiyaoDetail),
+                        seg('最近剧情', ctxParts.recentChat),
+                        seg('世界书', ctxParts.worldBook),
+                        seg('上下文合计', ctxText),
+                    ],
+                    systemPrompt: sysPrompt,
+                    userPrompt: userPrompt,
+                };
+            },
         },
     };
     init();

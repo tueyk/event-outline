@@ -601,7 +601,8 @@
      */
     async function upsertSceneEntry(bookName, content, comment, existingUid) {
         const prefix = String(comment || '').startsWith(TASK_PREFIX) ? TASK_PREFIX
-            : (String(comment || '').startsWith(SCENE_PREFIX) ? SCENE_PREFIX : '');
+            : (String(comment || '').startsWith(SCENE_PREFIX) ? SCENE_PREFIX
+                : (String(comment || '').startsWith(NPC_PREFIX) ? NPC_PREFIX : ''));
         if (!prefix) throw new Error('场景条目的注释前缀不合法：' + comment);
 
         return withWriteLock(async () => {
@@ -799,7 +800,8 @@
                 return { deleted: false, reason: '条目不存在' };
             }
             const comment = String(entry.comment || '');
-            const mine = comment.startsWith(SCENE_PREFIX) || comment.startsWith(TASK_PREFIX);
+            const mine = comment.startsWith(SCENE_PREFIX) || comment.startsWith(TASK_PREFIX)
+                || comment.startsWith(NPC_PREFIX);
             if (!mine) {
                 error('拒绝删除 uid=' + uid + '：注释「' + comment + '」不是本扩展的场景条目');
                 throw new Error('拒绝删除：该条目不是本扩展创建的');

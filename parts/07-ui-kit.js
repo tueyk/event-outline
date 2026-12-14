@@ -88,7 +88,18 @@
     function formRow(label, control, opt) {
         const o = opt || {};
         const row = el('div', 'eo-row');
-        if (label) row.appendChild(el('label', null, label));
+        if (label) {
+            const lab = el('label', null, label);
+            // 2026-12-13 危晓：必填项标红色星号，与提交申请单那排字段同一个写法。
+            if (o.required) {
+                const star = el('span', null, '*');
+                star.style.color = 'var(--eo-danger)';
+                star.style.marginLeft = '1px';
+                lab.appendChild(star);
+                lab.title = '必填';
+            }
+            row.appendChild(lab);
+        }
         row.appendChild(control);
         if (o.help) attachHelp(row, o.help);
         if (o.hint) row.appendChild(el('span', 'eo-hint', o.hint));

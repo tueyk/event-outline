@@ -2870,7 +2870,8 @@
         return skel;
     }
 
-    function buildOutlineContextText(ctxParts, extraLines) {
+    function buildOutlineContextText(ctxParts, extraLines, opts) {
+        const o = opts || {};
         const parts = [];
         // 2026-11-22 二期：状态表排在纪要之前（需求 §7.4 的固定顺序：状态表 → 目录 → 命中正文）
         if (ctxParts.stateTables) {
@@ -2895,7 +2896,10 @@
         // 真机：楼 1 的 E 级单写着「东边桦木沟」，结果链骨架、节点走向、节点事件全叫了「桦木沟」。
         // 专名一旦出现在上下文里，最省事的做法就是抓它，所以这条必须写进上下文段本身——
         // 三个入口（链骨架 / 链节点 / 单事件）共用这一份，写一次全覆盖。
-        if (parts.length) {
+        //
+        // 2026-12-13：opts.skipProperNounRule 可跳过（NPC 生成用）。
+        // 这段约束的是地名，NPC 档案里不写地名，带上只是白占一段。
+        if (parts.length && !o.skipProperNounRule) {
             parts.push('【地名与专名】');
             parts.push('上面剧情里出现过的地名、村名、人名，只有用户在本次要求里明确说要用、'
                 + '或本次剧情确实就发生在那里时方可沿用；需新地点时，请自行命名，'
