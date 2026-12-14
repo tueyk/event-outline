@@ -566,9 +566,23 @@
     const TABS = [
         { key: 'gen', label: '生成' },
         { key: 'inv', label: '盘点' },
+        // 2026-12-14 危晓：NPC 页签位于盘点与日志之间
+        { key: 'npcp', label: 'NPC' },
         { key: 'log', label: '日志' },
         { key: 'set', label: '设置' },
     ];
+
+    /**
+     * 报错里显示页名用的标签，与页签上的字一致。
+     *
+     * 2026-12-14 修：原来「生成」页的报错写死成「生成事件」——页签上根本没有这四个字，
+     * 用户看到报错与界面对不上。现在统一从 TABS 取，改名时只有一处要跟着改。
+     * 放在模块作用域：renderPanel 与 repaintPage 两处都要用。
+     */
+    function pageLabel(key) {
+        const t = TABS.find(x => x.key === key);
+        return t ? t.label : String(key);
+    }
 
     /**
      * 页面渲染兜底（2026-11-10）。
@@ -659,10 +673,10 @@
 
         // 2026-11-10：每页渲染都包一层兜底，抛错要显示出来，不能静默断在半截。
         // 起因见 renderPageSafe 的注释。
-        if (S.activeTab === 'gen') renderPageSafe(page, '生成事件', () => renderGenPage(page));
-        else if (S.activeTab === 'inv') renderPageSafe(page, '盘点', () => renderInvPage(page));
+        if (S.activeTab === 'gen') renderPageSafe(page, pageLabel('gen'), () => renderGenPage(page));
+        else if (S.activeTab === 'inv') renderPageSafe(page, pageLabel('inv'), () => renderInvPage(page));
         else if (S.activeTab === 'log') {
-            renderPageSafe(page, '日志', () => renderLogPage(page));
+            renderPageSafe(page, pageLabel('log'), () => renderLogPage(page));
             // 切到日志页时再滚一次：此时元素已经挂到文档上，scrollHeight 才是真值。
             // 同样只在「用户正停在底部」时才滚——翻着看报错时切走再切回来，不该把他弹回底部
             if (S.logAtBottom) {
@@ -672,7 +686,8 @@
                 });
             }
         }
-        else renderPageSafe(page, '设置', () => renderSetPage(page));
+        else if (S.activeTab === 'npcp') renderPageSafe(page, pageLabel('npcp'), () => renderNpcPage(page, ensureGenPrefs()));
+        else renderPageSafe(page, pageLabel('set'), () => renderSetPage(page));
 
 
         // 内容重建完把它找回来
@@ -797,10 +812,16 @@
         const body = page.parentNode;
         const top = page.getBoundingClientRect().top;
         page.innerHTML = '';
-        if (S.activeTab === 'gen') renderGenPage(page);
-        else if (S.activeTab === 'inv') renderInvPage(page);
-        else if (S.activeTab === 'log') renderLogPage(page);
-        else renderSetPage(page);
+        // 2026-12-14：整页重绘也要兜底。原来这里直接调各页渲染，抛错时页面是空白的，
+        // 界面上没有任何痕迹——「点了没反应」比「报一行错」难查得多。
+        const paint = () => {
+            if (S.activeTab === 'gen') renderGenPage(page);
+            else if (S.activeTab === 'inv') renderInvPage(page);
+            else if (S.activeTab === 'log') renderLogPage(page);
+            else if (S.activeTab === 'npcp') renderNpcPage(page, ensureGenPrefs());
+            else renderSetPage(page);
+        };
+        renderPageSafe(page, pageLabel(S.activeTab), paint);
         // 页面内容变化会让后面的内容整体上下移位，这里把页面顶端拉回原位，视觉上不跳
         const dy = page.getBoundingClientRect().top - top;
         if (dy && body && body.scrollTop != null) body.scrollTop += dy;
@@ -892,47 +913,22 @@
         sum.appendChild(el('span', null, '委托'));
         box.appendChild(sum);
 
-        // 2026-11-26 晚 危晓：勾选框要跟文字在同一行、在文字右边
-        const onRow = el('div', 'eo-row');
-        onRow.style.display = 'flex';
-        onRow.style.alignItems = 'center';
-        onRow.style.gap = '6px';
-        onRow.appendChild(el('span', null, '委托开关'));
-        const on = document.createElement('input');
-        on.type = 'checkbox';
-        on.checked = prefs.__chainContractOn === true;
-        on.style.width = '15px';
-        on.style.height = '15px';
-        on.style.margin = '0';
-        onRow.appendChild(on);
+        // 2026-12-14 危晓：任务改由「任务」模式的待选任务提供，链级这里不再手填八项。
+        // 覆盖范围那份勾选保留：它说的是「这份委托覆盖链上哪几环」，与任务内容无关。
+        box.appendChild(el('div', 'eo-hint', '引用待选任务：'));
+        box.appendChild(renderTaskRefPicker(prefs.__chainContractRef, (ref) => {
+            prefs.__chainContractRef = ref || null;
+            save();
+        }));
+        if (prefs.__chainContractRef && prefs.__chainContractRef.id) {
+            const t = getTask(prefs.__chainContractRef.id);
+            if (t) box.appendChild(el('div', 'eo-outline-text', buildTaskEntryContent(t.fields, t.name)));
+        }
 
         const listBox = el('div');
         const paint = () => {
             listBox.textContent = '';
-            if (prefs.__chainContractOn !== true) return;
-            for (const f of CONTRACT_FORM_FIELDS) {
-                const row = el('div', 'eo-row');
-                const lab = el('span', null, f.label);
-                // 2026-11-26 晚 危晓：必填项标红色星号
-                if (f.required === true) {
-                    const star = el('span', null, '*');
-                    star.style.color = 'var(--eo-danger)';
-                    star.style.marginLeft = '1px';
-                    lab.appendChild(star);
-                    lab.title = '必填';
-                }
-                row.appendChild(lab);
-                const inp = el('input', 'eo-input');
-                inp.type = 'text';
-                inp.placeholder = f.hint || '';
-                inp.value = String(prefs.__chainContract[f.key] || '');
-                inp.addEventListener('input', () => {
-                    prefs.__chainContract[f.key] = inp.value;
-                    save();
-                });
-                row.appendChild(inp);
-                listBox.appendChild(row);
-            }
+            if (!(prefs.__chainContractRef && prefs.__chainContractRef.id)) return;
             // 覆盖清单按「链级设置里填的节点数」列出来——这一步还没有骨架，拿不到节点类型
             const nodeCount = chainNodeCountOf(prefs.__chainNodes);
             if (nodeCount > 0) {
@@ -964,13 +960,7 @@
                 }
             }
         };
-        on.addEventListener('change', () => {
-            prefs.__chainContractOn = on.checked === true;
-            save();
-            paint();
-        });
         paint();
-        box.appendChild(onRow);
         box.appendChild(listBox);
         return box;
     }
@@ -1300,7 +1290,7 @@
         const chainPh = el('div');
         chainPh.id = 'eo_progress_host';
         page.appendChild(chainPh);
-        if (S.progress.steps.length) renderProgress();
+        if (S.progress.steps.length && (!S.progress.ownerTab || S.progress.ownerTab === S.activeTab)) renderProgress();
     }
 
     /**
@@ -1453,6 +1443,9 @@
             renderSceneDrafts(page);
         } else if (mode === 'npc') {
             renderNpcDrafts(page);
+        } else if (mode === 'task') {
+            // 2026-12-14：任务模式不生成事件，待选区换成待选任务库
+            renderTaskDrafts(page);
         } else {
             renderGenDrafts(page, mode);
         }
@@ -1514,6 +1507,9 @@
         const chatLine = ev
             ? `\n来自对话：${tag.label}` + (fromElsewhere ? `（注意：该事件记录在对话 ${String(ev.chatId).slice(-6)}，不是当前对话）` : '')
             : '';
+        // 2026-12-14 危晓：没有进行中的事件时，不再显示「当前没有进行中的事件……填好下面的事件名和偏好即可开始」这段。
+        // 那句话只有「还没有任何东西」时才出现，实际常常空着一块地方讲废话；
+        // 现在这一格只在与当前事件或待选有关时才显示，其余情况整块不出现。
         statusBox.textContent = ev
             ? `进行中：${ev.name}\n开始于 ${String(ev.createdAt || '').slice(0, 19)}\n世界书：${ev.worldBook}　条目已同步`
                 + chatLine
@@ -1522,8 +1518,8 @@
                 ? `当前没有进行中的事件（对话：${tag.label}）。上方有 ${draftN} 个待选`
                     + '（' + [singleN ? `${singleN} 个单事件` : '', chainN ? `${chainN} 条事件链` : '']
                         .filter(Boolean).join('、') + '）'
-                : `当前没有进行中的事件（对话：${tag.label}）。填好下面的事件名和偏好即可开始。生成后先进待选，满意再采用。`);
-        page.appendChild(statusBox);
+                : '');
+        if (String(statusBox.textContent || '').trim()) page.appendChild(statusBox);
 
     }
 
@@ -2818,9 +2814,10 @@
         page.appendChild(el('div', 'eo-sec eo-sec-inline', '生成模式'));
         const row = el('div', 'eo-row eo-chainmode');
         const btns = {};
-        const MODES = [['single', '单事件'], ['chain', '事件链'], ['scene', '场景'], ['npc', 'NPC']];
+        // 2026-12-14 危晓：「任务」作为第五个生成模式，排在场景与 NPC 之间
+        const MODES = [['single', '单事件'], ['chain', '事件链'], ['scene', '场景'], ['task', '任务'], ['npc', 'NPC']];
         const paint = () => {
-            for (const mk of ['single', 'chain', 'scene', 'npc']) {
+            for (const mk of ['single', 'chain', 'scene', 'task', 'npc']) {
                 btns[mk].className = 'eo-btn eo-modebtn'
                     + ((prefs.__genMode || 'single') === mk ? ' eo-modebtn-on' : '');
             }
@@ -2881,8 +2878,8 @@
             }
             if (f.key === 'alignMain' || f.key === 'alignSub') {
                 renderNpcAlignRow(page, nf, f, save);
-                // 2026-12-13 危晓：副格下面放一块可折叠的九宫格解释，紧接着才是核心动机。
-                // 折着的时候只占一行，要对照再展开。
+                // 2026-12-14 危晓定稿：九宫格说明紧跟在副取向之后——
+                // 它是选取向时的对照材料，就该贴在两个下拉下面，而不是跟着某个文本字段跑。
                 if (f.key === 'alignSub') renderNpcAlignNotes(page);
                 continue;
             }
@@ -2924,7 +2921,7 @@
         const ph = el('div');
         ph.id = 'eo_progress_host';
         page.appendChild(ph);
-        if (S.progress.steps.length) renderProgress();
+        if (S.progress.steps.length && (!S.progress.ownerTab || S.progress.ownerTab === S.activeTab)) renderProgress();
     }
 
     /**
@@ -3043,6 +3040,18 @@
         const sf = prefs.__sceneForm;
         if (!sf.task || typeof sf.task !== 'object') sf.task = {};
         if (!sf.picked || typeof sf.picked !== 'object') sf.picked = {};
+        // 2026-12-14 防一手：真机上出现过 picked.npc 存成非数组对象的情况。
+        // 列表型要素一律按数组读，形态不对就重建，免得后面 Array.isArray 一路落空、
+        // 界面显示「第 1 个」却读不到引用。
+        for (const elDef of SCENE_ELEMENTS) {
+            if (!elDef.list) continue;
+            if (!Array.isArray(sf.picked[elDef.key])) {
+                if (sf.picked[elDef.key] !== undefined) {
+                    warn('场景表单「' + elDef.label + '」列表形态异常，已重置为空列表');
+                }
+                sf.picked[elDef.key] = [];
+            }
+        }
 
         const save = () => { persistGenForm(); };
 
@@ -3092,7 +3101,14 @@
                     const k = 'rules.' + f.key;
                     if (sf.picked[k] !== undefined) picked[k] = sf.picked[k];
                 }
-                await createScene({ name: sf.name, task: sf.task, picked });
+                // 2026-12-14 危晓：快照在点生成这一刻拍。按引用取一份任务内容写给这次场景，
+                // 之后再改那条待选任务，不影响已经生成出来的结果。没引用就是没有任务（可选项）。
+                let taskForRun = sf.task;
+                if (sf.taskRef && sf.taskRef.id) {
+                    const snap = snapshotTaskRef(sf.taskRef);
+                    taskForRun = Object.assign({}, snap.fields, { taskName: snap.name });
+                }
+                await createScene({ name: sf.name, task: taskForRun, picked });
                 repaintPage();
             } catch (err) {
                 failProgress(err && err.message || String(err));
@@ -3107,7 +3123,7 @@
         const ph = el('div');
         ph.id = 'eo_progress_host';
         page.appendChild(ph);
-        if (S.progress.steps.length) renderProgress();
+        if (S.progress.steps.length && (!S.progress.ownerTab || S.progress.ownerTab === S.activeTab)) renderProgress();
     }
 
     /**
@@ -3115,27 +3131,21 @@
      * 折叠壳用 eo-nodetrig / eo-nodetrig-sum，必填星号走 var(--eo-danger)。
      */
     function renderSceneTask(page, sf, save) {
-        for (const f of TASK_FIELDS) {
-            const row = el('div', 'eo-row');
-            const lab = el('span', null, f.label);
-            if (f.required === true) {
-                const star = el('span', null, '*');
-                star.style.color = 'var(--eo-danger)';
-                star.style.marginLeft = '1px';
-                lab.appendChild(star);
-                lab.title = '必填';
-            }
-            row.appendChild(lab);
-            const inp = el('input', 'eo-input');
-            inp.type = 'text';
-            inp.placeholder = f.hint || '';
-            inp.value = String(sf.task[f.key] || '');
-            inp.addEventListener('input', () => {
-                sf.task[f.key] = inp.value;
-                save();
-            });
-            row.appendChild(inp);
-            page.appendChild(row);
+        // 2026-12-14 危晓：三处的任务块去掉手填，任务只能来自「任务」模式的待选任务。
+        // 场景这里同理：只留一个引用入口，八项由被引用的那条待选任务提供。
+        //
+        // 原先这里还有「委托人可引用 NPC」的入口，它把名字写进 sf.task.client——
+        // 八项不再手填后那个落点就不存在了，所以一并撤掉；要指定委托人，在待选任务里填。
+        page.appendChild(el('div', 'eo-hint', '引用待选任务：'));
+        const wrap = el('div', 'eo-npref-wrap');
+        wrap.appendChild(renderTaskRefPicker(sf.taskRef, (ref) => {
+            sf.taskRef = ref || null;
+            save();
+        }));
+        page.appendChild(wrap);
+        if (sf.taskRef && sf.taskRef.id) {
+            const t = getTask(sf.taskRef.id);
+            if (t) page.appendChild(el('div', 'eo-outline-text', buildTaskEntryContent(t.fields, t.name)));
         }
     }
 
@@ -3202,10 +3212,65 @@
             delRow.appendChild(delBtn);
             box.appendChild(delRow);
 
+            // 2026-12-14 危晓：引用之后不是整条都不填了。
+            //
+            // 引用解决的是「这个人是谁」；「所处位置」「正在做什么」「所知与所不知」讲的是
+            // **这一场戏里**的情形，档案里没有，必须由用户填或由模型按剧情补。
+            // 「是谁」与「反应规则」跟着档案走，引用态下不画（反应规则 2026-12-14 定为不留）。
+            //
+            // 这个位置踩过两次坑，原因相同——「跳过字段」与「渲染引用块」捆在同一个循环里：
+            //   ① return 写在建标签之后 → 只剩「是谁」两个字；
+            //   ② break 提到循环开头 → 引用块一起被跳过，选中后整条空白、连移除入口都没有。
+            // 所以：跳过条件按字段白名单写，引用块挂在「是谁」之后，永远渲染。
+            const refLocked = keyName === 'npc' && Array.isArray(obj.__refs) && obj.__refs.length > 0;
+            // 引用态下仍然要填的字段；不在此列的一律不画
+            const REF_EDITABLE = ['where', 'doing', 'know'];
+            // 「是谁」那一格：引用态下它自己的标签与输入框不画（由引用档案代替），
+            // 未引用时照常画。2026-12-14 修：上一轮改写时把这一行的定义弄丢了，
+            // 只剩下面那句 `it.key === refOwnerKey` 在引用，整页渲染直接抛 ReferenceError。
+            const refOwnerKey = 'who';
+            // 引用入口（2026-12-14 危晓）：这一块**与引用态无关，永远渲染**。
+            // 之前把它塞进「引用态才画」的分支里，结果是——没引用时页面上根本没有选择器，
+            // 用户永远选不到引用；而取消引用的入口也只在引用态存在，取消后又回不去。
+            // 现在是：先画引用块（未引用时是「＋ 引用…」的下拉），再按状态画其余字段。
+            //
+            // 2026-12-14 真机补：**只有 NPC 这一类才挂引用**。怪物与物件不该有——
+            // 原来看的是「是不是列表型」，而列表型有三个（npc / monster / object），
+            // 结果怪物和物件也冒出了「引用已生成或已检索的NPC」。
+            if (keyName === 'npc') {
+                if (!Array.isArray(obj.__refs)) obj.__refs = [];
+                const refWrap = el('div', 'eo-npref-wrap');
+                refWrap.appendChild(el('div', 'eo-hint', '引用已生成或已检索的NPC：'));
+                refWrap.appendChild(renderNpcRefPicker(obj.__refs, (refs) => {
+                    const hadRef = Array.isArray(obj.__refs) && obj.__refs.length > 0;
+                    const nowRef = refs.length > 0;
+                    obj.__refs = refs;
+                    // 「是谁」「反应规则」在引用态由档案代替，所以引用时清掉；
+                    // 但先把手填的那份备份起来，取消引用时原样放回（2026-12-14 危晓）。
+                    // 备份键同样以 __ 开头，跟着表单一起落盘，刷新也不丢。
+                    if (!obj.__backup) obj.__backup = {};
+                    if (nowRef && !hadRef) {
+                        obj.__backup.who = String(obj.who == null ? '' : obj.who);
+                        obj.__backup.react = String(obj.react == null ? '' : obj.react);
+                        delete obj.who;
+                        delete obj.react;
+                    } else if (!nowRef && hadRef) {
+                        obj.who = obj.__backup.who || '';
+                        obj.react = obj.__backup.react || '';
+                        delete obj.__backup.who;
+                        delete obj.__backup.react;
+                    }
+                    save();
+                    repaintPage();
+                }));
+                box.appendChild(refWrap);
+            }
+
             for (const it of elDef.items) {
-                // optional 的栏目（如物件的「特别之处」）带一个勾选框：
-                // 不勾就整条不送出，勾了就是必填——勾了空着不让生成。
-                // 这是本扩展里第三种勾选规则，与普通要素（勾了留空由模型写）不同。
+                const isRefOwner = it.key === refOwnerKey;
+                // 引用态下「是谁」「反应规则」由档案代替，不画；其余字段照常可填
+                const showField = !refLocked || (!isRefOwner && REF_EDITABLE.indexOf(it.key) >= 0);
+                if (!showField) continue;
                 const isOpt = it.optional === true;
                 const hasVal = String(obj[it.key] || '').trim() !== '';
                 const on = isOpt ? (obj.__on && obj.__on[it.key] === true) : true;
@@ -3256,6 +3321,7 @@
                     box.appendChild(inpRow);
                 }
             }
+
         });
     }
 
@@ -3592,6 +3658,9 @@
         const lookActs = el('div', 'eo-draft-acts-look');
         const useActs = el('div', 'eo-draft-acts-use');
 
+        // 2026-12-14 修：这里原先是 NPC 卡片，被误改成了带「任务」折叠按钮的版本——
+        // 补丁匹配到「看正文」那段代码就替换，而 NPC 卡片里也有一模一样的一段。
+        // 现在还原成 NPC 卡片本来的样子（只有「看正文」），场景卡片的改动补到 renderSceneCard 里。
         const btnLook = el('button', 'eo-btn eo-btn-toggle' + (d.__showBody ? ' eo-on' : ''), '看正文');
         btnLook.type = 'button';
         btnLook.addEventListener('click', (e) => {
@@ -3809,6 +3878,20 @@
         const lookActs = el('div', 'eo-draft-acts-look');
         const useActs = el('div', 'eo-draft-acts-use');
 
+        // 2026-12-14 危晓：任务与场景正文分成两个折叠，各自独立开合。
+        // 任务块只放任务全文（与写进世界书「<场景名>·任务」那条同源），正文块只放场景。
+        const taskOpen = !!d.__showTask;
+        const btnTask = el('button', 'eo-btn eo-btn-toggle' + (taskOpen ? ' eo-on' : ''), '任务');
+        btnTask.type = 'button';
+        btnTask.title = '展开/收起本场景的任务（委托内容）';
+        btnTask.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            d.__showTask = !taskOpen;
+            repaintPage();
+        });
+        lookActs.appendChild(btnTask);
+
         const btnLook = el('button', 'eo-btn eo-btn-toggle' + (d.__showBody ? ' eo-on' : ''), '看正文');
         btnLook.type = 'button';
         btnLook.addEventListener('click', (e) => {
@@ -3902,10 +3985,33 @@
         acts.appendChild(useActs);
         item.appendChild(acts);
 
+        // ---- 任务块（2026-12-14 危晓）：只展示任务内容，与场景正文分开 ----
+        // 内容取自 buildTaskEntryContent，与采用时写进世界书「<场景名>·任务」那条同源，
+        // 所以这里看到的就是书里将来会有的，不存在两处口径。
+        if (d.__showTask) {
+            const tb = el('div', 'eo-draft-body');
+            tb.appendChild(el('div', 'eo-draft-sub', '任务'));
+            const pre = el('div', 'eo-outline-text');
+            const taskName = String((d.scene && d.scene.taskName) || ((d.name || '') + '·任务'));
+            const text = buildTaskEntryContent(d.task, taskName);
+            pre.textContent = text || '（本次没有填写任务内容）';
+            tb.appendChild(pre);
+            item.appendChild(tb);
+        }
+
         if (d.__showBody) {
             const body = el('div', 'eo-draft-body');
+            body.appendChild(el('div', 'eo-draft-sub', '场景正文'));
             const txt = el('div', 'eo-outline-text');
-            txt.textContent = buildSceneEntryContent(d.task, d.scene, d.name);
+            // 任务要点已在「任务」块里完整给出，这里不再重复那两行。
+            // 只在展示层裁，buildSceneEntryContent 本身不动——它同时写给世界书条目。
+            const full = buildSceneEntryContent(d.task, d.scene, d.name);
+            txt.textContent = String(full)
+                .split('\n')
+                .filter(l => !/^这里的任务：/.test(l) && !/^任务本身的条目见「/.test(l))
+                .join('\n')
+                .replace(/\n{3,}/g, '\n\n')
+                .trim();
             body.appendChild(txt);
             item.appendChild(body);
         }
@@ -3923,6 +4029,9 @@
             renderGenScene(page, prefs);
         } else if (mode === 'npc') {
             renderGenNpc(page, prefs);
+        } else if (mode === 'task') {
+            // 2026-12-14 危晓：任务模式，纯手填，点「收进待选」不调模型
+            renderGenTask(page, prefs);
         } else {
             renderGenSingle(page);
         }
@@ -4034,12 +4143,15 @@
         }
         btnGo.addEventListener('click', async () => {
             if (S.busy) return;
-            // 2026-11-26 晚 危晓：链级委托开着时，诉求与发布渠道必须填
-            if (prefs.__chainContractOn === true) {
-                const missReq = contractMissingRequired(prefs.__chainContract);
+            // 2026-12-14：任务改由待选任务提供后，这里的校验不再看旧开关。
+            // 界面上已经没有填八项的地方，旧开关若是 true 会把生成永远拦住且无路可走。
+            // 现在只在**引用了任务**时校验，校验的是将被采用的那份内容。
+            if (prefs.__chainContractRef && prefs.__chainContractRef.id) {
+                const t = getTask(prefs.__chainContractRef.id);
+                const missReq = t ? contractMissingRequired(t.fields) : ['引用的待选任务已不存在'];
                 if (missReq.length) {
                     opOut.className = 'eo-bad';
-                    opOut.textContent = '委托已开启，必填项没填：' + missReq.join('、') + '。填完再生成。';
+                    opOut.textContent = '引用的任务缺少必填项：' + missReq.join('、') + '。请到「任务」模式补齐。';
                     return;
                 }
             }
@@ -4102,7 +4214,7 @@
         const ph = el('div');
         ph.id = 'eo_progress_host';
         page.appendChild(ph);
-        if (S.progress.steps.length) renderProgress();
+        if (S.progress.steps.length && (!S.progress.ownerTab || S.progress.ownerTab === S.activeTab)) renderProgress();
 
         // 已经生成过骨架的，把预览挂出来
         if (S.chainDraft) renderChainPreview(page);
@@ -4139,61 +4251,29 @@
      */
     function renderGenContract(prefs) {
         if (!prefs.contract || typeof prefs.contract !== 'object') prefs.contract = {};
+        // 2026-12-14 危晓：委托人可引用既有角色。引用是额外入口，自由文本框原样保留——
+        // 组织、行会这类非人物委托照旧手写。
+        if (!Array.isArray(prefs.contractClientRefs)) prefs.contractClientRefs = [];
         const box = el('details', 'eo-nodetrig');
         const sum = el('summary', 'eo-nodetrig-sum');
         sum.appendChild(el('span', null, '委托'));
         box.appendChild(sum);
 
-        // 2026-11-26 晚 危晓：勾选框要跟文字在同一行、在文字右边
-        const onRow = el('div', 'eo-row');
-        onRow.style.display = 'flex';
-        onRow.style.alignItems = 'center';
-        onRow.style.gap = '6px';
-        onRow.appendChild(el('span', null, '委托开关'));
-        const on = document.createElement('input');
-        on.type = 'checkbox';
-        on.checked = prefs.contractOn === true;
-        on.style.width = '15px';
-        on.style.height = '15px';
-        on.style.margin = '0';
-        onRow.appendChild(on);
-
-        const listBox = el('div');
-        const paint = () => {
-            listBox.textContent = '';
-            if (prefs.contractOn !== true) return;
-            for (const f of CONTRACT_FORM_FIELDS) {
-                const row = el('div', 'eo-row');
-                const lab = el('span', null, f.label);
-                // 2026-11-26 晚 危晓：必填项标红色星号
-                if (f.required === true) {
-                    const star = el('span', null, '*');
-                    star.style.color = 'var(--eo-danger)';
-                    star.style.marginLeft = '1px';
-                    lab.appendChild(star);
-                    lab.title = '必填';
-                }
-                row.appendChild(lab);
-                const inp = el('input', 'eo-input');
-                inp.type = 'text';
-                inp.placeholder = f.hint || '';
-                inp.value = String(prefs.contract[f.key] || '');
-                inp.addEventListener('input', () => {
-                    prefs.contract[f.key] = inp.value;
-                    persistGenForm();
-                });
-                row.appendChild(inp);
-                listBox.appendChild(row);
-            }
-        };
-        on.addEventListener('change', () => {
-            prefs.contractOn = on.checked === true;
+        // 2026-12-14 危晓：任务改由「任务」模式的待选任务提供，这里不再手填八项。
+        // 任务是可选项——不引用也能生成，不作任何提示与拦截。
+        // 快照在点生成时取（见 snapshotTaskRef），此处只记引用。
+        box.appendChild(el('div', 'eo-hint', '引用待选任务：'));
+        box.appendChild(renderTaskRefPicker(prefs.contractRef, (ref) => {
+            prefs.contractRef = ref || null;
             persistGenForm();
-            paint();
-        });
-        paint();
-        box.appendChild(onRow);
-        box.appendChild(listBox);
+        }));
+
+        if (prefs.contractRef && prefs.contractRef.id) {
+            const t = getTask(prefs.contractRef.id);
+            if (t) {
+                box.appendChild(el('div', 'eo-outline-text', buildTaskEntryContent(t.fields, t.name)));
+            }
+        }
         return box;
     }
 
@@ -5198,12 +5278,14 @@
                 opOut.textContent = '请先选择主类型：不同类型的事件有不同结构，不选无法生成。';
                 return;
             }
-            // 2026-11-26 晚 危晓：委托开关开着时，诉求与发布渠道必须填，没填就不让生成
-            if (prefs.contractOn === true) {
-                const missReq = contractMissingRequired(prefs.contract);
+            // 2026-12-14：同上，校验只看引用，不看旧开关——界面上已无填八项处，
+            // 旧开关为 true 时会把生成卡死在没有入口的必填上。
+            if (prefs.contractRef && prefs.contractRef.id) {
+                const t = getTask(prefs.contractRef.id);
+                const missReq = t ? contractMissingRequired(t.fields) : ['引用的待选任务已不存在'];
                 if (missReq.length) {
                     opOut.className = 'eo-bad';
-                    opOut.textContent = '委托已开启，必填项没填：' + missReq.join('、') + '。填完再生成。';
+                    opOut.textContent = '引用的任务缺少必填项：' + missReq.join('、') + '。请到「任务」模式补齐。';
                     return;
                 }
             }
@@ -5280,7 +5362,7 @@
         const ph = el('div');
         ph.id = 'eo_progress_host';
         page.appendChild(ph);
-        if (S.progress.steps.length) renderProgress();
+        if (S.progress.steps.length && (!S.progress.ownerTab || S.progress.ownerTab === S.activeTab)) renderProgress();
     }
 
 
@@ -5365,7 +5447,7 @@
         const invPh = el('div');
         invPh.id = 'eo_progress_host';
         page.appendChild(invPh);
-        if (S.progress.steps.length) renderProgress();
+        if (S.progress.steps.length && (!S.progress.ownerTab || S.progress.ownerTab === S.activeTab)) renderProgress();
 
         // 进度条目（2026-11-06）
         // 原来这里是 innerNodesOf + if(nodes.length)：战斗没有节点、多段事件没有节点，
@@ -8695,5 +8777,3 @@
         box.appendChild(lvOut);
 
     }
-
-

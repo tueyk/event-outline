@@ -236,8 +236,36 @@
                 lines.push('  下面列出的，须按同样的顺序与条数写回；未列出者不得增补，也不得几个并作一段。');
                 arr.forEach((obj, i) => {
                     const titleIt = el.items.find(it => it.title) || el.items[0];
-                    const who = String(obj[titleIt.key] || '').trim() || ('第 ' + (i + 1) + ' 个');
+                    // 2026-12-14：引用了已有角色时，名字取引用项，三格由引用档案提供
+                    const refNames = (Array.isArray(obj.__refs) ? obj.__refs : [])
+                        .map(r => String((r && r.name) || '')).filter(Boolean).join('、');
+                    const who = String(obj[titleIt.key] || '').trim() || refNames || ('第 ' + (i + 1) + ' 个');
                     lines.push('  ' + who + '：');
+                    if (refNames) {
+                        // 2026-12-14 危晓：引用之后**不是**整条都不填了。
+                        // 「所处位置」「正在做什么」「所知与所不知」写的是这一场戏里的情形，
+                        // 档案里没有，该由用户填；没填的由模型按剧情补。
+                        // 「是谁」与「反应规则」跟着档案走，这里不重复。
+                        // 位置放在引用档案之前（档案另段给出），这一段的重点只有「在场情形」。
+                        const REF_KEEP = ['where', 'doing', 'know'];
+                        let any = false;
+                        for (const it of el.items) {
+                            if (REF_KEEP.indexOf(it.key) < 0) continue;
+                            const v = String(obj[it.key] == null ? '' : obj[it.key]).trim();
+                            any = true;
+                            if (v) {
+                                lines.push('    - ' + it.label + '（已给定）：' + v);
+                            } else {
+                                lines.push('    - ' + it.label + '：' + it.hint
+                                    + '（未给定：依其身份与本场景处境作合理延伸，'
+                                    + '须与其取向、状态相容，并与其在档案中的记载一致）');
+                            }
+                        }
+                        if (any) {
+                            lines.push('    - 是谁、反应规则：见下文「引用角色」一段，本处不另撰。');
+                        }
+                        return;
+                    }
                     for (const it of el.items) {
                         // 标了 optional 的栏目：用户没勾就整条不出现，也不许模型自己补
                         const ons = (obj.__on) || {};
@@ -270,6 +298,13 @@
                 }
             }
             lines.push('此项所述者为「此后将如何」，非剧本。写清触发条件即可，不得铺陈为一段叙事。');
+            lines.push('');
+        }
+
+        // 2026-12-14：引用角色的档案。场景 NPC 里引用了已有角色时，三格不写，
+        // 那人的身份与反应规则从这里给，两处口径必须一致。
+        if (o.refText) {
+            lines.push(buildNpcRefsBlock(o.refText));
             lines.push('');
         }
 
@@ -681,7 +716,15 @@
         }
 
         const sceneName = String(o.name || '').trim() || sceneDefaultName(o.task);
-        const taskName = sceneName + '·任务';
+        // 2026-12-14 危晓：任务名要跟着**被引用的那条待选任务**走，不再一律用「场景名·任务」。
+        // 真机：待选任务叫「采石场火鬃师讨伐」，条目里却写成「击杀废弃采石场的火鬃狮·任务」，
+        // 两边对不上号，也没法按任务名去世界书里找。
+        // 取法：调用方按引用取快照时会把任务名放在 task.taskName；没有就退回场景名拼。
+        const taskName = String((o.task && o.task.taskName) || '').trim() || (sceneName + '·任务');
+
+        // 2026-12-14：先解析引用。引用断了就拦在这里，不发请求、不进忙碌态——
+        // 场景里少一个人物，模型会自己编一个补上，比报错糟得多。
+        const refText = await resolveNpcRefsOrThrow(o.picked);
 
         setBusy(true, false, '生成中', 'gen');
         beginAbortableFlow();
@@ -701,6 +744,7 @@
                 picked: o.picked,
                 worldBook: ctxParts.worldBook,
                 ctxText: buildOutlineContextText(ctxParts),
+                refText,
             });
             const systemPrompt = buildSceneSystemPrompt();
 

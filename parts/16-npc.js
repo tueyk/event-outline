@@ -120,7 +120,13 @@
             L.push('  ' + f.key + ':   # ' + f.hint);
         }
         L.push('  alignMain:   # 行事取向（主），九选一');
-        L.push('  alignSub:    # 行事取向（副），可留空');
+        // 2026-12-14 危晓：原来写「可留空」，真机上模型就真的只填了主格、副格空着。
+        // 两个取向都是模型该给的判断，用户没写就由模型补，不许留空。
+        L.push('  alignSub:    # 行事取向（副），必写；须与主格同轴或相邻，不得与主格相同');
+        L.push('');
+        L.push('  行事取向两个键都必须写全，均为九格之一的中文名（守序善良／中立善良／混乱善良／守序中立／');
+        L.push('  绝对中立／混乱中立／守序邪恶／中立邪恶／混乱邪恶）。用户未必写过，未写即由你依其身份、');
+        L.push('  为人、动机与底线推定；副格须与主格同轴或相邻，二者不得相同。');
         L.push('');
         L.push('要求：');
         L.push('  每个键只写它那一栏要求的内容，不要把某一栏的内容写到另一栏名下。');
@@ -196,12 +202,21 @@
             warn('模型给的行事取向（主）「' + npcAlignLabel(modelMain) + '」与用户所选不符，已按用户所选保留');
         }
         // 副格必须与主格同轴或相邻（资料警告过「守序+混乱硬配」）。
-        // 副格是可选项，不合格就丢掉，不值得为它中止整份生成。
+        //
+        // 2026-12-14 危晓：副格改成必填。原来「不合格就丢掉」等于默许模型不写，
+        // 真机上它只给了主格。现在：与主格相同或相距过远都不算合格，
+        // 记一条问题让上层按失败处理，而不是静默删掉。
         if (npc.alignSub) {
-            if (!npc.alignMain || !npcAlignNeighbors(npc.alignMain).some(a => a.key === npc.alignSub)) {
-                warn('行事取向（副）「' + npcAlignLabel(npc.alignSub) + '」与主相距过远，已略去');
+            const same = npc.alignSub === npc.alignMain;
+            const far = !npc.alignMain || !npcAlignNeighbors(npc.alignMain).some(a => a.key === npc.alignSub);
+            if (same || far) {
+                problems.push('行事取向（副）「' + npcAlignLabel(npc.alignSub) + '」'
+                    + (same ? '与主格相同' : '与主格相距过远') + '，须与主格同轴或相邻且不相同');
                 delete npc.alignSub;
             }
+        } else if (!userSub) {
+            // 用户没写、模型也没给：这是漏写，不能当成「本来就该空着」
+            problems.push('缺少行事取向（副）：九格中取一格，须与主格同轴或相邻');
         }
 
         // 其余文本字段
@@ -380,6 +395,7 @@
             const res = parseNpc(raw, { fields, name: o.name });
             if (!res.ok) {
                 // 与场景一致：漏写记警告照常进待选，真解析不出来才拦
+                // 2026-12-14：缺行事取向（主/副）算硬错，不放行——这是模型的判断，不该空着进来
                 const fatal = res.problems.filter(p => !/^漏写了 /.test(p) && !/^缺少必填项/.test(p));
                 if (fatal.length) {
                     error('NPC 解析失败：' + res.problems.join('；'));
@@ -550,3 +566,4 @@
         log('已保存对 NPC「' + name + '」的修改');
         return draft;
     }
+

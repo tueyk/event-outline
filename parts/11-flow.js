@@ -1091,7 +1091,15 @@
     function resetProgress() {
         S.progress.steps = [];
         S.progress.startedAt = 0;
+        // 2026-12-14：归属页签一并清掉，免得上一轮的标记顶到下一轮
+        S.progress.ownerTab = '';
         if (S.progress.timer) { clearInterval(S.progress.timer); S.progress.timer = null; }
+        // 2026-12-14：把界面上那个节点也摘掉。原来只清数据不清 DOM，
+        // 下一轮重新渲染时会再挂一份，屏幕上就出现两条进度。
+        if (S.panelEl) {
+            const stray = S.panelEl.querySelector('#eo_progress');
+            if (stray && stray.parentNode) stray.parentNode.removeChild(stray);
+        }
     }
 
     /** 开始一次带进度的操作，返回 step 函数 */
@@ -1099,6 +1107,9 @@
         resetProgress();
         S.progress.startedAt = Date.now();
         S.progress.title = title;
+        // 2026-12-14：记下这一轮进度是哪一页发起的。renderProgress 只往这一页挂，
+        // 别的页面渲染时不显示——否则换模式/重绘时进度条会被别的页面抢走，看起来多处同时在跑。
+        S.progress.ownerTab = S.activeTab || '';
         renderProgress();
         // 每秒刷新一次耗时，让用户看到时间在走
         S.progress.timer = setInterval(() => {
@@ -1148,9 +1159,29 @@
 
     function renderProgress() {
         if (!S.panelEl) return;
+        // 2026-12-14 修：进度条只挂在**发起这次操作的那一页**。
+        //
+        // 原来的毛病：`#eo_progress` 只有一个节点，而各页渲染末尾都会调 renderProgress()，
+        // 每次调用都把这个节点「搬」到自己页面的锚点下——于是哪里有锚点、哪里就显示，
+        // 换模式或重绘时上一页的进度条被后面的页面抢走，表现为「多个页面同时显示进度」。
+        //
+        // 现在按 S.progressOwner 认页：它是发起操作的页签键（gen / inv / npcp …），
+        // 只有当前页签与它相同才挂；其余页面渲染时一律不显示进度条。
+        const ownerTab = S.progress.ownerTab || '';
+        const activeTab = S.activeTab || '';
+        if (ownerTab && activeTab && ownerTab !== activeTab) {
+
+            // 不是这一页发起的：把可能残留在本页的进度条摘掉（不销毁节点，可能还在原页上用）
+            const stray = S.panelEl.querySelector('#eo_progress');
+            if (stray && stray.parentNode) stray.parentNode.removeChild(stray);
+            return;
+        }
         // 进度条挂在操作按钮下方：找当前页的锚点，找不到才退回面板顶部
         const host = S.panelEl.querySelector('#eo_progress_host');
-        let box = document.getElementById('eo_progress');
+        // 2026-12-14：只在**本面板**里找那个节点。
+        // 原来用 document.getElementById，页面重建后可能拿到已经脱离文档的旧节点，
+        // 于是新节点又建一个，屏幕上出现两条进度——这是「多处同时显示」的另一半原因。
+        let box = S.panelEl.querySelector('#eo_progress');
         if (!box) {
             box = document.createElement('div');
             box.id = 'eo_progress';
@@ -1170,6 +1201,39 @@
             } else if (bodyEl && box.parentNode !== bodyEl) {
                 bodyEl.appendChild(box);
             }
+        }
+        // 2026-12-14 NPC 页：进度条可折叠。
+        // 该页的步骤条目最多（分批检索时一批两行），整块高度会顶掉下面的结果，
+        // 所以给一个 <details>：检索开始自动展开、结束自动折叠（状态放 S.npcProgressOpen），
+        // 摘要行常显标题、已用时与进行中的那一步，折起来也知道进度到了哪里。
+        // 其余页面（单事件、事件链、盘点）没有这个开关，走的仍是原来的整块渲染。
+        const collapsible = S.activeTab === 'npcp';
+        if (collapsible) {
+            box.innerHTML = '';
+            const det = document.createElement('details');
+            det.className = 'eo-progress-box';
+            det.open = !!S.npcProgressOpen;
+            det.addEventListener('toggle', () => {
+                // 用户手动开合后以手动为准，下一轮检索开始时再自动展开
+                S.npcProgressOpen = !!det.open;
+            });
+            const sum = document.createElement('summary');
+            sum.className = 'eo-progress-sum';
+            const st2 = S.progress.steps || [];
+            const running = st2.find(s => !s.done && !s.failed);
+            const lastDone = st2.filter(s => s.done).slice(-1)[0];
+            // 计时兜底同 buildProgressHtml：没有起点（startedAt=0）时按 0 起算
+            const sec = S.progress.startedAt ? Math.floor((Date.now() - S.progress.startedAt) / 1000) : 0;
+            sum.textContent = (S.progress.title || '进度') + '　已用时 ' + sec + ' 秒'
+                + (running ? '　' + running.text : (lastDone ? '　' + lastDone.text : ''));
+            det.appendChild(sum);
+            const inner = document.createElement('div');
+            inner.className = 'eo-progress-inner';
+            inner.innerHTML = buildProgressHtml();
+            det.appendChild(inner);
+            box.appendChild(det);
+            box.style.display = S.progress.steps.length ? 'block' : 'none';
+            return;
         }
         box.innerHTML = buildProgressHtml();
         box.style.display = S.progress.steps.length ? 'block' : 'none';
@@ -1466,6 +1530,9 @@
         if (!context) throw new Error('未取到酒馆上下文');
         if (!context.chatId) throw new Error('请先打开一个对话');
 
+        // 2026-12-14：链级任务同样在点生成这一刻按引用拍快照（一条链上多个节点共用这一份）
+        applyTaskRefToPrefs(prefs, '__chainContractRef', '__chainContract');
+
         // 2026-11-24 危晓定：事件链里期望结局改成必填。
         // 没有它，这一环收在哪没人定；关掉 AI 补充又没手填走向时，这一环会一条走向都没有，链子就断了。
         // 只校验用户确实要了的节点（类型或一句话填了），空节点不算。
@@ -1671,6 +1738,10 @@
         const pick = pickWriteWorldBook();
         if (!pick.book) throw new Error(pick.reason);
         const book = pick.book;
+
+        // 2026-12-14 危晓：任务的快照在**点生成这一刻**拍。按引用取一份内容写进本次运行，
+        // 之后再改那条待选任务，不影响已经生成出来的结果。没引用就是没有任务——任务可选项。
+        applyTaskRefToPrefs(prefs, 'contractRef', 'contract');
 
         const pos = chainPosOf(chain, nodeIdx);
         const nodes = Array.isArray(chain.nodes) ? chain.nodes : [];
@@ -4007,9 +4078,47 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
 /* 进度条：失败那一步要看得出来是哪一步（2026-11-02） */
 .eo-progress-row.eo-progress-failed{color:var(--eo-danger);font-weight:600;}
 .eo-progress-row.eo-progress-failed .eo-progress-mark{color:var(--eo-danger);font-weight:700;}
+/* 2026-12-14 NPC 页：可折叠进度条。
+   摘要行常显标题、已用时与当前步骤，折起来也知道进度到哪；展开后限高自滚，
+   避免分批检索时几十行步骤把下面的结果顶出首屏。 */
+.eo-progress-box{font-size:12px;}
+.eo-progress-sum{cursor:pointer;color:var(--eo-text);font-weight:600;list-style:none;}
+.eo-progress-sum::-webkit-details-marker{display:none;}
+.eo-progress-sum::before{content:'▸';display:inline-block;width:14px;color:var(--eo-text-4);}
+.eo-progress-box[open]>.eo-progress-sum::before{content:'▾';}
+.eo-progress-inner{max-height:32dvh;overflow-y:auto;margin-top:6px;
+  overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}
+
+/* 2026-12-14 NPC 页的列表：单行紧凑条目。
+   原先是「名字一行 + 按钮一行」的卡片，一页几十条时页面被拉得很长。 */
+/* 2026-12-14 改用生成页参数块那套折叠写法（.eo-nodetrig），本页只补摘要行与正文的排布。
+   整行就是 summary，点一下展开——不再单独给「看正文」按钮。 */
+.eo-npitem{margin:4px 0;}
+.eo-nplist-wrap{margin-bottom:10px;}
+.eo-npitem>summary.eo-npsum{display:flex;align-items:center;gap:8px;min-height:22px;}
+.eo-nprow-name{flex:1 1 auto;min-width:0;font-size:13px;color:var(--eo-text);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.eo-nprow-acts{flex:none;display:flex;gap:6px;align-items:center;}
+.eo-nprow-btn{padding:1px 8px;font-size:12px;line-height:1.5;}
+.eo-nprow-body{margin:0;padding:8px 10px 10px;border-top:1px dashed var(--eo-line);
+  white-space:pre-wrap;word-break:break-word;line-height:1.65;font-size:12.5px;
+  color:var(--eo-text-2);background:var(--eo-bg-soft);max-height:40dvh;overflow-y:auto;
+  overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}
+/* 2026-12-14：模板原文折叠块。只在调试模式下出现，样式压得比正文更淡，
+   提醒它是排查用的技术细节，不是给人读的正文。 */
+.eo-nprow-rawbox{border-top:1px dashed var(--eo-line);}
+.eo-nprow-rawbox>summary{padding:4px 10px;cursor:pointer;list-style:none;}
+.eo-nprow-rawbox>summary::-webkit-details-marker{display:none;}
+.eo-nprow-rawbox>summary::before{content:'▸';display:inline-block;width:12px;color:var(--eo-text-4);}
+.eo-nprow-rawbox[open]>summary::before{content:'▾';}
+.eo-nprow-body.eo-nprow-raw{color:var(--eo-text-4);font-size:12px;max-height:32dvh;}
+.eo-nppager{gap:10px;}
 .eo-draft-name{font-weight:700;color:var(--eo-text-2);font-size:13px;}
 .eo-draft-meta{font-size:11px;color:var(--eo-text-4);}
 .eo-draft-brief{font-size:12px;color:var(--eo-text-6);line-height:1.6;margin:4px 0 6px;}
+/* 2026-12-14：待选场景卡片里「任务」与「场景正文」两个折叠块的小标题 */
+.eo-draft-sub{font-size:12px;font-weight:700;color:var(--eo-text-3);margin:2px 0 6px;}
+.eo-draft-sub::before{content:'▾ ';color:var(--eo-accent);}
 .eo-draft-body{margin-top:8px;border-top:1px dashed var(--eo-line);padding-top:8px;}
 /* 草稿编辑：中文表单，一格一格填，不用看 YAML */
 .eo-draft-edit .eo-form-sec{font-weight:600;color:var(--eo-text-2);font-size:13px;margin:12px 0 6px;

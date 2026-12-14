@@ -43,7 +43,8 @@
     logAtBottom: true,
         autoCheckTimer: null,
         autoRunning: false,
-        progress: { steps: [], startedAt: 0, timer: null },
+        // 2026-12-14：ownerTab 记这一轮进度是哪一页发起的，进度条只挂那一页
+        progress: { steps: [], startedAt: 0, timer: null, ownerTab: '' },
         previewDraftIds: new Set(),
         // 和 previewDraftIds 分开：看原文不必连大纲一起展开（2026-11-04）
         previewRawDraftIds: new Set(),
@@ -56,5 +57,11 @@
         // 为什么放在这里而不是逐层传参：链路是 createEvent → callModel → doCallModel → 直连/generateRaw，
         // 中间隔着八个片段，参数一路加下去每个签名都要改；而它是一次生成的上下文，不是某个函数的入参。
         // 用完不自动清——同一件事的一个 ID 会连续用于重试与后续节点，清早了反而会换成一个没见过的 ID。
+        // 2026-12-14 NPC 页：这一页要读到的世界书原文（长驻看板，书改了要看得见），
+        // 结构 { name, data, loading }。这是页面缓存，不是检索结果——结果在聊天存档里。
+        npcPageBook: null,
+        // 2026-12-14 NPC 页：进度条的展开状态。
+        // 检索开始时自动展开、结束时自动折叠（危晓定）；用户手动开合后以手动为准。
+        npcProgressOpen: false,
     };
 

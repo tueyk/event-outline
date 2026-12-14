@@ -871,7 +871,10 @@
             // 2026-11-26 需求 4.32：委托块不在参数表里，同样必须进这张白名单，否则刷新就丢。
             // 链级那三项也是生成页参数（链级设置里填），一起进。
             'contractOn', 'contract',
-            '__chainContractOn', '__chainContract', '__chainContractCoverage']) {
+            '__chainContractOn', '__chainContract', '__chainContractCoverage',
+            // 2026-12-14：任务改由引用提供后，这两个引用记录同样是页面级参数，
+            // 不在白名单里就会在切换类型时被丢掉（表现为「刚引用的任务不见了」）。
+            'contractRef', '__chainContractRef']) {
             if (prefs && prefs[k] !== undefined) keep[k] = prefs[k];
         }
         byType[type] = keep;
@@ -965,6 +968,18 @@
         };
     }
 
+    /**
+     * 生成页表单对象（2026-12-14）：NPC 页的每页条数也挂在它上面，和生成页共用同一份
+     * 「跟着对话留着的页面表单」。原来读落盘只在 getDraftPrefs 里做，NPC 页要拿它时
+     * prefs 可能还没被读出来（进页面不经过生成页），所以这里补一个只读入口。
+     */
+    function ensureGenPrefs() {
+        if (!S.draftPrefs) {
+            try { getDraftPrefs(); } catch (e) { S.draftPrefs = defaultPrefs(); }
+        }
+        return S.draftPrefs;
+    }
+
     function persistGenForm() {
         const s = getSettings();
         // 2026-11-06 M4.2：当前这套值同时写回它自己的类型名下。
@@ -1010,7 +1025,16 @@
                 // 否则沿用扁平这份（用户可能刚切到没填过的类型）
                 const type = String(S.draftPrefs.eventMainType || '').trim();
                 if (type && hasTypePrefs(type)) {
+                    // 2026-12-14 修：getTypePrefs 返回的是「档位参数表」，不含 __sceneForm /
+                    // __npcPage / __genMode 这类页面级字段。直接 assign 进来会把界面刚写进去的
+                    // 页面表单整张盖掉——真机表现是场景表单填完不落盘（genForm 存下来是空的）。
+                    // 页面级字段一律保留本地那份，只有档位参数跟着类型走。
+                    const keep = {};
+                    for (const k of Object.keys(S.draftPrefs)) {
+                        if (k.indexOf('__') === 0) keep[k] = S.draftPrefs[k];
+                    }
                     Object.assign(S.draftPrefs, getTypePrefs(type));
+                    Object.assign(S.draftPrefs, keep);
                 }
             }
             if (!S.draftName && saved.name) S.draftName = saved.name;
@@ -3022,4 +3046,3 @@
         parts.push(ctxParts.recentChat || '（无）');
         return parts.join('\n');
     }
-
