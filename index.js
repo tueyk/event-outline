@@ -4511,6 +4511,10 @@
             key: 'breaking', label: '破格点',
             hint: '什么情况下他会偏离自己一贯的取向；这是剧情张力所在',
         },
+        {
+            key: 'recentActivity', label: '近况',
+            hint: '最近在做什么、眼下正忙哪件事；可留空，留空由模型依据身份、动机与近期剧情补写',
+        },
     ];
 
     /** 某档位下的字段（顺序即界面顺序） */
@@ -4547,6 +4551,8 @@
             + '\n例：不接屠村的单，不卖队友',
         breaking: '问自己：什么情况下他会违背自己一贯的取向？'
             + '\n例：平时守契约，但若雇主害死他的队友，他会毁约报复',
+        recentActivity: '问自己：他最近在做什么？手头正忙着哪件事？'
+            + '\n例：近来每晚都去城西赌坊，欠了一笔还不上；白天仍在码头帮人搬货',
     };
 
     // ---- NPC 页（2026-12-14 需求 `20261213-2357`）：读世界书自带的角色条目 ----
@@ -4585,7 +4591,6 @@
     /** 引用记录里区分来源的标记 */
     const NPC_REF_SELF = 'self';
     const NPC_REF_BOOK = 'book';
-
     // ==================== 1. 状态 ====================
     // 界面的可变状态只有这一个对象（评审 B2，2026-11-02 收口）。
     // 新增状态一律加在这里，别在文件各处分头 let——分头写过一次就散成十几处，
@@ -4632,7 +4637,7 @@
         autoCheckTimer: null,
         autoRunning: false,
         // 2026-12-14：ownerTab 记这一轮进度是哪一页发起的，进度条只挂那一页
-        progress: { steps: [], startedAt: 0, timer: null, ownerTab: '' },
+        progress: { steps: [], startedAt: 0, endedAt: 0, timer: null, ownerTab: '', ownerMode: '', hostKey: '' },
         previewDraftIds: new Set(),
         // 和 previewDraftIds 分开：看原文不必连大纲一起展开（2026-11-04）
         previewRawDraftIds: new Set(),
@@ -4652,7 +4657,6 @@
         // 检索开始时自动展开、结束时自动折叠（危晓定）；用户手动开合后以手动为准。
         npcProgressOpen: false,
     };
-
     // ==================== 2. 上下文 ====================
 
     function ctx() {
@@ -12034,7 +12038,8 @@
         const base = String(profile.baseUrl || '').trim().replace(/\/+$/, '');
         if (!base) throw new Error('直连配置缺少 base URL');
         if (!profile.model) throw new Error('直连配置缺少模型名');
-        if (!profile.apiKey) throw new Error('直连配置缺少 API 密钥');
+        const apiKey = String(profile.apiKey || '').trim();
+        if (!apiKey) throw new Error('直连配置缺少 API 密钥');
 
         const url = /\/chat\/completions$/.test(base) ? base : base + '/chat/completions';
         const body = {
@@ -12056,13 +12061,14 @@
         mergeYamlInto(body, profile.includeBody);
         excludeYamlKeys(body, profile.excludeBody);
         mergeYamlInto(extraHeaders, profile.includeHeaders);
-        // 2026-12-04（危晓）：酒馆后端发请求时会自己带上 Authorization: Bearer <custom 密钥>，
-        // 我们在 custom_include_headers 里再写一份，结果变成「Bearer sk-x; Bearer sk-x」（分号拼接），
-        // 服务端读到的密钥就多了尾巴，一律 401 Invalid credential。所以必须在合并完用户自定义头之后
-        // 把同名那个删掉（2026-12-04 审查发现原来写在了合并之前，遍历的是空对象，等于没删）。
+        // 2026-12-15：酒馆后端默认按全局 custom 连接取当前激活密钥，不看扩展配置档里的 apiKey。
+        // 这里用本档的密钥生成唯一一份 Authorization，经 custom_include_headers 交给后端；
+        // 后端在最终请求头里用自定义头覆盖默认头，每个配置档才真正各用各的密钥。
+        // 先删掉用户「包含请求标头」里可能写的同名头，保证不由那里改写鉴权。
         Object.keys(extraHeaders).forEach((k) => {
             if (String(k).toLowerCase() === 'authorization') delete extraHeaders[k];
         });
+        extraHeaders.Authorization = 'Bearer ' + apiKey;
 
         // 2026-12-02（危晓）：目标地址是 opencode 时补一个会话头，其余地址一个字节都不改。
         // 放在用户自定义头之后调：用户自己写了同名头就以他的为准。
@@ -12113,6 +12119,8 @@
                     // .../v1/chat/completions/chat/completions，opencode 回 Not Found。
                     custom_url: base,
                     custom_include_headers: Object.entries(extraHeaders).map(([k, v]) => k + ': ' + v).join('\n'),
+                    custom_include_body: String(profile.includeBody || ''),
+                    custom_exclude_body: String(profile.excludeBody || ''),
                     model: profile.model,
                     messages: body.messages,
                     temperature: body.temperature,
@@ -13448,7 +13456,6 @@
         }
         return { structured, raw: String(raw || '') };
     }
-
     // ==================== 10. 事件流程 ====================
 
     let busy = S.busy; // 引用指向 S，值统一存 S
@@ -13543,6 +13550,8 @@
             resetProgress();
         } else if (!on && keepProgress) {
             // 跑完了：停掉计时器，保留进度列表让人看清各步耗时，几秒后变淡
+            // 2026-12-15：记下结束时刻，后续任何重绘都按这个时刻算耗时，不再跟着 Date.now() 继续走。
+            if (S.progress.startedAt && !S.progress.endedAt) S.progress.endedAt = Date.now();
             if (S.progress.timer) { clearInterval(S.progress.timer); S.progress.timer = null; }
             const box = S.panelEl && S.panelEl.querySelector('#eo_progress');
             if (box) {
@@ -14542,8 +14551,11 @@
     function resetProgress() {
         S.progress.steps = [];
         S.progress.startedAt = 0;
+        S.progress.endedAt = 0;
         // 2026-12-14：归属页签一并清掉，免得上一轮的标记顶到下一轮
         S.progress.ownerTab = '';
+        S.progress.ownerMode = '';
+        S.progress.hostKey = '';
         if (S.progress.timer) { clearInterval(S.progress.timer); S.progress.timer = null; }
         // 2026-12-14：把界面上那个节点也摘掉。原来只清数据不清 DOM，
         // 下一轮重新渲染时会再挂一份，屏幕上就出现两条进度。
@@ -14553,17 +14565,28 @@
         }
     }
 
-    /** 开始一次带进度的操作，返回 step 函数 */
-    function startProgress(title) {
+    /** 开始一次带进度的操作，返回 step 函数；hostKey 用于同一模式内多个锚点的场景（事件链） */
+    function startProgress(title, hostKey) {
         resetProgress();
         S.progress.startedAt = Date.now();
+        S.progress.endedAt = 0;
         S.progress.title = title;
+        S.progress.hostKey = String(hostKey || '');
         // 2026-12-14：记下这一轮进度是哪一页发起的。renderProgress 只往这一页挂，
         // 别的页面渲染时不显示——否则换模式/重绘时进度条会被别的页面抢走，看起来多处同时在跑。
         S.progress.ownerTab = S.activeTab || '';
+        // 2026-12-16：生成页下分单事件/事件链/场景/任务/NPC 五个子模式，共用 gen 页签。
+        // 再记一次发起时的子模式；切到别的子模式时进度条不跟过去，更不会落到面板顶部。
+        S.progress.ownerMode = S.activeTab === 'gen'
+            ? String((S.draftPrefs && S.draftPrefs.__genMode) || 'single')
+            : '';
         renderProgress();
         // 每秒刷新一次耗时，让用户看到时间在走
         S.progress.timer = setInterval(() => {
+            if (S.progress.endedAt || !S.busy) {
+                if (S.progress.timer) { clearInterval(S.progress.timer); S.progress.timer = null; }
+                return;
+            }
             const box = S.panelEl && S.panelEl.querySelector('#eo_progress');
             if (!box) return;
             const sec = S.progress.startedAt ? Math.floor((Date.now() - S.progress.startedAt) / 1000) : 0;
@@ -14627,8 +14650,29 @@
             if (stray && stray.parentNode) stray.parentNode.removeChild(stray);
             return;
         }
-        // 进度条挂在操作按钮下方：找当前页的锚点，找不到才退回面板顶部
-        const host = S.panelEl.querySelector('#eo_progress_host');
+        const ownerMode = S.progress.ownerMode || '';
+        const activeMode = activeTab === 'gen'
+            ? String((S.draftPrefs && S.draftPrefs.__genMode) || 'single')
+            : '';
+        if (ownerTab === 'gen' && ownerMode && activeMode !== ownerMode) {
+            // 生成页的另一个子模式（例如 NPC 还在生成时切到任务编辑）不是发起页：
+            // 摘掉残留节点并返回，等切回发起子模式时再挂回它自己的进度锚点。
+            const stray = S.panelEl.querySelector('#eo_progress');
+            if (stray && stray.parentNode) stray.parentNode.removeChild(stray);
+            return;
+        }
+        // 进度条挂在操作按钮下方：优先按 hostKey 找专属锚点；没有指定时才用默认锚点。
+        const hostKey = S.progress.hostKey || '';
+        const host = S.panelEl.querySelector(hostKey
+            ? '[data-progress-host="' + hostKey + '"]'
+            : '#eo_progress_host');
+        if (hostKey && !host) {
+            // 指定的锚点还没渲染出来（例如事件链页先渲染骨架按钮、后渲染节点预览）：
+            // 先摘掉旧节点等锚点出现，绝不临时挂到面板顶部。
+            const stray = S.panelEl.querySelector('#eo_progress');
+            if (stray && stray.parentNode) stray.parentNode.removeChild(stray);
+            return;
+        }
         // 2026-12-14：只在**本面板**里找那个节点。
         // 原来用 document.getElementById，页面重建后可能拿到已经脱离文档的旧节点，
         // 于是新节点又建一个，屏幕上出现两条进度——这是「多处同时显示」的另一半原因。
@@ -14674,13 +14718,16 @@
             const running = st2.find(s => !s.done && !s.failed);
             const lastDone = st2.filter(s => s.done).slice(-1)[0];
             // 计时兜底同 buildProgressHtml：没有起点（startedAt=0）时按 0 起算
-            const sec = S.progress.startedAt ? Math.floor((Date.now() - S.progress.startedAt) / 1000) : 0;
-            sum.textContent = (S.progress.title || '进度') + '　已用时 ' + sec + ' 秒'
+            const endAt = S.progress.endedAt || Date.now();
+            const sec = S.progress.startedAt ? Math.floor((endAt - S.progress.startedAt) / 1000) : 0;
+            const timing = S.progress.endedAt ? '共用时' : '已用时';
+            sum.textContent = (S.progress.title || '进度') + '　' + timing + ' ' + sec + ' 秒'
                 + (running ? '　' + running.text : (lastDone ? '　' + lastDone.text : ''));
             det.appendChild(sum);
             const inner = document.createElement('div');
             inner.className = 'eo-progress-inner';
-            inner.innerHTML = buildProgressHtml();
+            // 折叠摘要已经显示标题与耗时，展开后的内部只列步骤，避免同一行标题出现两遍。
+            inner.innerHTML = buildProgressHtml(true);
             det.appendChild(inner);
             box.appendChild(det);
             box.style.display = S.progress.steps.length ? 'block' : 'none';
@@ -14690,10 +14737,12 @@
         box.style.display = S.progress.steps.length ? 'block' : 'none';
     }
 
-    function buildProgressHtml() {
+    function buildProgressHtml(rowsOnly) {
         // 2026-11-27：没有走 startProgress 就直接 step 的流程（例如采用整条链），
         // startedAt 还是 0，按 (now - 0) 算会显示成「已用时 1795766665 秒」。没有起点就从 0 起算。
-        const sec = S.progress.startedAt ? Math.floor((Date.now() - S.progress.startedAt) / 1000) : 0;
+        const endAt = S.progress.endedAt || Date.now();
+        const sec = S.progress.startedAt ? Math.floor((endAt - S.progress.startedAt) / 1000) : 0;
+        const timing = S.progress.endedAt ? '共用时' : '已用时';
         const rows = S.progress.steps.map((s) => {
             // 失败那一步单独标红（2026-11-02）：以前失败后就停在 ⋯ 或灰着，看不出卡在哪
             if (s.failed) {
@@ -14705,8 +14754,9 @@
             return `<div class="eo-progress-row${s.done ? ' eo-progress-done' : ''}">`
                 + `<span class="eo-progress-mark">${mark}</span>${escapeHtml(s.text)}${cost}</div>`;
         }).join('');
+        if (rowsOnly) return rows;
         return `<div class="eo-progress-head">${escapeHtml(S.progress.title || '处理中')}`
-            + `　<span class="eo-progress-timer">已用时 ${sec} 秒</span></div>${rows}`;
+            + `　<span class="eo-progress-timer">${timing} ${sec} 秒</span></div>${rows}`;
     }
 
     function genEventId() {
@@ -18242,7 +18292,6 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
                 .catch(e => warn('校正条目位置失败', e));
         }
     }
-
     // ==================== 11. 界面 ====================
     /** 建一个元素：标签、类名、文字。全文件都在用 */
     function el(tag, cls, text) {
@@ -19534,6 +19583,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         // 不然它同样会退回面板顶部，与单事件的位置对不上。
         const chainPh = el('div');
         chainPh.id = 'eo_progress_host';
+        chainPh.dataset.progressHost = 'chain-nodes';
         page.appendChild(chainPh);
         if (S.progress.steps.length && (!S.progress.ownerTab || S.progress.ownerTab === S.activeTab)) renderProgress();
     }
@@ -19611,7 +19661,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         let prevExit = state.last ? state.last.exitState : null;
         setBusy(true, false, '正在逐条生成事件', 'gen-chain');
         try {
-            startProgress('正在生成事件链');
+            startProgress('正在生成事件链', 'chain-nodes');
             // 2026-12-04 危晓：只缺几节时不整条重来——partial 时 runChain 只跑缺的节，
             // 已经生成好的留在待选里不动，生成出来的就是补上的那份。
             const made = await runChain(chain, d.chainId, prefs, mode, {
@@ -19689,7 +19739,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         } else if (mode === 'npc') {
             renderNpcDrafts(page);
         } else if (mode === 'task') {
-            // 2026-12-14：任务模式不生成事件，待选区换成待选任务库
+            // 2026-12-14：任务模式不生成事件，待选区换成待选任务
             renderTaskDrafts(page);
         } else {
             renderGenDrafts(page, mode);
@@ -19705,28 +19755,19 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         // 场景模式说场景的话，不能拿事件的状态卡套上去——
         // 原来这里不分模式，界面已经是「场景」了，状态行还在讲「当前没有进行中的事件…填好事件名和偏好」。
         if ((prefs.__genMode || 'single') === 'npc') {
-            const box = el('div', 'eo-box');
-            const tagN = currentChatTag();
             const draftsN = listNpcDrafts();
             const adoptedN = listAdoptedNpcs();
-            box.textContent = (draftsN.length || adoptedN.length)
-                ? '对话：' + tagN.label + '　待选 ' + draftsN.length + ' 个'
-                    + (adoptedN.length ? '，已采用 ' + adoptedN.length + ' 个' : '')
-                : '对话：' + tagN.label + '。选好档位、填上已知的部分即可生成。生成后先进待选，满意再采用。';
+            if (!draftsN.length && !adoptedN.length) return;
+            const box = el('div', 'eo-box');
+            const tagN = currentChatTag();
+            box.textContent = '对话：' + tagN.label + '　待选 ' + draftsN.length + ' 个'
+                + (adoptedN.length ? '，已采用 ' + adoptedN.length + ' 个' : '');
             page.appendChild(box);
             return;
         }
 
         if ((prefs.__genMode || 'single') === 'scene') {
-            const box = el('div', 'eo-box');
-            const tagS = currentChatTag();
-            const drafts = listSceneDrafts();
-            const adopted = listAdoptedScenes();
-            box.textContent = (drafts.length || adopted.length)
-                ? '对话：' + tagS.label + '　待选 ' + drafts.length + ' 个'
-                    + (adopted.length ? '，已采用 ' + adopted.length + ' 个' : '')
-                : '对话：' + tagS.label + '。填好下方的场景名、任务与要素即可生成。生成后先进待选，满意再采用。';
-            page.appendChild(box);
+            // 场景模式不显示对话与待选计数条；待选数量看「待选场景（N）」标题。
             return;
         }
 
@@ -20195,8 +20236,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
             const dChains = new Set(drafts.filter(x => x && x.chain && x.chain.id).map(x => x.chain.id));
             const dHead = el('div', 'eo-sec eo-sec-inline');
             dHead.appendChild(el('span', null, wantChain
-                ? `待选事件链（${dChains.size}/${draftCap('chain')}）`
-                : `待选事件（${dSingles.length}/${draftCap('single')}）`));
+                ? `待选事件链（${dChains.size}）`
+                : `待选事件（${dSingles.length}）`));
 
             page.appendChild(dHead);
 
@@ -21102,6 +21143,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         }
         const nf = prefs.__npcForm;
         if (!nf.fields || typeof nf.fields !== 'object') nf.fields = {};
+        if (typeof nf.keywords !== 'string') nf.keywords = '';
         const save = () => { persistGenForm(); };
 
         // 2026-12-13 危晓定：取消「配角/重要」两档，页面直接从「角色」开始。
@@ -21137,6 +21179,16 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
             }), f.hint));
         }
 
+        // 世界书绿灯关键词：用户可填；留空由模型拟定；采用前始终可编辑。
+        page.appendChild(el('div', 'eo-sec eo-sec-inline', '世界书关键词'));
+        page.appendChild(formRow('关键词', inputField({
+            value: nf.keywords || '',
+            multi: true,
+            rows: 1,
+            placeholder: NPC_KEYWORDS_PLACEHOLDER,
+            onCommit: v => { nf.keywords = v; save(); },
+        }), { hint: NPC_KEYWORDS_INPUT_HINT }));
+
         // ---- 生成 ----
         const genRow = el('div', 'eo-row');
         genRow.style.marginTop = '8px';
@@ -21151,7 +21203,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
                     const v = String(nf.fields[k] || '').trim();
                     if (v) fields[k] = v;
                 }
-                await createNpc({ name: nf.name, fields });
+                await createNpc({ name: nf.name, fields, keywords: nf.keywords || '' });
                 repaintPage();
             } catch (err) {
                 toast(String(err && err.message || err), { ms: 6000 });
@@ -21346,14 +21398,15 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
                     const k = 'rules.' + f.key;
                     if (sf.picked[k] !== undefined) picked[k] = sf.picked[k];
                 }
-                // 2026-12-14 危晓：快照在点生成这一刻拍。按引用取一份任务内容写给这次场景，
-                // 之后再改那条待选任务，不影响已经生成出来的结果。没引用就是没有任务（可选项）。
+                // 2026-12-15：场景草稿记住任务来源 taskRefId。待选任务编辑保存后，
+                // 仍处于待选的场景同步更新 task 快照与名称；已采用场景不动。
                 let taskForRun = sf.task;
+                const taskRefId = sf.taskRef && sf.taskRef.id ? String(sf.taskRef.id) : '';
                 if (sf.taskRef && sf.taskRef.id) {
                     const snap = snapshotTaskRef(sf.taskRef);
                     taskForRun = Object.assign({}, snap.fields, { taskName: snap.name });
                 }
-                await createScene({ name: sf.name, task: taskForRun, picked });
+                await createScene({ name: sf.name, task: taskForRun, picked, taskRefId });
                 repaintPage();
             } catch (err) {
                 failProgress(err && err.message || String(err));
@@ -21874,7 +21927,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
     /**
      * 一张 NPC 卡片。
      *   'draft'  → 编辑 / 废弃 / 采用
-     *   'active' → 撤销（删掉世界书里那一条）
+     *   'active' → 删除（删掉世界书里那一条）
      */
     function renderNpcCard(d, mode) {
         const isDraft = mode === 'draft';
@@ -21904,9 +21957,9 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         const useActs = el('div', 'eo-draft-acts-use');
 
         // 2026-12-14 修：这里原先是 NPC 卡片，被误改成了带「任务」折叠按钮的版本——
-        // 补丁匹配到「看正文」那段代码就替换，而 NPC 卡片里也有一模一样的一段。
-        // 现在还原成 NPC 卡片本来的样子（只有「看正文」），场景卡片的改动补到 renderSceneCard 里。
-        const btnLook = el('button', 'eo-btn eo-btn-toggle' + (d.__showBody ? ' eo-on' : ''), '看正文');
+        // 补丁匹配到「预览」那段代码就替换，而 NPC 卡片里也有一模一样的一段。
+        // 现在还原成 NPC 卡片本来的样子（只有「预览」），场景卡片的改动补到 renderSceneCard 里。
+        const btnLook = el('button', 'eo-btn eo-btn-toggle' + (d.__showBody ? ' eo-on' : ''), '预览');
         btnLook.type = 'button';
         btnLook.addEventListener('click', (e) => {
             e.preventDefault();
@@ -21956,7 +22009,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
             });
             useActs.appendChild(btnAdopt);
         } else {
-            const btnRevoke = el('button', 'eo-btn', '撤销');
+            const btnRevoke = el('button', 'eo-btn', '删除');
             btnRevoke.type = 'button';
             btnRevoke.title = '删掉世界书里这一条，记录一并移除';
             btnRevoke.addEventListener('click', async (e) => {
@@ -21978,6 +22031,10 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
 
         if (d.__showBody) {
             const body = el('div', 'eo-draft-body');
+            if (Array.isArray(d.keywords) && d.keywords.length) {
+                body.appendChild(el('div', 'eo-draft-brief',
+                    '关键词：' + npcKeywordsWithName(d.keywords, d.name).join('、')));
+            }
             const pre = el('div', 'eo-outline-text');
             pre.textContent = buildNpcEntryContent(d.npc);
             body.appendChild(pre);
@@ -21999,6 +22056,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
             for (const f of npcFieldsOf(null)) {
                 buf[f.key] = String((d.npc && d.npc[f.key]) || '');
             }
+            buf.keywords = npcKeywordsWithName(d.keywords, d.name).join('、');
             d.__editBuf = buf;
         }
         const buf = d.__editBuf;
@@ -22044,6 +22102,15 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
             }), { hint: f.hint }));
         }
 
+        wrap.appendChild(el('div', 'eo-sec eo-sec-inline', '世界书关键词'));
+        wrap.appendChild(formRow('关键词', inputField({
+            value: buf.keywords || '',
+            multi: true,
+            rows: 1,
+            placeholder: NPC_KEYWORDS_PLACEHOLDER,
+            onCommit: (v) => { buf.keywords = v; },
+        }), { hint: NPC_KEYWORDS_INPUT_HINT }));
+
         const rowBtns = el('div', 'eo-row');
         rowBtns.style.marginTop = '8px';
         const btnSave = el('button', 'eo-btn eo-primary eo-press', '保存修改');
@@ -22082,9 +22149,11 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
     }
 
     function renderSceneDrafts(page) {
+        // 旧存档里的待选场景没有 taskRefId：展示前做一次唯一的旧稿匹配，并保存同步结果。
+        if (reconcileLegacySceneTaskRefs()) saveMetaNow();
         const drafts = listSceneDrafts();
         if (drafts.length) {
-            page.appendChild(el('div', 'eo-sec eo-sec-inline', '待选场景'));
+            page.appendChild(el('div', 'eo-sec eo-sec-inline', '待选场景（' + drafts.length + '）'));
             for (const d of drafts) page.appendChild(renderSceneCard(d, 'draft'));
         }
 
@@ -22125,19 +22194,23 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
 
         // 2026-12-14 危晓：任务与场景正文分成两个折叠，各自独立开合。
         // 任务块只放任务全文（与写进世界书「<场景名>·任务」那条同源），正文块只放场景。
-        const taskOpen = !!d.__showTask;
-        const btnTask = el('button', 'eo-btn eo-btn-toggle' + (taskOpen ? ' eo-on' : ''), '任务');
-        btnTask.type = 'button';
-        btnTask.title = '展开/收起本场景的任务（委托内容）';
-        btnTask.addEventListener('click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            d.__showTask = !taskOpen;
-            repaintPage();
-        });
-        lookActs.appendChild(btnTask);
+        const hasTask = !taskIsBlank(d.task);
+        const taskOpen = hasTask && !!d.__showTask;
+        if (hasTask) {
+            const btnTask = el('button', 'eo-btn eo-btn-toggle' + (taskOpen ? ' eo-on' : ''), '任务预览');
+            btnTask.type = 'button';
+            btnTask.title = '展开/收起本场景的任务（委托内容）';
+            btnTask.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                d.__showTask = !taskOpen;
+                repaintPage();
+            });
+            lookActs.appendChild(btnTask);
+        }
 
-        const btnLook = el('button', 'eo-btn eo-btn-toggle' + (d.__showBody ? ' eo-on' : ''), '看正文');
+        const btnLook = el('button', 'eo-btn eo-btn-toggle' + (d.__showBody ? ' eo-on' : ''),
+            hasTask ? '场景预览' : '预览');
         btnLook.type = 'button';
         btnLook.addEventListener('click', (e) => {
             e.preventDefault();
@@ -22150,8 +22223,9 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         // 编辑只对待选开放：已采用的已经写进世界书，改这边不会同步过去，宁可不让改。
         if (isDraft) {
             const editing = S.editingDraftId === d.id;
+            const editLabel = hasTask ? '场景编辑' : '编辑';
             const btnEdit = el('button', 'eo-btn eo-btn-toggle' + (editing ? ' eo-on' : ''),
-                editing ? '收起编辑' : '编辑');
+                editing ? '收起' + editLabel : editLabel);
             btnEdit.type = 'button';
             btnEdit.addEventListener('click', (e) => {
                 e.preventDefault();
@@ -22233,9 +22307,9 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         // ---- 任务块（2026-12-14 危晓）：只展示任务内容，与场景正文分开 ----
         // 内容取自 buildTaskEntryContent，与采用时写进世界书「<场景名>·任务」那条同源，
         // 所以这里看到的就是书里将来会有的，不存在两处口径。
-        if (d.__showTask) {
+        if (hasTask && d.__showTask) {
             const tb = el('div', 'eo-draft-body');
-            tb.appendChild(el('div', 'eo-draft-sub', '任务'));
+            tb.appendChild(el('div', 'eo-draft-sub', '任务（在待选任务中可编辑任务内容）'));
             const pre = el('div', 'eo-outline-text');
             const taskName = String((d.scene && d.scene.taskName) || ((d.name || '') + '·任务'));
             const text = buildTaskEntryContent(d.task, taskName);
@@ -22408,7 +22482,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
             opOut.className = 'eo-hint';
             opOut.textContent = '';
             try {
-                startProgress('正在生成链骨架');
+                startProgress('正在生成链骨架', 'chain-skeleton');
                 const gen = await createChainSkeleton(
                     String(prefs.__chainName || '').trim(), prefs, prefs.__chainNodes,
                     // 2026-11-10 危晓报的两件事，根因都是这一行：
@@ -22458,6 +22532,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         // 这里与生成页、盘点页同一个写法：紧跟按钮行放一个空 div 当锚点。
         const ph = el('div');
         ph.id = 'eo_progress_host';
+        ph.dataset.progressHost = 'chain-skeleton';
         page.appendChild(ph);
         if (S.progress.steps.length && (!S.progress.ownerTab || S.progress.ownerTab === S.activeTab)) renderProgress();
 
@@ -24620,7 +24695,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
                     body.appendChild(uRow);
 
                     // 密钥不把原值回填进输入框（2026-11-02）：密码框点一下「显示密码」就露底了。
-                    // 有密钥就显示掩码和「已保存」，要改点「重新输入」，要删点「清除」。
+                    // 有密钥就显示掩码和「清除」；清除后输入框才会重新出现。
                     const kRow = el('div', 'eo-row');
                     kRow.appendChild(el('label', null, '密钥'));
                     const keyState = { editing: !p.apiKey };
@@ -24657,17 +24732,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
                             kBox.appendChild(bCancel);
                         } else {
                             kBox.appendChild(el('span', 'eo-keymask', maskKey(p.apiKey)));
-                            const bEdit = el('button', 'eo-btn', '重新输入');
-                            bEdit.type = 'button';
-                            bEdit.addEventListener('click', (e) => {
-                                e.preventDefault();
-                                keyState.editing = true;
-                                repaintPage();
-                            });
-                            kBox.appendChild(bEdit);
                             const bClear = el('button', 'eo-btn', '清除');
                             bClear.type = 'button';
-                            attachHelp(bClear, '清除此配置保存的密钥。直连模式缺少密钥将无法连接，请确认后再清除。');
                             bClear.addEventListener('click', async (e) => {
                                 e.preventDefault();
                                 if (!(await askConfirm('清除此配置的密钥？清除后直连模式无法发起请求，需重新填写。'))) return;
@@ -27674,7 +27740,12 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
      *
      * 传了 existingUid 就按更新写，认不出来（前缀对不上）就当新增，不覆盖别人的条目。
      */
-    async function upsertSceneEntry(bookName, content, comment, existingUid) {
+    async function upsertSceneEntry(bookName, content, comment, existingUid, opts) {
+        const entryOpts = opts || {};
+        const entryKeys = entryOpts.key !== undefined
+            ? (Array.isArray(entryOpts.key) ? entryOpts.key : [])
+                .map(k => String(k == null ? '' : k).trim()).filter(Boolean)
+            : null;
         const prefix = String(comment || '').startsWith(TASK_PREFIX) ? TASK_PREFIX
             : (String(comment || '').startsWith(SCENE_PREFIX) ? SCENE_PREFIX
                 : (String(comment || '').startsWith(NPC_PREFIX) ? NPC_PREFIX : ''));
@@ -27696,13 +27767,19 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
 
             let wasUpdate = false;
             if (uid != null) {
-                data.entries[uid].content = content;
-                data.entries[uid].comment = comment;
-                data.entries[uid].constant = true;
+                const row = data.entries[uid];
+                row.content = content;
+                row.comment = comment;
+                // 任务与场景默认常驻；NPC 等调用方可用 opts 指定绿灯关键词与常驻开关。
+                row.constant = entryOpts.constant !== undefined ? !!entryOpts.constant : true;
+                if (entryKeys) row.key = entryKeys.slice();
                 wasUpdate = true;
             } else {
                 uid = nextUid(data);
-                data.entries[uid] = buildEntry(uid, content, comment);
+                const row = buildEntry(uid, content, comment);
+                if (entryOpts.constant !== undefined) row.constant = !!entryOpts.constant;
+                if (entryKeys) row.key = entryKeys.slice();
+                data.entries[uid] = row;
             }
 
             await writeWorldBook(bookName, data);
@@ -27824,6 +27901,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
                 worldBook: pick.book,
                 createdAt: new Date().toISOString(),
                 status: 'draft',
+                // 2026-12-15：记住任务来源，待选任务编辑保存后同步本稿的 task 快照与名称。
+                taskRefId: String(o.taskRefId || ''),
                 task: o.task || {},
                 picked: o.picked || {},
                 scene,
@@ -28179,6 +28258,56 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         return NPC_FIELDS.find(f => f.key === key) || null;
     }
 
+    const NPC_KEYWORDS_PLACEHOLDER = '选填；以逗号、顿号或换行分隔，留空由模型拟定';
+    const NPC_KEYWORDS_INPUT_HINT = '用于世界书按关键词触发；角色姓名始终包含在内。';
+
+    /** 关键词归一：支持数组或分隔文本，去空、去重、保留原顺序与首次写法 */
+    function normalizeNpcKeywords(raw) {
+        const source = Array.isArray(raw)
+            ? raw
+            : (raw == null ? [] : String(raw).split(/[\n,，、;；]+/));
+        const out = [];
+        const seen = new Set();
+        for (const item of source) {
+            if (typeof item !== 'string' && typeof item !== 'number') continue;
+            const s = String(item).trim();
+            if (!s) continue;
+            const key = s.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push(s);
+        }
+        return out;
+    }
+
+    /** 最终姓名始终保留在关键词中；缺失时置顶补入 */
+    function npcKeywordsWithName(raw, name) {
+        const list = normalizeNpcKeywords(raw);
+        const nm = String(name == null ? '' : name).trim();
+        if (!nm) return list;
+        const lower = nm.toLowerCase();
+        if (list.some(x => x.toLowerCase() === lower)) return list;
+        return [nm].concat(list);
+    }
+
+    /** 生成时的取值范围：用户已填则原样采用（仅补入姓名），留空才取模型拟定 */
+    function resolveNpcKeywords(userRaw, modelRaw, name) {
+        const given = normalizeNpcKeywords(userRaw);
+        return npcKeywordsWithName(given.length ? given : normalizeNpcKeywords(modelRaw), name);
+    }
+
+    /** 待选编辑：名字变更时把关键词中的旧名替换为新名，其它别名保留，并确保新名在内 */
+    function syncNpcKeywordsOnEdit(raw, oldName, newName) {
+        const oldTrim = String(oldName == null ? '' : oldName).trim();
+        const oldLower = oldTrim.toLowerCase();
+        const newNameStr = String(newName == null ? '' : newName).trim();
+        let list = normalizeNpcKeywords(raw);
+        if (oldLower && newNameStr && oldTrim !== newNameStr) {
+            list = list.map(k => k.toLowerCase() === oldLower ? newNameStr : k);
+        }
+        return npcKeywordsWithName(list, newNameStr);
+    }
+
     /** 一档里实际有值的字段（空串视为没填） */
     function npcFilledOf(obj) {
         const o = obj || {};
@@ -28210,7 +28339,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         return [
             '你是跑团主持人的助手，负责把一名「非玩家角色」记述清楚，供后续撰写正文时对照使用。',
             '',
-            '本文件只描写这个人自身：他的取向、所求、底线，以及在何种情形下会破例。',
+            '本文件只描写这个人自身：他的取向、所求、底线、在何种情形下会破例，以及最近在做什么。',
+            '「底线与禁忌」只写他绝不会做的事，不写任何打破底线的条件；破例的条件全部写在「破格点」。两栏不得互相混入。',
             '本文件**不预设主角**——不写主角如何与他相识、他对主角抱有何种看法、',
             '也不写他会不会喜欢主角。主角是谁、做了什么，此处一概不知。',
             '',
@@ -28244,6 +28374,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
     function buildNpcPrompt(opts) {
         const o = opts || {};
         const fields = o.fields || {};
+        const givenKeywords = normalizeNpcKeywords(o.keywords);
         const L = [];
 
         // 2026-12-13：取消档位。不再告诉模型「这是配角还是重要角色」，
@@ -28260,6 +28391,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
             const v = String(fields[f.key] == null ? '' : fields[f.key]).trim();
             if (v) given.push('  ' + f.label + '：' + v);
         }
+        if (givenKeywords.length) given.push('  关键词：' + givenKeywords.join('、'));
         if (given.length) {
             L.push('以下为用户已写下的内容，须照其本义展开，不得违背：');
             L.push(...given);
@@ -28280,6 +28412,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
             if (f.control) continue;
             L.push('  ' + f.key + ':   # ' + f.hint);
         }
+        L.push('  keywords:   # 世界书关键词列表');
         L.push('  alignMain:   # 行事取向（主），九选一');
         // 2026-12-14 危晓：原来写「可留空」，真机上模型就真的只填了主格、副格空着。
         // 两个取向都是模型该给的判断，用户没写就由模型补，不许留空。
@@ -28288,6 +28421,16 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         L.push('  行事取向两个键都必须写全，均为九格之一的中文名（守序善良／中立善良／混乱善良／守序中立／');
         L.push('  绝对中立／混乱中立／守序邪恶／中立邪恶／混乱邪恶）。用户未必写过，未写即由你依其身份、');
         L.push('  为人、动机与底线推定；副格须与主格同轴或相邻，二者不得相同。');
+        L.push('');
+        L.push('  近况（recentActivity）必写：写他眼下最近在做什么、手头正忙哪件事；用户没填就由你依据');
+        L.push('  身份、动机与近期剧情补写，不得留空；不要写成入场时机，也不要写成因主角行动才触发的条件。');
+        L.push('');
+        L.push('  关键词（keywords）：以列表形式给出三到五个简短称呼，涵盖最终姓名、常用姓氏、简称或昵称，');
+        L.push('  以及能明确指向此人的头衔或名号。每个关键词均应自然指向这一位角色。');
+        L.push('  用户已提供关键词时，输出时原样保留该组词语并包含最终姓名；用户留空关键词时，由你依据最终姓名与身份拟定。');
+        L.push('');
+        L.push('  底线与禁忌（bottomline）只写他绝不会做的事；不要把「什么情况下会破例、会打破这条底线」写进这一栏。');
+        L.push('  破格点（breaking）只写他会违背一贯取向或打破底线的条件，两栏不得混写。');
         L.push('');
         L.push('要求：');
         L.push('  每个键只写它那一栏要求的内容，不要把某一栏的内容写到另一栏名下。');
@@ -28326,11 +28469,12 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         }
         if (!data || typeof data !== 'object' || Array.isArray(data)) {
             if (!problems.length) problems.push('解析结果不是映射');
-            return { ok: false, npc: null, problems, missingItems };
+            return { ok: false, npc: null, problems, missingItems, keywords: [] };
         }
 
         const npc = {};
         const want = npcFieldsOf(null);
+        const modelKeywords = normalizeNpcKeywords(data.keywords);
 
         // 行事取向：用户选过的以用户为准，模型写的只作参考。
         //
@@ -28405,7 +28549,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
             }
         }
 
-        return { ok: problems.length === 0, npc, problems, missingItems };
+        return { ok: problems.length === 0, npc, problems, missingItems, keywords: modelKeywords };
     }
 
     /** NPC 条目正文。等级写进正文开头，名字在标题行 */
@@ -28431,6 +28575,32 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
     }
 
     /**
+     * 引用既有 NPC 时，从扩展自己写入的 NPC 条目正文里剔除「近况」这一行。
+     * 近况只属于 NPC 档案；场景引用另有「正在做什么」，任务委托方也不需要它。
+     * 只删扩展写入的「近况：…」及其续行；第三方条目的原文不改。
+     */
+    function stripNpcRecentForRef(text) {
+        const src = String(text || '').replace(/\r\n?/g, '\n');
+        const lines = src.split('\n');
+        const keepLabels = npcFieldsOf(null)
+            .filter(f => !f.control && f.key !== 'name' && f.key !== 'alignMain' && f.key !== 'alignSub' && f.key !== 'recentActivity')
+            .map(f => f.label + '：');
+        const out = [];
+        let skipping = false;
+        for (const line of lines) {
+            if (!skipping && line.startsWith('近况：')) { skipping = true; continue; }
+            if (skipping) {
+                const nextField = keepLabels.some(x => line.startsWith(x))
+                    || /^(?:▸NPC｜|行事取向：)/.test(line);
+                if (!nextField) continue;
+                skipping = false;
+            }
+            out.push(line);
+        }
+        return out.join('\n').trim();
+    }
+
+    /**
      * 把一个已采用的 NPC 展开成可直接拼进提示词的一段。
      *
      * 2026-12-13 危晓定「引用用展开」：不是只给出名字让模型自己去找，
@@ -28446,7 +28616,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         const align = npcAlignText(npc);
         if (align) L.push('行事取向：' + align);
         for (const f of npcFieldsOf(null)) {
-            if (f.control || f.key === 'name') continue;
+            if (f.control || f.key === 'name' || f.key === 'recentActivity') continue;
             const v = String(npc[f.key] == null ? '' : npc[f.key]).trim();
             if (v) L.push(f.label + '：' + v);
         }
@@ -28493,6 +28663,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
      *   （2026-12-13 起不再分档，无 tier 参数）
      *   - name    用户填的名字，可空
      *   - fields  用户已填的其余字段
+     *   - keywords 用户填写的世界书关键词，可空（留空由模型拟定）
      */
     async function createNpc(opts) {
         const o = opts || {};
@@ -28515,7 +28686,16 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         }
 
         setBusy(true, false, '正在生成 NPC…', 'gen');
+        beginAbortableFlow();
         try {
+            let prompt = '';
+            let systemPrompt = '';
+            // 2026-12-15：进度条必须在第一次 await 之前立起来。原来放在 gatherContext 之后，
+            // 读取世界书与楼层的整段时间里只有顶部忙碌条、没有步骤进度，界面上看起来像进度条丢了。
+            startProgress('正在生成 NPC');
+            step('准备提示词');
+            checkAbort('准备提示词');
+            beginWorldBookSession();
             // 上下文：复用事件那套的拼装，但裁掉三样（2026-12-13 危晓定）。
             //
             // 2026-12-13 修：这里原先漏了 await。gatherContext 是异步的，
@@ -28535,25 +28715,25 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
                 floors: 2,
                 skipProperNounRule: true,
             });
-            let prompt = '';
-            let systemPrompt = '';
+            checkAbort('读取完世界书与楼层');
 
-            startProgress('正在生成 NPC');
-            step('准备提示词');
+            step('组装最终 prompt');
             prompt = buildNpcPrompt({
 
                 name: o.name,
                 fields,
+                keywords: o.keywords,
                 ctxText: buildOutlineContextText(ctxParts, null, { skipProperNounRule: true }),
             });
             systemPrompt = buildNpcSystemPrompt();
+            checkAbort('组装最终 prompt');
 
             step('请求模型');
             const raw = await callModel(systemPrompt, prompt, '', null);
             checkAbort('模型返回之后');
 
             step('解析 NPC');
-            const res = parseNpc(raw, { fields, name: o.name });
+            const res = parseNpc(raw, { fields, name: o.name, keywords: o.keywords });
             if (!res.ok) {
                 // 与场景一致：漏写记警告照常进待选，真解析不出来才拦
                 // 2026-12-14：缺行事取向（主/副）算硬错，不放行——这是模型的判断，不该空着进来
@@ -28568,6 +28748,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
             // 用户指定了名字就以用户的为准
             const wantName = String(o.name || '').trim();
             if (wantName) npc.name = wantName;
+            const finalName = String(npc.name || '').trim() || '未命名';
+            const keywords = resolveNpcKeywords(o.keywords, res.keywords, finalName);
 
             const meta = getMeta();
             const drafts = ensureNpcDrafts(meta);
@@ -28582,13 +28764,18 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
                 status: 'draft',
                 fields,          // 用户填的那份，编辑时要用
                 npc,             // 模型产出（已合并用户输入）
+                keywords,        // 世界书绿灯关键词（姓名始终包含在内）
                 rawText: String(raw || ''),
                 missing: (res.missingItems || []).slice(),
             };
             // 立刻存盘，理由同 createScene：防抖期间会被旧快照覆盖
             saveMetaNow();
             log('已生成待选 NPC「' + (npc.name || '未命名') + '」');
+            step('已生成待选 NPC', true);
             return drafts[id];
+        } catch (e) {
+            failProgress((e && e.message) || String(e));
+            throw e;
         } finally {
             setBusy(false, true, null, 'gen');
         }
@@ -28600,7 +28787,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         const d = ensureNpcDrafts(meta);
         const draft = d[id];
         if (!draft) throw new Error('未找到该待选 NPC');
-        if (draft.status !== 'draft') throw new Error('该 NPC 已采用，请使用撤销');
+        if (draft.status !== 'draft') throw new Error('该 NPC 已采用，请使用删除');
         const nm = draft.name || id;
         delete d[id];
         saveMetaNow();
@@ -28627,12 +28814,18 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
             const name = String(draft.name || (draft.npc && draft.npc.name) || '未命名').trim();
             const comment = NPC_PREFIX + name + '｜chatId=' + draft.chatId;
             const content = buildNpcEntryContent(draft.npc, null);
+            const keywords = npcKeywordsWithName(draft.keywords, name);
 
-            const res = await upsertSceneEntry(book, content, comment, draft.entryUid);
+            // NPC 采用后走绿灯：按关键词触发，不再常驻；关键词单独存条目 key，不写进正文。
+            const res = await upsertSceneEntry(book, content, comment, draft.entryUid, {
+                key: keywords,
+                constant: false,
+            });
 
             draft.entryUid = res.uid;
             draft.entryComment = comment;
             draft.name = name;
+            draft.keywords = keywords;
             draft.status = 'active';
             draft.adoptedAt = new Date().toISOString();
             saveMetaNow();
@@ -28645,7 +28838,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
     }
 
     /**
-     * 撤销一个已采用的 NPC：删掉它的世界书条目，记录一并移除。
+     * 删除一个已采用的 NPC：删掉它的世界书条目，记录一并移除。
      *
      * 先删条目再删记录——反过来一旦删条目失败，记录没了，书里那条就成了孤儿。
      */
@@ -28656,7 +28849,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         if (!draft) throw new Error('未找到该 NPC');
         if (draft.status !== 'active') throw new Error('该 NPC 不处于已采用状态');
 
-        setBusy(true, false, '正在撤销…', 'adopt');
+        setBusy(true, false, '正在删除…', 'adopt');
         try {
             const book = draft.worldBook || pickWriteWorldBook().book;
             const problems = [];
@@ -28667,11 +28860,11 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
                     problems.push('条目：' + (e && e.message || e));
                 }
             }
-            if (problems.length) throw new Error('撤销未完成：' + problems.join('；'));
+            if (problems.length) throw new Error('删除未完成：' + problems.join('；'));
 
             delete d[id];
             saveMetaNow();
-            log('已撤销 NPC「' + (draft.name || id) + '」');
+            log('已删除 NPC「' + (draft.name || id) + '」');
             toast('已从世界书删除。刷新页面（F5）后世界书面板才会同步', { ms: 9000 });
         } finally {
             setBusy(false, true, null, 'adopt');
@@ -28689,9 +28882,10 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         const d = ensureNpcDrafts(meta);
         const draft = d[id];
         if (!draft) throw new Error('未找到该待选 NPC');
-        if (draft.status !== 'draft') throw new Error('仅可编辑待选 NPC；已采用的请先撤销再改');
+        if (draft.status !== 'draft') throw new Error('仅可编辑待选 NPC；已采用的请先删除再改');
 
         const p = patch || {};
+        const oldName = String(draft.name || (draft.npc && draft.npc.name) || '').trim();
         const npc = Object.assign({}, draft.npc || {});
 
 
@@ -28720,14 +28914,16 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
 
         const name = String(npc.name || '').trim();
         if (!name) throw new Error('名字不得为空');
+        const keywords = syncNpcKeywordsOnEdit(
+            p.keywords !== undefined ? p.keywords : (draft.keywords || []), oldName, name);
 
         draft.npc = npc;
         draft.name = name;
+        draft.keywords = keywords;
         saveMetaNow();
         log('已保存对 NPC「' + name + '」的修改');
         return draft;
     }
-
     // ==================== 17. NPC 页：读世界书自带的角色条目（2026-12-14）====================
     //
     // 需求：`02_需求/20261213-2357-危晓-NPC页-需求.md`（判定口径 2026-12-14 改为「模型检索」）。
@@ -28874,10 +29070,12 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
             for (const piece of candidates) {
                 try {
                     const obj = JSON.parse(piece);
-                    const npc = clean(obj.npc || obj.NPC || obj.characters);
-                    const un = clean(obj.uncertain || obj.unsure);
-                    // 空对象视为解析失败：回复 {} 不足以判定该书没有人物条目
-                    if (!npc.length && !un.length) continue;
+                    const rawNpc = obj.npc != null ? obj.npc : (obj.NPC != null ? obj.NPC : obj.characters);
+                    const rawUn = obj.uncertain != null ? obj.uncertain : obj.unsure;
+                    // 回复 {} 不算有效判定；但两个数组都存在且为空是合法的「本批没有人物」。
+                    if (!Array.isArray(rawNpc) && !Array.isArray(rawUn)) continue;
+                    const npc = clean(rawNpc);
+                    const un = clean(rawUn);
                     out.npc = npc;
                     out.uncertain = un;
                     out.parsed = true;
@@ -28981,6 +29179,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         if (!Array.isArray(st.uncertain)) st.uncertain = [];
         if (!Array.isArray(st.manualYes)) st.manualYes = [];
         if (!Array.isArray(st.manualUndo)) st.manualUndo = [];
+        // 清掉 2026-12-15 旧版「废弃即永久排除」留下的字段；废弃只影响当前列表。
+        if ('manualDiscard' in st) delete st.manualDiscard;
         return st;
     }
 
@@ -29050,7 +29250,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
             const firstUncertain = [];
             for (let i = 0; i < batches.length; i++) {
                 checkAbort('第一趟判定（第 ' + (i + 1) + ' 批）');
-                step(`第一趟判定：第 ${i + 1} / ${batches.length} 批（${batches[i].length} 条）`);
+                step(`第 ${i + 1} / ${batches.length} 批（${batches[i].length} 条）`);
                 try {
                     const raw = await callModel(sys, buildNpcScanNamesPrompt(book, batches[i], {
                         batch: { index: i + 1, total: batches.length },
@@ -29165,7 +29365,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
     }
 
     /**
-     * 人工判定「算」：条目由待复核移入主列表。
+     * 人工采用：条目由待复核移入主列表。
      * 判定写入聊天存档（2026-12-14 定），与检索结果同处存放，重进页面后保留。
      */
     function npcPageAccept(name) {
@@ -29197,6 +29397,24 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         if (!st.manualUndo.includes(nm)) st.manualUndo.push(nm);
         saveMetaNow();
         log('NPC 页：撤销人工判定「' + nm + '」，回到待复核');
+        return st;
+    }
+
+    /**
+     * 废弃：只把这一条从当前待复核或 NPC 检索列表移除，不作永久排除。
+     * 若此前是人工采用项，一并清掉人工采用/撤销记录；重新检索时仍按模型结果参与判定。
+     */
+    function npcPageReject(name) {
+        const nm = String(name == null ? '' : name).trim();
+        if (!nm) throw new Error('条目名为空');
+        const st = ensureNpcPageStore();
+        if (!st) throw new Error('未取到聊天存档');
+        st.uncertain = (st.uncertain || []).filter(n => n !== nm);
+        st.npc = (st.npc || []).filter(n => n !== nm);
+        st.manualYes = (st.manualYes || []).filter(n => n !== nm);
+        st.manualUndo = (st.manualUndo || []).filter(n => n !== nm);
+        saveMetaNow();
+        log('NPC 页：从当前列表废弃「' + nm + '」（重新检索仍会正常参与判定）');
         return st;
     }
 
@@ -29333,7 +29551,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         const sl = npcPageSlice(npcList, per, st.page);
         st.page = sl.page;
         page.appendChild(el('div', 'eo-sec eo-sec-inline',
-            `判为人物（${npcList.length} 条）`));
+            `NPC检索列表（${npcList.length} 条）`));
         if (!npcList.length) {
             page.appendChild(el('div', 'eo-hint', '本书中未找到人物条目。'));
         } else {
@@ -29364,8 +29582,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
             page.appendChild(el('div', 'eo-hint', '无待复核条目。'));
         } else {
             page.appendChild(el('div', 'eo-hint',
-                '以下条目经两趟判定后依据仍不足。核对原文后如确认其为人物，请点「算」，该条目将移入主列表；'
-                + '判定有误时可在主列表撤销。'));
+                '以下条目经两趟判定后依据仍不足。'));
             const box = el('div', 'eo-nplist-wrap');
             for (const nm of uncertainList) box.appendChild(renderNpcPageItem(nm, entriesData, np, true));
             page.appendChild(box);
@@ -29405,7 +29622,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         const acts = el('span', 'eo-nprow-acts');
 
         if (canAccept) {
-            const btnYes = el('button', 'eo-btn eo-nprow-btn', '算');
+            const btnYes = el('button', 'eo-btn eo-nprow-btn', '采用');
             btnYes.type = 'button';
             btnYes.title = '判为人物，移入主列表';
             btnYes.addEventListener('click', (e) => {
@@ -29426,7 +29643,19 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
             });
             acts.appendChild(btnUndo);
         }
-        // 「算 / 撤销」放在摘要行右侧；点它不能带动折叠，所以拦掉冒泡与默认行为
+        // 主列表与待复核都支持废弃；只从当前列表移除，操作前必须二次确认。
+        const btnNo = el('button', 'eo-btn eo-nprow-btn', '废弃');
+        btnNo.type = 'button';
+        btnNo.title = '从当前列表移除；重新检索时仍可能再出现';
+        btnNo.addEventListener('click', async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const listName = canAccept ? '待复核' : 'NPC检索列表';
+            if (!(await askConfirm('将「' + name + '」从' + listName + '中移除？\n只从当前列表移除，不作永久排除；重新检索时仍可能再出现。'))) return;
+            try { npcPageReject(name); delete np.show[showKey]; repaintPage(); } catch (err) { toast(String((err && err.message) || err), { ms: 5000 }); }
+        });
+        acts.appendChild(btnNo);
+        // 「采用 / 废弃 / 撤销」放在摘要行右侧；点它不能带动折叠，所以拦掉冒泡与默认行为
         if (acts.children.length) sum.appendChild(acts);
         const wrap = item;
 
@@ -29594,7 +29823,7 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
 
         if (r.source === NPC_REF_SELF) {
             const d = getNpcDraft(String(r.id || ''));
-            if (!d) return { ok: false, kind: 'self', text: '', reason: 'NPC「' + name + '」已撤销或不存在' };
+            if (!d) return { ok: false, kind: 'self', text: '', reason: 'NPC「' + name + '」已删除或不存在' };
             if (d.status !== 'active') {
                 return { ok: false, kind: 'self', text: '', reason: 'NPC「' + name + '」尚未采用，不能引用' };
             }
@@ -29628,7 +29857,11 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         if (content == null) {
             return { ok: false, kind: 'book', text: '', reason: '世界书里找不到条目「' + name + '」' };
         }
-        const rr = await npcRenderText(content);
+        // 近况只在 NPC 自己的档案里生效，不跟引用走：引用世界书里本扩展生成的 NPC 条目时，
+        // 只从引用文本里剔除扩展写入的这一行；第三方条目的原文一字不改。
+        const isOwnNpcEntry = String(name).startsWith(NPC_PREFIX) || /^\s*▸NPC｜/.test(content);
+        const refContent = isOwnNpcEntry ? stripNpcRecentForRef(content) : content;
+        const rr = await npcRenderText(refContent);
         if (!rr.ok) {
             return { ok: false, kind: 'book', text: '', reason: '条目「' + name + '」渲染失败：' + rr.error };
         }
@@ -29949,6 +30182,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
 
     /** 编辑保存一条待选任务（危晓定：想改只能走编辑保存，与待选场景一致） */
     function saveTask(id, patch) {
+        // 旧存档里的待选场景可能还没记 taskRefId，先按字段唯一匹配补上，再同步本次修改。
+        reconcileLegacySceneTaskRefs();
         const d = ensureTaskDrafts();
         const t = d && d[id];
         if (!t) throw new Error('未找到该待选任务');
@@ -29961,12 +30196,72 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         }
         if (p.fields && typeof p.fields === 'object') t.fields = taskFieldsOf(p.fields);
         t.updatedAt = new Date().toISOString();
+        const synced = syncTaskToPendingScenes(id);
         saveMetaNow();
-        log('已保存待选任务「' + t.name + '」');
+        log('已保存待选任务「' + t.name + '」' + (synced ? '，同步 ' + synced + ' 个待选场景的任务快照' : ''));
         return t;
     }
 
-    /** 改名（列表上的快捷操作，内部仍走 saveTask） */
+    /** 把待选任务转成场景草稿里 task 快照的形状（八项字段 + taskName） */
+    function taskSnapshotForScene(t) {
+        if (!t) return {};
+        return Object.assign({}, taskFieldsOf(t.fields || {}), { taskName: t.name });
+    }
+
+    /**
+     * 兼容旧存档：早期生成的待选场景没有 taskRefId，无法直接知道出自哪条待选任务。
+     * 只在能凭八项字段唯一确认（至少两项相同且没有并列）时补上引用，并同步到当前任务内容。
+     * 已有 taskRefId 的记录不动；匹配不到或有并列的记录保持原快照，不做猜测。
+     */
+    function reconcileLegacySceneTaskRefs() {
+        const meta = getMeta();
+        const drafts = meta && meta.sceneDrafts;
+        const tasks = listTasks();
+        if (!drafts || !tasks.length) return 0;
+        let linked = 0;
+        for (const d of Object.values(drafts)) {
+            if (!d || d.status !== 'draft' || d.taskRefId || taskIsBlank(d.task)) continue;
+            const snap = d.task || {};
+            const scored = tasks.map((t) => {
+                let same = 0;
+                for (const f of TASK_FIELDS) {
+                    const a = String(taskFieldText(snap[f.key])).trim();
+                    const b = String(taskFieldText(t.fields && t.fields[f.key])).trim();
+                    if (a && b && a === b) same++;
+                }
+                return { t, same };
+            }).sort((a, b) => b.same - a.same);
+            const best = scored[0];
+            const second = scored[1];
+            if (!best || best.same < 2) continue;
+            if (second && second.same === best.same) continue;
+            d.taskRefId = best.t.id;
+            d.task = taskSnapshotForScene(best.t);
+            d.taskName = best.t.name;
+            if (d.scene && typeof d.scene === 'object') d.scene.taskName = best.t.name;
+            linked++;
+        }
+        return linked;
+    }
+
+    /** 待选任务保存后，把修改同步到仍处于待选且引用了它的场景草稿；已采用场景不动 */
+    function syncTaskToPendingScenes(id) {
+        const t = getTask(id);
+        const meta = getMeta();
+        const drafts = meta && meta.sceneDrafts;
+        if (!t || !drafts) return 0;
+        let synced = 0;
+        for (const d of Object.values(drafts)) {
+            if (!d || d.status !== 'draft' || d.taskRefId !== id) continue;
+            d.task = taskSnapshotForScene(t);
+            d.taskName = t.name;
+            if (d.scene && typeof d.scene === 'object') d.scene.taskName = t.name;
+            synced++;
+        }
+        return synced;
+    }
+
+    /** 改名入口（内部仍走 saveTask；待选卡不单设改名按钮，名称在编辑保存里改） */
     function renameTask(id, name) {
         return saveTask(id, { name });
     }
@@ -30140,10 +30435,10 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         page.appendChild(actRow);
     }
 
-    /** 待选任务列表：编辑保存、改名、删除 */
+    /** 待选任务列表：预览、编辑保存、删除 */
     function renderTaskDrafts(page) {
         const list = listTasks();
-        page.appendChild(el('div', 'eo-sec eo-sec-inline', '待选任务库（' + list.length + '）'));
+        page.appendChild(el('div', 'eo-sec eo-sec-inline', '待选任务（' + list.length + '）'));
         if (!list.length) {
             return;
         }
@@ -30168,6 +30463,16 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         const lookActs = el('div', 'eo-draft-acts-look');
         const useActs = el('div', 'eo-draft-acts-use');
 
+        const btnLook = el('button', 'eo-btn eo-btn-toggle' + (t.__showBody ? ' eo-on' : ''), '预览');
+        btnLook.type = 'button';
+        btnLook.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            t.__showBody = !t.__showBody;
+            repaintPage();
+        });
+        lookActs.appendChild(btnLook);
+
         const btnEdit = el('button', 'eo-btn eo-btn-toggle' + (t.__editing ? ' eo-on' : ''), '编辑');
         btnEdit.type = 'button';
         btnEdit.addEventListener('click', (e) => {
@@ -30178,17 +30483,6 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
             repaintPage();
         });
         lookActs.appendChild(btnEdit);
-
-        const btnRename = el('button', 'eo-btn', '改名');
-        btnRename.type = 'button';
-        btnRename.addEventListener('click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            const v = window.prompt('新的任务名', t.name || '');
-            if (v == null) return;
-            try { renameTask(t.id, v); repaintPage(); } catch (err) { toast(String((err && err.message) || err), { ms: 5000 }); }
-        });
-        lookActs.appendChild(btnRename);
 
         const btnDel = el('button', 'eo-btn', '删除');
         btnDel.type = 'button';
@@ -30203,25 +30497,18 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
         });
         useActs.appendChild(btnDel);
 
-        // 2026-12-14 危晓：任务不写世界书、也没有采用这一步，所以这里只有编辑与删除。
-        storeTaskBrief(item, t);
-
         acts.appendChild(lookActs);
         acts.appendChild(useActs);
         item.appendChild(acts);
 
+        if (t.__showBody) {
+            const body = el('div', 'eo-draft-body');
+            body.appendChild(el('div', 'eo-outline-text', buildTaskEntryContent(t.fields, t.name)));
+            item.appendChild(body);
+        }
+
         if (t.__editing) item.appendChild(renderTaskEditBox(t));
         return item;
-    }
-
-    /** 卡片上给一行完整内容预览（纯文本，不参与生成） */
-    function storeTaskBrief(item, t) {
-        const det = el('details', 'eo-nodetrig');
-        const sum = el('summary', 'eo-nodetrig-sum');
-        sum.textContent = '看内容';
-        det.appendChild(sum);
-        det.appendChild(el('div', 'eo-outline-text', buildTaskEntryContent(t.fields, t.name)));
-        item.appendChild(det);
     }
 
     /** 编辑框：八项逐项可改，保存才写回（与待选场景的编辑一致） */
@@ -30330,10 +30617,10 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
 
         if (cur) {
             const t = getTask(cur.id);
-            const line = el('div', 'eo-hint', t
-                ? '引自待选任务《' + String(t.name || '') + '》：生成时取一份快照写进本次记录，之后再改任务不影响本次。'
-                : '引自《' + String(cur.name || cur.id) + '》，但该任务已被删除，生成前请重选。');
-            wrap.appendChild(line);
+            if (!t) {
+                wrap.appendChild(el('div', 'eo-hint',
+                    '引自《' + String(cur.name || cur.id) + '》，但该任务已被删除，生成前请重选。'));
+            }
         }
         return wrap;
     }

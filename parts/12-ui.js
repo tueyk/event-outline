@@ -1289,6 +1289,7 @@
         // 不然它同样会退回面板顶部，与单事件的位置对不上。
         const chainPh = el('div');
         chainPh.id = 'eo_progress_host';
+        chainPh.dataset.progressHost = 'chain-nodes';
         page.appendChild(chainPh);
         if (S.progress.steps.length && (!S.progress.ownerTab || S.progress.ownerTab === S.activeTab)) renderProgress();
     }
@@ -1366,7 +1367,7 @@
         let prevExit = state.last ? state.last.exitState : null;
         setBusy(true, false, '正在逐条生成事件', 'gen-chain');
         try {
-            startProgress('正在生成事件链');
+            startProgress('正在生成事件链', 'chain-nodes');
             // 2026-12-04 危晓：只缺几节时不整条重来——partial 时 runChain 只跑缺的节，
             // 已经生成好的留在待选里不动，生成出来的就是补上的那份。
             const made = await runChain(chain, d.chainId, prefs, mode, {
@@ -1444,7 +1445,7 @@
         } else if (mode === 'npc') {
             renderNpcDrafts(page);
         } else if (mode === 'task') {
-            // 2026-12-14：任务模式不生成事件，待选区换成待选任务库
+            // 2026-12-14：任务模式不生成事件，待选区换成待选任务
             renderTaskDrafts(page);
         } else {
             renderGenDrafts(page, mode);
@@ -1460,28 +1461,19 @@
         // 场景模式说场景的话，不能拿事件的状态卡套上去——
         // 原来这里不分模式，界面已经是「场景」了，状态行还在讲「当前没有进行中的事件…填好事件名和偏好」。
         if ((prefs.__genMode || 'single') === 'npc') {
-            const box = el('div', 'eo-box');
-            const tagN = currentChatTag();
             const draftsN = listNpcDrafts();
             const adoptedN = listAdoptedNpcs();
-            box.textContent = (draftsN.length || adoptedN.length)
-                ? '对话：' + tagN.label + '　待选 ' + draftsN.length + ' 个'
-                    + (adoptedN.length ? '，已采用 ' + adoptedN.length + ' 个' : '')
-                : '对话：' + tagN.label + '。选好档位、填上已知的部分即可生成。生成后先进待选，满意再采用。';
+            if (!draftsN.length && !adoptedN.length) return;
+            const box = el('div', 'eo-box');
+            const tagN = currentChatTag();
+            box.textContent = '对话：' + tagN.label + '　待选 ' + draftsN.length + ' 个'
+                + (adoptedN.length ? '，已采用 ' + adoptedN.length + ' 个' : '');
             page.appendChild(box);
             return;
         }
 
         if ((prefs.__genMode || 'single') === 'scene') {
-            const box = el('div', 'eo-box');
-            const tagS = currentChatTag();
-            const drafts = listSceneDrafts();
-            const adopted = listAdoptedScenes();
-            box.textContent = (drafts.length || adopted.length)
-                ? '对话：' + tagS.label + '　待选 ' + drafts.length + ' 个'
-                    + (adopted.length ? '，已采用 ' + adopted.length + ' 个' : '')
-                : '对话：' + tagS.label + '。填好下方的场景名、任务与要素即可生成。生成后先进待选，满意再采用。';
-            page.appendChild(box);
+            // 场景模式不显示对话与待选计数条；待选数量看「待选场景（N）」标题。
             return;
         }
 
@@ -1950,8 +1942,8 @@
             const dChains = new Set(drafts.filter(x => x && x.chain && x.chain.id).map(x => x.chain.id));
             const dHead = el('div', 'eo-sec eo-sec-inline');
             dHead.appendChild(el('span', null, wantChain
-                ? `待选事件链（${dChains.size}/${draftCap('chain')}）`
-                : `待选事件（${dSingles.length}/${draftCap('single')}）`));
+                ? `待选事件链（${dChains.size}）`
+                : `待选事件（${dSingles.length}）`));
 
             page.appendChild(dHead);
 
@@ -2857,6 +2849,7 @@
         }
         const nf = prefs.__npcForm;
         if (!nf.fields || typeof nf.fields !== 'object') nf.fields = {};
+        if (typeof nf.keywords !== 'string') nf.keywords = '';
         const save = () => { persistGenForm(); };
 
         // 2026-12-13 危晓定：取消「配角/重要」两档，页面直接从「角色」开始。
@@ -2892,6 +2885,16 @@
             }), f.hint));
         }
 
+        // 世界书绿灯关键词：用户可填；留空由模型拟定；采用前始终可编辑。
+        page.appendChild(el('div', 'eo-sec eo-sec-inline', '世界书关键词'));
+        page.appendChild(formRow('关键词', inputField({
+            value: nf.keywords || '',
+            multi: true,
+            rows: 1,
+            placeholder: NPC_KEYWORDS_PLACEHOLDER,
+            onCommit: v => { nf.keywords = v; save(); },
+        }), { hint: NPC_KEYWORDS_INPUT_HINT }));
+
         // ---- 生成 ----
         const genRow = el('div', 'eo-row');
         genRow.style.marginTop = '8px';
@@ -2906,7 +2909,7 @@
                     const v = String(nf.fields[k] || '').trim();
                     if (v) fields[k] = v;
                 }
-                await createNpc({ name: nf.name, fields });
+                await createNpc({ name: nf.name, fields, keywords: nf.keywords || '' });
                 repaintPage();
             } catch (err) {
                 toast(String(err && err.message || err), { ms: 6000 });
@@ -3101,14 +3104,15 @@
                     const k = 'rules.' + f.key;
                     if (sf.picked[k] !== undefined) picked[k] = sf.picked[k];
                 }
-                // 2026-12-14 危晓：快照在点生成这一刻拍。按引用取一份任务内容写给这次场景，
-                // 之后再改那条待选任务，不影响已经生成出来的结果。没引用就是没有任务（可选项）。
+                // 2026-12-15：场景草稿记住任务来源 taskRefId。待选任务编辑保存后，
+                // 仍处于待选的场景同步更新 task 快照与名称；已采用场景不动。
                 let taskForRun = sf.task;
+                const taskRefId = sf.taskRef && sf.taskRef.id ? String(sf.taskRef.id) : '';
                 if (sf.taskRef && sf.taskRef.id) {
                     const snap = snapshotTaskRef(sf.taskRef);
                     taskForRun = Object.assign({}, snap.fields, { taskName: snap.name });
                 }
-                await createScene({ name: sf.name, task: taskForRun, picked });
+                await createScene({ name: sf.name, task: taskForRun, picked, taskRefId });
                 repaintPage();
             } catch (err) {
                 failProgress(err && err.message || String(err));
@@ -3629,7 +3633,7 @@
     /**
      * 一张 NPC 卡片。
      *   'draft'  → 编辑 / 废弃 / 采用
-     *   'active' → 撤销（删掉世界书里那一条）
+     *   'active' → 删除（删掉世界书里那一条）
      */
     function renderNpcCard(d, mode) {
         const isDraft = mode === 'draft';
@@ -3659,9 +3663,9 @@
         const useActs = el('div', 'eo-draft-acts-use');
 
         // 2026-12-14 修：这里原先是 NPC 卡片，被误改成了带「任务」折叠按钮的版本——
-        // 补丁匹配到「看正文」那段代码就替换，而 NPC 卡片里也有一模一样的一段。
-        // 现在还原成 NPC 卡片本来的样子（只有「看正文」），场景卡片的改动补到 renderSceneCard 里。
-        const btnLook = el('button', 'eo-btn eo-btn-toggle' + (d.__showBody ? ' eo-on' : ''), '看正文');
+        // 补丁匹配到「预览」那段代码就替换，而 NPC 卡片里也有一模一样的一段。
+        // 现在还原成 NPC 卡片本来的样子（只有「预览」），场景卡片的改动补到 renderSceneCard 里。
+        const btnLook = el('button', 'eo-btn eo-btn-toggle' + (d.__showBody ? ' eo-on' : ''), '预览');
         btnLook.type = 'button';
         btnLook.addEventListener('click', (e) => {
             e.preventDefault();
@@ -3711,7 +3715,7 @@
             });
             useActs.appendChild(btnAdopt);
         } else {
-            const btnRevoke = el('button', 'eo-btn', '撤销');
+            const btnRevoke = el('button', 'eo-btn', '删除');
             btnRevoke.type = 'button';
             btnRevoke.title = '删掉世界书里这一条，记录一并移除';
             btnRevoke.addEventListener('click', async (e) => {
@@ -3733,6 +3737,10 @@
 
         if (d.__showBody) {
             const body = el('div', 'eo-draft-body');
+            if (Array.isArray(d.keywords) && d.keywords.length) {
+                body.appendChild(el('div', 'eo-draft-brief',
+                    '关键词：' + npcKeywordsWithName(d.keywords, d.name).join('、')));
+            }
             const pre = el('div', 'eo-outline-text');
             pre.textContent = buildNpcEntryContent(d.npc);
             body.appendChild(pre);
@@ -3754,6 +3762,7 @@
             for (const f of npcFieldsOf(null)) {
                 buf[f.key] = String((d.npc && d.npc[f.key]) || '');
             }
+            buf.keywords = npcKeywordsWithName(d.keywords, d.name).join('、');
             d.__editBuf = buf;
         }
         const buf = d.__editBuf;
@@ -3799,6 +3808,15 @@
             }), { hint: f.hint }));
         }
 
+        wrap.appendChild(el('div', 'eo-sec eo-sec-inline', '世界书关键词'));
+        wrap.appendChild(formRow('关键词', inputField({
+            value: buf.keywords || '',
+            multi: true,
+            rows: 1,
+            placeholder: NPC_KEYWORDS_PLACEHOLDER,
+            onCommit: (v) => { buf.keywords = v; },
+        }), { hint: NPC_KEYWORDS_INPUT_HINT }));
+
         const rowBtns = el('div', 'eo-row');
         rowBtns.style.marginTop = '8px';
         const btnSave = el('button', 'eo-btn eo-primary eo-press', '保存修改');
@@ -3837,9 +3855,11 @@
     }
 
     function renderSceneDrafts(page) {
+        // 旧存档里的待选场景没有 taskRefId：展示前做一次唯一的旧稿匹配，并保存同步结果。
+        if (reconcileLegacySceneTaskRefs()) saveMetaNow();
         const drafts = listSceneDrafts();
         if (drafts.length) {
-            page.appendChild(el('div', 'eo-sec eo-sec-inline', '待选场景'));
+            page.appendChild(el('div', 'eo-sec eo-sec-inline', '待选场景（' + drafts.length + '）'));
             for (const d of drafts) page.appendChild(renderSceneCard(d, 'draft'));
         }
 
@@ -3880,19 +3900,23 @@
 
         // 2026-12-14 危晓：任务与场景正文分成两个折叠，各自独立开合。
         // 任务块只放任务全文（与写进世界书「<场景名>·任务」那条同源），正文块只放场景。
-        const taskOpen = !!d.__showTask;
-        const btnTask = el('button', 'eo-btn eo-btn-toggle' + (taskOpen ? ' eo-on' : ''), '任务');
-        btnTask.type = 'button';
-        btnTask.title = '展开/收起本场景的任务（委托内容）';
-        btnTask.addEventListener('click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            d.__showTask = !taskOpen;
-            repaintPage();
-        });
-        lookActs.appendChild(btnTask);
+        const hasTask = !taskIsBlank(d.task);
+        const taskOpen = hasTask && !!d.__showTask;
+        if (hasTask) {
+            const btnTask = el('button', 'eo-btn eo-btn-toggle' + (taskOpen ? ' eo-on' : ''), '任务预览');
+            btnTask.type = 'button';
+            btnTask.title = '展开/收起本场景的任务（委托内容）';
+            btnTask.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                d.__showTask = !taskOpen;
+                repaintPage();
+            });
+            lookActs.appendChild(btnTask);
+        }
 
-        const btnLook = el('button', 'eo-btn eo-btn-toggle' + (d.__showBody ? ' eo-on' : ''), '看正文');
+        const btnLook = el('button', 'eo-btn eo-btn-toggle' + (d.__showBody ? ' eo-on' : ''),
+            hasTask ? '场景预览' : '预览');
         btnLook.type = 'button';
         btnLook.addEventListener('click', (e) => {
             e.preventDefault();
@@ -3905,8 +3929,9 @@
         // 编辑只对待选开放：已采用的已经写进世界书，改这边不会同步过去，宁可不让改。
         if (isDraft) {
             const editing = S.editingDraftId === d.id;
+            const editLabel = hasTask ? '场景编辑' : '编辑';
             const btnEdit = el('button', 'eo-btn eo-btn-toggle' + (editing ? ' eo-on' : ''),
-                editing ? '收起编辑' : '编辑');
+                editing ? '收起' + editLabel : editLabel);
             btnEdit.type = 'button';
             btnEdit.addEventListener('click', (e) => {
                 e.preventDefault();
@@ -3988,9 +4013,9 @@
         // ---- 任务块（2026-12-14 危晓）：只展示任务内容，与场景正文分开 ----
         // 内容取自 buildTaskEntryContent，与采用时写进世界书「<场景名>·任务」那条同源，
         // 所以这里看到的就是书里将来会有的，不存在两处口径。
-        if (d.__showTask) {
+        if (hasTask && d.__showTask) {
             const tb = el('div', 'eo-draft-body');
-            tb.appendChild(el('div', 'eo-draft-sub', '任务'));
+            tb.appendChild(el('div', 'eo-draft-sub', '任务（在待选任务中可编辑任务内容）'));
             const pre = el('div', 'eo-outline-text');
             const taskName = String((d.scene && d.scene.taskName) || ((d.name || '') + '·任务'));
             const text = buildTaskEntryContent(d.task, taskName);
@@ -4163,7 +4188,7 @@
             opOut.className = 'eo-hint';
             opOut.textContent = '';
             try {
-                startProgress('正在生成链骨架');
+                startProgress('正在生成链骨架', 'chain-skeleton');
                 const gen = await createChainSkeleton(
                     String(prefs.__chainName || '').trim(), prefs, prefs.__chainNodes,
                     // 2026-11-10 危晓报的两件事，根因都是这一行：
@@ -4213,6 +4238,7 @@
         // 这里与生成页、盘点页同一个写法：紧跟按钮行放一个空 div 当锚点。
         const ph = el('div');
         ph.id = 'eo_progress_host';
+        ph.dataset.progressHost = 'chain-skeleton';
         page.appendChild(ph);
         if (S.progress.steps.length && (!S.progress.ownerTab || S.progress.ownerTab === S.activeTab)) renderProgress();
 
@@ -6375,7 +6401,7 @@
                     body.appendChild(uRow);
 
                     // 密钥不把原值回填进输入框（2026-11-02）：密码框点一下「显示密码」就露底了。
-                    // 有密钥就显示掩码和「已保存」，要改点「重新输入」，要删点「清除」。
+                    // 有密钥就显示掩码和「清除」；清除后输入框才会重新出现。
                     const kRow = el('div', 'eo-row');
                     kRow.appendChild(el('label', null, '密钥'));
                     const keyState = { editing: !p.apiKey };
@@ -6412,17 +6438,8 @@
                             kBox.appendChild(bCancel);
                         } else {
                             kBox.appendChild(el('span', 'eo-keymask', maskKey(p.apiKey)));
-                            const bEdit = el('button', 'eo-btn', '重新输入');
-                            bEdit.type = 'button';
-                            bEdit.addEventListener('click', (e) => {
-                                e.preventDefault();
-                                keyState.editing = true;
-                                repaintPage();
-                            });
-                            kBox.appendChild(bEdit);
                             const bClear = el('button', 'eo-btn', '清除');
                             bClear.type = 'button';
-                            attachHelp(bClear, '清除此配置保存的密钥。直连模式缺少密钥将无法连接，请确认后再清除。');
                             bClear.addEventListener('click', async (e) => {
                                 e.preventDefault();
                                 if (!(await askConfirm('清除此配置的密钥？清除后直连模式无法发起请求，需重新填写。'))) return;

@@ -204,7 +204,8 @@
         const base = String(profile.baseUrl || '').trim().replace(/\/+$/, '');
         if (!base) throw new Error('直连配置缺少 base URL');
         if (!profile.model) throw new Error('直连配置缺少模型名');
-        if (!profile.apiKey) throw new Error('直连配置缺少 API 密钥');
+        const apiKey = String(profile.apiKey || '').trim();
+        if (!apiKey) throw new Error('直连配置缺少 API 密钥');
 
         const url = /\/chat\/completions$/.test(base) ? base : base + '/chat/completions';
         const body = {
@@ -226,13 +227,14 @@
         mergeYamlInto(body, profile.includeBody);
         excludeYamlKeys(body, profile.excludeBody);
         mergeYamlInto(extraHeaders, profile.includeHeaders);
-        // 2026-12-04（危晓）：酒馆后端发请求时会自己带上 Authorization: Bearer <custom 密钥>，
-        // 我们在 custom_include_headers 里再写一份，结果变成「Bearer sk-x; Bearer sk-x」（分号拼接），
-        // 服务端读到的密钥就多了尾巴，一律 401 Invalid credential。所以必须在合并完用户自定义头之后
-        // 把同名那个删掉（2026-12-04 审查发现原来写在了合并之前，遍历的是空对象，等于没删）。
+        // 2026-12-15：酒馆后端默认按全局 custom 连接取当前激活密钥，不看扩展配置档里的 apiKey。
+        // 这里用本档的密钥生成唯一一份 Authorization，经 custom_include_headers 交给后端；
+        // 后端在最终请求头里用自定义头覆盖默认头，每个配置档才真正各用各的密钥。
+        // 先删掉用户「包含请求标头」里可能写的同名头，保证不由那里改写鉴权。
         Object.keys(extraHeaders).forEach((k) => {
             if (String(k).toLowerCase() === 'authorization') delete extraHeaders[k];
         });
+        extraHeaders.Authorization = 'Bearer ' + apiKey;
 
         // 2026-12-02（危晓）：目标地址是 opencode 时补一个会话头，其余地址一个字节都不改。
         // 放在用户自定义头之后调：用户自己写了同名头就以他的为准。
@@ -283,6 +285,8 @@
                     // .../v1/chat/completions/chat/completions，opencode 回 Not Found。
                     custom_url: base,
                     custom_include_headers: Object.entries(extraHeaders).map(([k, v]) => k + ': ' + v).join('\n'),
+                    custom_include_body: String(profile.includeBody || ''),
+                    custom_exclude_body: String(profile.excludeBody || ''),
                     model: profile.model,
                     messages: body.messages,
                     temperature: body.temperature,
@@ -1618,4 +1622,3 @@
         }
         return { structured, raw: String(raw || '') };
     }
-

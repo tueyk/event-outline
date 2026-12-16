@@ -144,10 +144,12 @@
             for (const piece of candidates) {
                 try {
                     const obj = JSON.parse(piece);
-                    const npc = clean(obj.npc || obj.NPC || obj.characters);
-                    const un = clean(obj.uncertain || obj.unsure);
-                    // 空对象视为解析失败：回复 {} 不足以判定该书没有人物条目
-                    if (!npc.length && !un.length) continue;
+                    const rawNpc = obj.npc != null ? obj.npc : (obj.NPC != null ? obj.NPC : obj.characters);
+                    const rawUn = obj.uncertain != null ? obj.uncertain : obj.unsure;
+                    // 回复 {} 不算有效判定；但两个数组都存在且为空是合法的「本批没有人物」。
+                    if (!Array.isArray(rawNpc) && !Array.isArray(rawUn)) continue;
+                    const npc = clean(rawNpc);
+                    const un = clean(rawUn);
                     out.npc = npc;
                     out.uncertain = un;
                     out.parsed = true;
@@ -251,6 +253,8 @@
         if (!Array.isArray(st.uncertain)) st.uncertain = [];
         if (!Array.isArray(st.manualYes)) st.manualYes = [];
         if (!Array.isArray(st.manualUndo)) st.manualUndo = [];
+        // 清掉 2026-12-15 旧版「废弃即永久排除」留下的字段；废弃只影响当前列表。
+        if ('manualDiscard' in st) delete st.manualDiscard;
         return st;
     }
 
@@ -320,7 +324,7 @@
             const firstUncertain = [];
             for (let i = 0; i < batches.length; i++) {
                 checkAbort('第一趟判定（第 ' + (i + 1) + ' 批）');
-                step(`第一趟判定：第 ${i + 1} / ${batches.length} 批（${batches[i].length} 条）`);
+                step(`第 ${i + 1} / ${batches.length} 批（${batches[i].length} 条）`);
                 try {
                     const raw = await callModel(sys, buildNpcScanNamesPrompt(book, batches[i], {
                         batch: { index: i + 1, total: batches.length },
@@ -435,7 +439,7 @@
     }
 
     /**
-     * 人工判定「算」：条目由待复核移入主列表。
+     * 人工采用：条目由待复核移入主列表。
      * 判定写入聊天存档（2026-12-14 定），与检索结果同处存放，重进页面后保留。
      */
     function npcPageAccept(name) {
@@ -467,6 +471,24 @@
         if (!st.manualUndo.includes(nm)) st.manualUndo.push(nm);
         saveMetaNow();
         log('NPC 页：撤销人工判定「' + nm + '」，回到待复核');
+        return st;
+    }
+
+    /**
+     * 废弃：只把这一条从当前待复核或 NPC 检索列表移除，不作永久排除。
+     * 若此前是人工采用项，一并清掉人工采用/撤销记录；重新检索时仍按模型结果参与判定。
+     */
+    function npcPageReject(name) {
+        const nm = String(name == null ? '' : name).trim();
+        if (!nm) throw new Error('条目名为空');
+        const st = ensureNpcPageStore();
+        if (!st) throw new Error('未取到聊天存档');
+        st.uncertain = (st.uncertain || []).filter(n => n !== nm);
+        st.npc = (st.npc || []).filter(n => n !== nm);
+        st.manualYes = (st.manualYes || []).filter(n => n !== nm);
+        st.manualUndo = (st.manualUndo || []).filter(n => n !== nm);
+        saveMetaNow();
+        log('NPC 页：从当前列表废弃「' + nm + '」（重新检索仍会正常参与判定）');
         return st;
     }
 
@@ -603,7 +625,7 @@
         const sl = npcPageSlice(npcList, per, st.page);
         st.page = sl.page;
         page.appendChild(el('div', 'eo-sec eo-sec-inline',
-            `判为人物（${npcList.length} 条）`));
+            `NPC检索列表（${npcList.length} 条）`));
         if (!npcList.length) {
             page.appendChild(el('div', 'eo-hint', '本书中未找到人物条目。'));
         } else {
@@ -634,8 +656,7 @@
             page.appendChild(el('div', 'eo-hint', '无待复核条目。'));
         } else {
             page.appendChild(el('div', 'eo-hint',
-                '以下条目经两趟判定后依据仍不足。核对原文后如确认其为人物，请点「算」，该条目将移入主列表；'
-                + '判定有误时可在主列表撤销。'));
+                '以下条目经两趟判定后依据仍不足。'));
             const box = el('div', 'eo-nplist-wrap');
             for (const nm of uncertainList) box.appendChild(renderNpcPageItem(nm, entriesData, np, true));
             page.appendChild(box);
@@ -675,7 +696,7 @@
         const acts = el('span', 'eo-nprow-acts');
 
         if (canAccept) {
-            const btnYes = el('button', 'eo-btn eo-nprow-btn', '算');
+            const btnYes = el('button', 'eo-btn eo-nprow-btn', '采用');
             btnYes.type = 'button';
             btnYes.title = '判为人物，移入主列表';
             btnYes.addEventListener('click', (e) => {
@@ -696,7 +717,19 @@
             });
             acts.appendChild(btnUndo);
         }
-        // 「算 / 撤销」放在摘要行右侧；点它不能带动折叠，所以拦掉冒泡与默认行为
+        // 主列表与待复核都支持废弃；只从当前列表移除，操作前必须二次确认。
+        const btnNo = el('button', 'eo-btn eo-nprow-btn', '废弃');
+        btnNo.type = 'button';
+        btnNo.title = '从当前列表移除；重新检索时仍可能再出现';
+        btnNo.addEventListener('click', async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const listName = canAccept ? '待复核' : 'NPC检索列表';
+            if (!(await askConfirm('将「' + name + '」从' + listName + '中移除？\n只从当前列表移除，不作永久排除；重新检索时仍可能再出现。'))) return;
+            try { npcPageReject(name); delete np.show[showKey]; repaintPage(); } catch (err) { toast(String((err && err.message) || err), { ms: 5000 }); }
+        });
+        acts.appendChild(btnNo);
+        // 「采用 / 废弃 / 撤销」放在摘要行右侧；点它不能带动折叠，所以拦掉冒泡与默认行为
         if (acts.children.length) sum.appendChild(acts);
         const wrap = item;
 
@@ -864,7 +897,7 @@
 
         if (r.source === NPC_REF_SELF) {
             const d = getNpcDraft(String(r.id || ''));
-            if (!d) return { ok: false, kind: 'self', text: '', reason: 'NPC「' + name + '」已撤销或不存在' };
+            if (!d) return { ok: false, kind: 'self', text: '', reason: 'NPC「' + name + '」已删除或不存在' };
             if (d.status !== 'active') {
                 return { ok: false, kind: 'self', text: '', reason: 'NPC「' + name + '」尚未采用，不能引用' };
             }
@@ -898,7 +931,11 @@
         if (content == null) {
             return { ok: false, kind: 'book', text: '', reason: '世界书里找不到条目「' + name + '」' };
         }
-        const rr = await npcRenderText(content);
+        // 近况只在 NPC 自己的档案里生效，不跟引用走：引用世界书里本扩展生成的 NPC 条目时，
+        // 只从引用文本里剔除扩展写入的这一行；第三方条目的原文一字不改。
+        const isOwnNpcEntry = String(name).startsWith(NPC_PREFIX) || /^\s*▸NPC｜/.test(content);
+        const refContent = isOwnNpcEntry ? stripNpcRecentForRef(content) : content;
+        const rr = await npcRenderText(refContent);
         if (!rr.ok) {
             return { ok: false, kind: 'book', text: '', reason: '条目「' + name + '」渲染失败：' + rr.error };
         }

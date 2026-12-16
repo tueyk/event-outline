@@ -18,6 +18,56 @@
         return NPC_FIELDS.find(f => f.key === key) || null;
     }
 
+    const NPC_KEYWORDS_PLACEHOLDER = '选填；以逗号、顿号或换行分隔，留空由模型拟定';
+    const NPC_KEYWORDS_INPUT_HINT = '用于世界书按关键词触发；角色姓名始终包含在内。';
+
+    /** 关键词归一：支持数组或分隔文本，去空、去重、保留原顺序与首次写法 */
+    function normalizeNpcKeywords(raw) {
+        const source = Array.isArray(raw)
+            ? raw
+            : (raw == null ? [] : String(raw).split(/[\n,，、;；]+/));
+        const out = [];
+        const seen = new Set();
+        for (const item of source) {
+            if (typeof item !== 'string' && typeof item !== 'number') continue;
+            const s = String(item).trim();
+            if (!s) continue;
+            const key = s.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push(s);
+        }
+        return out;
+    }
+
+    /** 最终姓名始终保留在关键词中；缺失时置顶补入 */
+    function npcKeywordsWithName(raw, name) {
+        const list = normalizeNpcKeywords(raw);
+        const nm = String(name == null ? '' : name).trim();
+        if (!nm) return list;
+        const lower = nm.toLowerCase();
+        if (list.some(x => x.toLowerCase() === lower)) return list;
+        return [nm].concat(list);
+    }
+
+    /** 生成时的取值范围：用户已填则原样采用（仅补入姓名），留空才取模型拟定 */
+    function resolveNpcKeywords(userRaw, modelRaw, name) {
+        const given = normalizeNpcKeywords(userRaw);
+        return npcKeywordsWithName(given.length ? given : normalizeNpcKeywords(modelRaw), name);
+    }
+
+    /** 待选编辑：名字变更时把关键词中的旧名替换为新名，其它别名保留，并确保新名在内 */
+    function syncNpcKeywordsOnEdit(raw, oldName, newName) {
+        const oldTrim = String(oldName == null ? '' : oldName).trim();
+        const oldLower = oldTrim.toLowerCase();
+        const newNameStr = String(newName == null ? '' : newName).trim();
+        let list = normalizeNpcKeywords(raw);
+        if (oldLower && newNameStr && oldTrim !== newNameStr) {
+            list = list.map(k => k.toLowerCase() === oldLower ? newNameStr : k);
+        }
+        return npcKeywordsWithName(list, newNameStr);
+    }
+
     /** 一档里实际有值的字段（空串视为没填） */
     function npcFilledOf(obj) {
         const o = obj || {};
@@ -49,7 +99,8 @@
         return [
             '你是跑团主持人的助手，负责把一名「非玩家角色」记述清楚，供后续撰写正文时对照使用。',
             '',
-            '本文件只描写这个人自身：他的取向、所求、底线，以及在何种情形下会破例。',
+            '本文件只描写这个人自身：他的取向、所求、底线、在何种情形下会破例，以及最近在做什么。',
+            '「底线与禁忌」只写他绝不会做的事，不写任何打破底线的条件；破例的条件全部写在「破格点」。两栏不得互相混入。',
             '本文件**不预设主角**——不写主角如何与他相识、他对主角抱有何种看法、',
             '也不写他会不会喜欢主角。主角是谁、做了什么，此处一概不知。',
             '',
@@ -83,6 +134,7 @@
     function buildNpcPrompt(opts) {
         const o = opts || {};
         const fields = o.fields || {};
+        const givenKeywords = normalizeNpcKeywords(o.keywords);
         const L = [];
 
         // 2026-12-13：取消档位。不再告诉模型「这是配角还是重要角色」，
@@ -99,6 +151,7 @@
             const v = String(fields[f.key] == null ? '' : fields[f.key]).trim();
             if (v) given.push('  ' + f.label + '：' + v);
         }
+        if (givenKeywords.length) given.push('  关键词：' + givenKeywords.join('、'));
         if (given.length) {
             L.push('以下为用户已写下的内容，须照其本义展开，不得违背：');
             L.push(...given);
@@ -119,6 +172,7 @@
             if (f.control) continue;
             L.push('  ' + f.key + ':   # ' + f.hint);
         }
+        L.push('  keywords:   # 世界书关键词列表');
         L.push('  alignMain:   # 行事取向（主），九选一');
         // 2026-12-14 危晓：原来写「可留空」，真机上模型就真的只填了主格、副格空着。
         // 两个取向都是模型该给的判断，用户没写就由模型补，不许留空。
@@ -127,6 +181,16 @@
         L.push('  行事取向两个键都必须写全，均为九格之一的中文名（守序善良／中立善良／混乱善良／守序中立／');
         L.push('  绝对中立／混乱中立／守序邪恶／中立邪恶／混乱邪恶）。用户未必写过，未写即由你依其身份、');
         L.push('  为人、动机与底线推定；副格须与主格同轴或相邻，二者不得相同。');
+        L.push('');
+        L.push('  近况（recentActivity）必写：写他眼下最近在做什么、手头正忙哪件事；用户没填就由你依据');
+        L.push('  身份、动机与近期剧情补写，不得留空；不要写成入场时机，也不要写成因主角行动才触发的条件。');
+        L.push('');
+        L.push('  关键词（keywords）：以列表形式给出三到五个简短称呼，涵盖最终姓名、常用姓氏、简称或昵称，');
+        L.push('  以及能明确指向此人的头衔或名号。每个关键词均应自然指向这一位角色。');
+        L.push('  用户已提供关键词时，输出时原样保留该组词语并包含最终姓名；用户留空关键词时，由你依据最终姓名与身份拟定。');
+        L.push('');
+        L.push('  底线与禁忌（bottomline）只写他绝不会做的事；不要把「什么情况下会破例、会打破这条底线」写进这一栏。');
+        L.push('  破格点（breaking）只写他会违背一贯取向或打破底线的条件，两栏不得混写。');
         L.push('');
         L.push('要求：');
         L.push('  每个键只写它那一栏要求的内容，不要把某一栏的内容写到另一栏名下。');
@@ -165,11 +229,12 @@
         }
         if (!data || typeof data !== 'object' || Array.isArray(data)) {
             if (!problems.length) problems.push('解析结果不是映射');
-            return { ok: false, npc: null, problems, missingItems };
+            return { ok: false, npc: null, problems, missingItems, keywords: [] };
         }
 
         const npc = {};
         const want = npcFieldsOf(null);
+        const modelKeywords = normalizeNpcKeywords(data.keywords);
 
         // 行事取向：用户选过的以用户为准，模型写的只作参考。
         //
@@ -244,7 +309,7 @@
             }
         }
 
-        return { ok: problems.length === 0, npc, problems, missingItems };
+        return { ok: problems.length === 0, npc, problems, missingItems, keywords: modelKeywords };
     }
 
     /** NPC 条目正文。等级写进正文开头，名字在标题行 */
@@ -270,6 +335,32 @@
     }
 
     /**
+     * 引用既有 NPC 时，从扩展自己写入的 NPC 条目正文里剔除「近况」这一行。
+     * 近况只属于 NPC 档案；场景引用另有「正在做什么」，任务委托方也不需要它。
+     * 只删扩展写入的「近况：…」及其续行；第三方条目的原文不改。
+     */
+    function stripNpcRecentForRef(text) {
+        const src = String(text || '').replace(/\r\n?/g, '\n');
+        const lines = src.split('\n');
+        const keepLabels = npcFieldsOf(null)
+            .filter(f => !f.control && f.key !== 'name' && f.key !== 'alignMain' && f.key !== 'alignSub' && f.key !== 'recentActivity')
+            .map(f => f.label + '：');
+        const out = [];
+        let skipping = false;
+        for (const line of lines) {
+            if (!skipping && line.startsWith('近况：')) { skipping = true; continue; }
+            if (skipping) {
+                const nextField = keepLabels.some(x => line.startsWith(x))
+                    || /^(?:▸NPC｜|行事取向：)/.test(line);
+                if (!nextField) continue;
+                skipping = false;
+            }
+            out.push(line);
+        }
+        return out.join('\n').trim();
+    }
+
+    /**
      * 把一个已采用的 NPC 展开成可直接拼进提示词的一段。
      *
      * 2026-12-13 危晓定「引用用展开」：不是只给出名字让模型自己去找，
@@ -285,7 +376,7 @@
         const align = npcAlignText(npc);
         if (align) L.push('行事取向：' + align);
         for (const f of npcFieldsOf(null)) {
-            if (f.control || f.key === 'name') continue;
+            if (f.control || f.key === 'name' || f.key === 'recentActivity') continue;
             const v = String(npc[f.key] == null ? '' : npc[f.key]).trim();
             if (v) L.push(f.label + '：' + v);
         }
@@ -332,6 +423,7 @@
      *   （2026-12-13 起不再分档，无 tier 参数）
      *   - name    用户填的名字，可空
      *   - fields  用户已填的其余字段
+     *   - keywords 用户填写的世界书关键词，可空（留空由模型拟定）
      */
     async function createNpc(opts) {
         const o = opts || {};
@@ -354,7 +446,16 @@
         }
 
         setBusy(true, false, '正在生成 NPC…', 'gen');
+        beginAbortableFlow();
         try {
+            let prompt = '';
+            let systemPrompt = '';
+            // 2026-12-15：进度条必须在第一次 await 之前立起来。原来放在 gatherContext 之后，
+            // 读取世界书与楼层的整段时间里只有顶部忙碌条、没有步骤进度，界面上看起来像进度条丢了。
+            startProgress('正在生成 NPC');
+            step('准备提示词');
+            checkAbort('准备提示词');
+            beginWorldBookSession();
             // 上下文：复用事件那套的拼装，但裁掉三样（2026-12-13 危晓定）。
             //
             // 2026-12-13 修：这里原先漏了 await。gatherContext 是异步的，
@@ -374,25 +475,25 @@
                 floors: 2,
                 skipProperNounRule: true,
             });
-            let prompt = '';
-            let systemPrompt = '';
+            checkAbort('读取完世界书与楼层');
 
-            startProgress('正在生成 NPC');
-            step('准备提示词');
+            step('组装最终 prompt');
             prompt = buildNpcPrompt({
 
                 name: o.name,
                 fields,
+                keywords: o.keywords,
                 ctxText: buildOutlineContextText(ctxParts, null, { skipProperNounRule: true }),
             });
             systemPrompt = buildNpcSystemPrompt();
+            checkAbort('组装最终 prompt');
 
             step('请求模型');
             const raw = await callModel(systemPrompt, prompt, '', null);
             checkAbort('模型返回之后');
 
             step('解析 NPC');
-            const res = parseNpc(raw, { fields, name: o.name });
+            const res = parseNpc(raw, { fields, name: o.name, keywords: o.keywords });
             if (!res.ok) {
                 // 与场景一致：漏写记警告照常进待选，真解析不出来才拦
                 // 2026-12-14：缺行事取向（主/副）算硬错，不放行——这是模型的判断，不该空着进来
@@ -407,6 +508,8 @@
             // 用户指定了名字就以用户的为准
             const wantName = String(o.name || '').trim();
             if (wantName) npc.name = wantName;
+            const finalName = String(npc.name || '').trim() || '未命名';
+            const keywords = resolveNpcKeywords(o.keywords, res.keywords, finalName);
 
             const meta = getMeta();
             const drafts = ensureNpcDrafts(meta);
@@ -421,13 +524,18 @@
                 status: 'draft',
                 fields,          // 用户填的那份，编辑时要用
                 npc,             // 模型产出（已合并用户输入）
+                keywords,        // 世界书绿灯关键词（姓名始终包含在内）
                 rawText: String(raw || ''),
                 missing: (res.missingItems || []).slice(),
             };
             // 立刻存盘，理由同 createScene：防抖期间会被旧快照覆盖
             saveMetaNow();
             log('已生成待选 NPC「' + (npc.name || '未命名') + '」');
+            step('已生成待选 NPC', true);
             return drafts[id];
+        } catch (e) {
+            failProgress((e && e.message) || String(e));
+            throw e;
         } finally {
             setBusy(false, true, null, 'gen');
         }
@@ -439,7 +547,7 @@
         const d = ensureNpcDrafts(meta);
         const draft = d[id];
         if (!draft) throw new Error('未找到该待选 NPC');
-        if (draft.status !== 'draft') throw new Error('该 NPC 已采用，请使用撤销');
+        if (draft.status !== 'draft') throw new Error('该 NPC 已采用，请使用删除');
         const nm = draft.name || id;
         delete d[id];
         saveMetaNow();
@@ -466,12 +574,18 @@
             const name = String(draft.name || (draft.npc && draft.npc.name) || '未命名').trim();
             const comment = NPC_PREFIX + name + '｜chatId=' + draft.chatId;
             const content = buildNpcEntryContent(draft.npc, null);
+            const keywords = npcKeywordsWithName(draft.keywords, name);
 
-            const res = await upsertSceneEntry(book, content, comment, draft.entryUid);
+            // NPC 采用后走绿灯：按关键词触发，不再常驻；关键词单独存条目 key，不写进正文。
+            const res = await upsertSceneEntry(book, content, comment, draft.entryUid, {
+                key: keywords,
+                constant: false,
+            });
 
             draft.entryUid = res.uid;
             draft.entryComment = comment;
             draft.name = name;
+            draft.keywords = keywords;
             draft.status = 'active';
             draft.adoptedAt = new Date().toISOString();
             saveMetaNow();
@@ -484,7 +598,7 @@
     }
 
     /**
-     * 撤销一个已采用的 NPC：删掉它的世界书条目，记录一并移除。
+     * 删除一个已采用的 NPC：删掉它的世界书条目，记录一并移除。
      *
      * 先删条目再删记录——反过来一旦删条目失败，记录没了，书里那条就成了孤儿。
      */
@@ -495,7 +609,7 @@
         if (!draft) throw new Error('未找到该 NPC');
         if (draft.status !== 'active') throw new Error('该 NPC 不处于已采用状态');
 
-        setBusy(true, false, '正在撤销…', 'adopt');
+        setBusy(true, false, '正在删除…', 'adopt');
         try {
             const book = draft.worldBook || pickWriteWorldBook().book;
             const problems = [];
@@ -506,11 +620,11 @@
                     problems.push('条目：' + (e && e.message || e));
                 }
             }
-            if (problems.length) throw new Error('撤销未完成：' + problems.join('；'));
+            if (problems.length) throw new Error('删除未完成：' + problems.join('；'));
 
             delete d[id];
             saveMetaNow();
-            log('已撤销 NPC「' + (draft.name || id) + '」');
+            log('已删除 NPC「' + (draft.name || id) + '」');
             toast('已从世界书删除。刷新页面（F5）后世界书面板才会同步', { ms: 9000 });
         } finally {
             setBusy(false, true, null, 'adopt');
@@ -528,9 +642,10 @@
         const d = ensureNpcDrafts(meta);
         const draft = d[id];
         if (!draft) throw new Error('未找到该待选 NPC');
-        if (draft.status !== 'draft') throw new Error('仅可编辑待选 NPC；已采用的请先撤销再改');
+        if (draft.status !== 'draft') throw new Error('仅可编辑待选 NPC；已采用的请先删除再改');
 
         const p = patch || {};
+        const oldName = String(draft.name || (draft.npc && draft.npc.name) || '').trim();
         const npc = Object.assign({}, draft.npc || {});
 
 
@@ -559,11 +674,13 @@
 
         const name = String(npc.name || '').trim();
         if (!name) throw new Error('名字不得为空');
+        const keywords = syncNpcKeywordsOnEdit(
+            p.keywords !== undefined ? p.keywords : (draft.keywords || []), oldName, name);
 
         draft.npc = npc;
         draft.name = name;
+        draft.keywords = keywords;
         saveMetaNow();
         log('已保存对 NPC「' + name + '」的修改');
         return draft;
     }
-

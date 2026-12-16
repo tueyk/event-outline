@@ -92,6 +92,8 @@
             resetProgress();
         } else if (!on && keepProgress) {
             // 跑完了：停掉计时器，保留进度列表让人看清各步耗时，几秒后变淡
+            // 2026-12-15：记下结束时刻，后续任何重绘都按这个时刻算耗时，不再跟着 Date.now() 继续走。
+            if (S.progress.startedAt && !S.progress.endedAt) S.progress.endedAt = Date.now();
             if (S.progress.timer) { clearInterval(S.progress.timer); S.progress.timer = null; }
             const box = S.panelEl && S.panelEl.querySelector('#eo_progress');
             if (box) {
@@ -1091,8 +1093,11 @@
     function resetProgress() {
         S.progress.steps = [];
         S.progress.startedAt = 0;
+        S.progress.endedAt = 0;
         // 2026-12-14：归属页签一并清掉，免得上一轮的标记顶到下一轮
         S.progress.ownerTab = '';
+        S.progress.ownerMode = '';
+        S.progress.hostKey = '';
         if (S.progress.timer) { clearInterval(S.progress.timer); S.progress.timer = null; }
         // 2026-12-14：把界面上那个节点也摘掉。原来只清数据不清 DOM，
         // 下一轮重新渲染时会再挂一份，屏幕上就出现两条进度。
@@ -1102,17 +1107,28 @@
         }
     }
 
-    /** 开始一次带进度的操作，返回 step 函数 */
-    function startProgress(title) {
+    /** 开始一次带进度的操作，返回 step 函数；hostKey 用于同一模式内多个锚点的场景（事件链） */
+    function startProgress(title, hostKey) {
         resetProgress();
         S.progress.startedAt = Date.now();
+        S.progress.endedAt = 0;
         S.progress.title = title;
+        S.progress.hostKey = String(hostKey || '');
         // 2026-12-14：记下这一轮进度是哪一页发起的。renderProgress 只往这一页挂，
         // 别的页面渲染时不显示——否则换模式/重绘时进度条会被别的页面抢走，看起来多处同时在跑。
         S.progress.ownerTab = S.activeTab || '';
+        // 2026-12-16：生成页下分单事件/事件链/场景/任务/NPC 五个子模式，共用 gen 页签。
+        // 再记一次发起时的子模式；切到别的子模式时进度条不跟过去，更不会落到面板顶部。
+        S.progress.ownerMode = S.activeTab === 'gen'
+            ? String((S.draftPrefs && S.draftPrefs.__genMode) || 'single')
+            : '';
         renderProgress();
         // 每秒刷新一次耗时，让用户看到时间在走
         S.progress.timer = setInterval(() => {
+            if (S.progress.endedAt || !S.busy) {
+                if (S.progress.timer) { clearInterval(S.progress.timer); S.progress.timer = null; }
+                return;
+            }
             const box = S.panelEl && S.panelEl.querySelector('#eo_progress');
             if (!box) return;
             const sec = S.progress.startedAt ? Math.floor((Date.now() - S.progress.startedAt) / 1000) : 0;
@@ -1176,8 +1192,29 @@
             if (stray && stray.parentNode) stray.parentNode.removeChild(stray);
             return;
         }
-        // 进度条挂在操作按钮下方：找当前页的锚点，找不到才退回面板顶部
-        const host = S.panelEl.querySelector('#eo_progress_host');
+        const ownerMode = S.progress.ownerMode || '';
+        const activeMode = activeTab === 'gen'
+            ? String((S.draftPrefs && S.draftPrefs.__genMode) || 'single')
+            : '';
+        if (ownerTab === 'gen' && ownerMode && activeMode !== ownerMode) {
+            // 生成页的另一个子模式（例如 NPC 还在生成时切到任务编辑）不是发起页：
+            // 摘掉残留节点并返回，等切回发起子模式时再挂回它自己的进度锚点。
+            const stray = S.panelEl.querySelector('#eo_progress');
+            if (stray && stray.parentNode) stray.parentNode.removeChild(stray);
+            return;
+        }
+        // 进度条挂在操作按钮下方：优先按 hostKey 找专属锚点；没有指定时才用默认锚点。
+        const hostKey = S.progress.hostKey || '';
+        const host = S.panelEl.querySelector(hostKey
+            ? '[data-progress-host="' + hostKey + '"]'
+            : '#eo_progress_host');
+        if (hostKey && !host) {
+            // 指定的锚点还没渲染出来（例如事件链页先渲染骨架按钮、后渲染节点预览）：
+            // 先摘掉旧节点等锚点出现，绝不临时挂到面板顶部。
+            const stray = S.panelEl.querySelector('#eo_progress');
+            if (stray && stray.parentNode) stray.parentNode.removeChild(stray);
+            return;
+        }
         // 2026-12-14：只在**本面板**里找那个节点。
         // 原来用 document.getElementById，页面重建后可能拿到已经脱离文档的旧节点，
         // 于是新节点又建一个，屏幕上出现两条进度——这是「多处同时显示」的另一半原因。
@@ -1223,13 +1260,16 @@
             const running = st2.find(s => !s.done && !s.failed);
             const lastDone = st2.filter(s => s.done).slice(-1)[0];
             // 计时兜底同 buildProgressHtml：没有起点（startedAt=0）时按 0 起算
-            const sec = S.progress.startedAt ? Math.floor((Date.now() - S.progress.startedAt) / 1000) : 0;
-            sum.textContent = (S.progress.title || '进度') + '　已用时 ' + sec + ' 秒'
+            const endAt = S.progress.endedAt || Date.now();
+            const sec = S.progress.startedAt ? Math.floor((endAt - S.progress.startedAt) / 1000) : 0;
+            const timing = S.progress.endedAt ? '共用时' : '已用时';
+            sum.textContent = (S.progress.title || '进度') + '　' + timing + ' ' + sec + ' 秒'
                 + (running ? '　' + running.text : (lastDone ? '　' + lastDone.text : ''));
             det.appendChild(sum);
             const inner = document.createElement('div');
             inner.className = 'eo-progress-inner';
-            inner.innerHTML = buildProgressHtml();
+            // 折叠摘要已经显示标题与耗时，展开后的内部只列步骤，避免同一行标题出现两遍。
+            inner.innerHTML = buildProgressHtml(true);
             det.appendChild(inner);
             box.appendChild(det);
             box.style.display = S.progress.steps.length ? 'block' : 'none';
@@ -1239,10 +1279,12 @@
         box.style.display = S.progress.steps.length ? 'block' : 'none';
     }
 
-    function buildProgressHtml() {
+    function buildProgressHtml(rowsOnly) {
         // 2026-11-27：没有走 startProgress 就直接 step 的流程（例如采用整条链），
         // startedAt 还是 0，按 (now - 0) 算会显示成「已用时 1795766665 秒」。没有起点就从 0 起算。
-        const sec = S.progress.startedAt ? Math.floor((Date.now() - S.progress.startedAt) / 1000) : 0;
+        const endAt = S.progress.endedAt || Date.now();
+        const sec = S.progress.startedAt ? Math.floor((endAt - S.progress.startedAt) / 1000) : 0;
+        const timing = S.progress.endedAt ? '共用时' : '已用时';
         const rows = S.progress.steps.map((s) => {
             // 失败那一步单独标红（2026-11-02）：以前失败后就停在 ⋯ 或灰着，看不出卡在哪
             if (s.failed) {
@@ -1254,8 +1296,9 @@
             return `<div class="eo-progress-row${s.done ? ' eo-progress-done' : ''}">`
                 + `<span class="eo-progress-mark">${mark}</span>${escapeHtml(s.text)}${cost}</div>`;
         }).join('');
+        if (rowsOnly) return rows;
         return `<div class="eo-progress-head">${escapeHtml(S.progress.title || '处理中')}`
-            + `　<span class="eo-progress-timer">已用时 ${sec} 秒</span></div>${rows}`;
+            + `　<span class="eo-progress-timer">${timing} ${sec} 秒</span></div>${rows}`;
     }
 
     function genEventId() {
@@ -4791,4 +4834,3 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
                 .catch(e => warn('校正条目位置失败', e));
         }
     }
-

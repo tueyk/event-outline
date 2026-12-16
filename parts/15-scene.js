@@ -634,7 +634,12 @@
      *
      * 传了 existingUid 就按更新写，认不出来（前缀对不上）就当新增，不覆盖别人的条目。
      */
-    async function upsertSceneEntry(bookName, content, comment, existingUid) {
+    async function upsertSceneEntry(bookName, content, comment, existingUid, opts) {
+        const entryOpts = opts || {};
+        const entryKeys = entryOpts.key !== undefined
+            ? (Array.isArray(entryOpts.key) ? entryOpts.key : [])
+                .map(k => String(k == null ? '' : k).trim()).filter(Boolean)
+            : null;
         const prefix = String(comment || '').startsWith(TASK_PREFIX) ? TASK_PREFIX
             : (String(comment || '').startsWith(SCENE_PREFIX) ? SCENE_PREFIX
                 : (String(comment || '').startsWith(NPC_PREFIX) ? NPC_PREFIX : ''));
@@ -656,13 +661,19 @@
 
             let wasUpdate = false;
             if (uid != null) {
-                data.entries[uid].content = content;
-                data.entries[uid].comment = comment;
-                data.entries[uid].constant = true;
+                const row = data.entries[uid];
+                row.content = content;
+                row.comment = comment;
+                // 任务与场景默认常驻；NPC 等调用方可用 opts 指定绿灯关键词与常驻开关。
+                row.constant = entryOpts.constant !== undefined ? !!entryOpts.constant : true;
+                if (entryKeys) row.key = entryKeys.slice();
                 wasUpdate = true;
             } else {
                 uid = nextUid(data);
-                data.entries[uid] = buildEntry(uid, content, comment);
+                const row = buildEntry(uid, content, comment);
+                if (entryOpts.constant !== undefined) row.constant = !!entryOpts.constant;
+                if (entryKeys) row.key = entryKeys.slice();
+                data.entries[uid] = row;
             }
 
             await writeWorldBook(bookName, data);
@@ -784,6 +795,8 @@
                 worldBook: pick.book,
                 createdAt: new Date().toISOString(),
                 status: 'draft',
+                // 2026-12-15：记住任务来源，待选任务编辑保存后同步本稿的 task 快照与名称。
+                taskRefId: String(o.taskRefId || ''),
                 task: o.task || {},
                 picked: o.picked || {},
                 scene,

@@ -44,7 +44,7 @@
         autoCheckTimer: null,
         autoRunning: false,
         // 2026-12-14：ownerTab 记这一轮进度是哪一页发起的，进度条只挂那一页
-        progress: { steps: [], startedAt: 0, timer: null, ownerTab: '' },
+        progress: { steps: [], startedAt: 0, endedAt: 0, timer: null, ownerTab: '', ownerMode: '', hostKey: '' },
         previewDraftIds: new Set(),
         // 和 previewDraftIds 分开：看原文不必连大纲一起展开（2026-11-04）
         previewRawDraftIds: new Set(),
@@ -64,4 +64,3 @@
         // 检索开始时自动展开、结束时自动折叠（危晓定）；用户手动开合后以手动为准。
         npcProgressOpen: false,
     };
-

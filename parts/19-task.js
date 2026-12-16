@@ -82,6 +82,8 @@
 
     /** 编辑保存一条待选任务（危晓定：想改只能走编辑保存，与待选场景一致） */
     function saveTask(id, patch) {
+        // 旧存档里的待选场景可能还没记 taskRefId，先按字段唯一匹配补上，再同步本次修改。
+        reconcileLegacySceneTaskRefs();
         const d = ensureTaskDrafts();
         const t = d && d[id];
         if (!t) throw new Error('未找到该待选任务');
@@ -94,12 +96,72 @@
         }
         if (p.fields && typeof p.fields === 'object') t.fields = taskFieldsOf(p.fields);
         t.updatedAt = new Date().toISOString();
+        const synced = syncTaskToPendingScenes(id);
         saveMetaNow();
-        log('已保存待选任务「' + t.name + '」');
+        log('已保存待选任务「' + t.name + '」' + (synced ? '，同步 ' + synced + ' 个待选场景的任务快照' : ''));
         return t;
     }
 
-    /** 改名（列表上的快捷操作，内部仍走 saveTask） */
+    /** 把待选任务转成场景草稿里 task 快照的形状（八项字段 + taskName） */
+    function taskSnapshotForScene(t) {
+        if (!t) return {};
+        return Object.assign({}, taskFieldsOf(t.fields || {}), { taskName: t.name });
+    }
+
+    /**
+     * 兼容旧存档：早期生成的待选场景没有 taskRefId，无法直接知道出自哪条待选任务。
+     * 只在能凭八项字段唯一确认（至少两项相同且没有并列）时补上引用，并同步到当前任务内容。
+     * 已有 taskRefId 的记录不动；匹配不到或有并列的记录保持原快照，不做猜测。
+     */
+    function reconcileLegacySceneTaskRefs() {
+        const meta = getMeta();
+        const drafts = meta && meta.sceneDrafts;
+        const tasks = listTasks();
+        if (!drafts || !tasks.length) return 0;
+        let linked = 0;
+        for (const d of Object.values(drafts)) {
+            if (!d || d.status !== 'draft' || d.taskRefId || taskIsBlank(d.task)) continue;
+            const snap = d.task || {};
+            const scored = tasks.map((t) => {
+                let same = 0;
+                for (const f of TASK_FIELDS) {
+                    const a = String(taskFieldText(snap[f.key])).trim();
+                    const b = String(taskFieldText(t.fields && t.fields[f.key])).trim();
+                    if (a && b && a === b) same++;
+                }
+                return { t, same };
+            }).sort((a, b) => b.same - a.same);
+            const best = scored[0];
+            const second = scored[1];
+            if (!best || best.same < 2) continue;
+            if (second && second.same === best.same) continue;
+            d.taskRefId = best.t.id;
+            d.task = taskSnapshotForScene(best.t);
+            d.taskName = best.t.name;
+            if (d.scene && typeof d.scene === 'object') d.scene.taskName = best.t.name;
+            linked++;
+        }
+        return linked;
+    }
+
+    /** 待选任务保存后，把修改同步到仍处于待选且引用了它的场景草稿；已采用场景不动 */
+    function syncTaskToPendingScenes(id) {
+        const t = getTask(id);
+        const meta = getMeta();
+        const drafts = meta && meta.sceneDrafts;
+        if (!t || !drafts) return 0;
+        let synced = 0;
+        for (const d of Object.values(drafts)) {
+            if (!d || d.status !== 'draft' || d.taskRefId !== id) continue;
+            d.task = taskSnapshotForScene(t);
+            d.taskName = t.name;
+            if (d.scene && typeof d.scene === 'object') d.scene.taskName = t.name;
+            synced++;
+        }
+        return synced;
+    }
+
+    /** 改名入口（内部仍走 saveTask；待选卡不单设改名按钮，名称在编辑保存里改） */
     function renameTask(id, name) {
         return saveTask(id, { name });
     }
@@ -273,10 +335,10 @@
         page.appendChild(actRow);
     }
 
-    /** 待选任务列表：编辑保存、改名、删除 */
+    /** 待选任务列表：预览、编辑保存、删除 */
     function renderTaskDrafts(page) {
         const list = listTasks();
-        page.appendChild(el('div', 'eo-sec eo-sec-inline', '待选任务库（' + list.length + '）'));
+        page.appendChild(el('div', 'eo-sec eo-sec-inline', '待选任务（' + list.length + '）'));
         if (!list.length) {
             return;
         }
@@ -301,6 +363,16 @@
         const lookActs = el('div', 'eo-draft-acts-look');
         const useActs = el('div', 'eo-draft-acts-use');
 
+        const btnLook = el('button', 'eo-btn eo-btn-toggle' + (t.__showBody ? ' eo-on' : ''), '预览');
+        btnLook.type = 'button';
+        btnLook.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            t.__showBody = !t.__showBody;
+            repaintPage();
+        });
+        lookActs.appendChild(btnLook);
+
         const btnEdit = el('button', 'eo-btn eo-btn-toggle' + (t.__editing ? ' eo-on' : ''), '编辑');
         btnEdit.type = 'button';
         btnEdit.addEventListener('click', (e) => {
@@ -311,17 +383,6 @@
             repaintPage();
         });
         lookActs.appendChild(btnEdit);
-
-        const btnRename = el('button', 'eo-btn', '改名');
-        btnRename.type = 'button';
-        btnRename.addEventListener('click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            const v = window.prompt('新的任务名', t.name || '');
-            if (v == null) return;
-            try { renameTask(t.id, v); repaintPage(); } catch (err) { toast(String((err && err.message) || err), { ms: 5000 }); }
-        });
-        lookActs.appendChild(btnRename);
 
         const btnDel = el('button', 'eo-btn', '删除');
         btnDel.type = 'button';
@@ -336,25 +397,18 @@
         });
         useActs.appendChild(btnDel);
 
-        // 2026-12-14 危晓：任务不写世界书、也没有采用这一步，所以这里只有编辑与删除。
-        storeTaskBrief(item, t);
-
         acts.appendChild(lookActs);
         acts.appendChild(useActs);
         item.appendChild(acts);
 
+        if (t.__showBody) {
+            const body = el('div', 'eo-draft-body');
+            body.appendChild(el('div', 'eo-outline-text', buildTaskEntryContent(t.fields, t.name)));
+            item.appendChild(body);
+        }
+
         if (t.__editing) item.appendChild(renderTaskEditBox(t));
         return item;
-    }
-
-    /** 卡片上给一行完整内容预览（纯文本，不参与生成） */
-    function storeTaskBrief(item, t) {
-        const det = el('details', 'eo-nodetrig');
-        const sum = el('summary', 'eo-nodetrig-sum');
-        sum.textContent = '看内容';
-        det.appendChild(sum);
-        det.appendChild(el('div', 'eo-outline-text', buildTaskEntryContent(t.fields, t.name)));
-        item.appendChild(det);
     }
 
     /** 编辑框：八项逐项可改，保存才写回（与待选场景的编辑一致） */
@@ -463,10 +517,10 @@
 
         if (cur) {
             const t = getTask(cur.id);
-            const line = el('div', 'eo-hint', t
-                ? '引自待选任务《' + String(t.name || '') + '》：生成时取一份快照写进本次记录，之后再改任务不影响本次。'
-                : '引自《' + String(cur.name || cur.id) + '》，但该任务已被删除，生成前请重选。');
-            wrap.appendChild(line);
+            if (!t) {
+                wrap.appendChild(el('div', 'eo-hint',
+                    '引自《' + String(cur.name || cur.id) + '》，但该任务已被删除，生成前请重选。'));
+            }
         }
         return wrap;
     }
