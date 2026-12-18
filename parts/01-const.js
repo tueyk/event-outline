@@ -22,6 +22,12 @@
             // 自动模式下，每积累多少层楼（玩家楼 + AI 楼）触发一次自动盘点；0 = 关闭
             autoEveryFloors: 10,
         },
+        npcActivity: {
+            // NPC 动向字段与更新能力总开关；关闭时整个字段不进入 NPC 流程
+            enabled: false,
+            // 功能开启后，每累计多少层自动更新一次 NPC 动向；0 = 关闭自动，仅手动
+            autoEveryFloors: 0,
+        },
         retention: { completed: 20, abandoned: 3 },
         // 待选上限（2026-11-10 危晓定）：单事件与链各算各的，默认都是 5。
         // 改这里的同时要改 MAX_DRAFTS_DEFAULT / MAX_CHAIN_DRAFTS_DEFAULT 的注释，两处语义一致。
@@ -4484,7 +4490,7 @@
             hint: '什么情况下他会偏离自己一贯的取向；这是剧情张力所在',
         },
         {
-            key: 'recentActivity', label: '近况',
+            key: 'activity', label: '动向',
             hint: '最近在做什么、眼下正忙哪件事；可留空，留空由模型依据身份、动机与近期剧情补写',
         },
     ];
@@ -4493,7 +4499,8 @@
     function npcFieldsOf(tier) {
         // 2026-12-13：不再分档，一律全给。tier 参数保留着，旧调用方不必全改；
         // 传什么都不影响结果，这样旧草稿里的 tier 字段也不会导致读不出字段。
-        return NPC_FIELDS.slice();
+        // 2026-12-17：NPC 动向是可选能力；关闭时整个字段从生成、编辑、解析中隐去。
+        return NPC_FIELDS.filter(f => f.key !== 'activity' || npcActivityEnabled());
     }
 
     /**
@@ -4523,7 +4530,7 @@
             + '\n例：不接屠村的单，不卖队友',
         breaking: '问自己：什么情况下他会违背自己一贯的取向？'
             + '\n例：平时守契约，但若雇主害死他的队友，他会毁约报复',
-        recentActivity: '问自己：他最近在做什么？手头正忙着哪件事？'
+        activity: '问自己：他最近在做什么？手头正忙着哪件事？'
             + '\n例：近来每晚都去城西赌坊，欠了一笔还不上；白天仍在码头帮人搬货',
     };
 

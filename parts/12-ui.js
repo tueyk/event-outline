@@ -565,7 +565,7 @@
 
     const TABS = [
         { key: 'gen', label: '生成' },
-        { key: 'inv', label: '盘点' },
+        { key: 'inv', label: '状态' },
         // 2026-12-14 危晓：NPC 页签位于盘点与日志之间
         { key: 'npcp', label: 'NPC' },
         { key: 'log', label: '日志' },
@@ -1462,12 +1462,10 @@
         // 原来这里不分模式，界面已经是「场景」了，状态行还在讲「当前没有进行中的事件…填好事件名和偏好」。
         if ((prefs.__genMode || 'single') === 'npc') {
             const draftsN = listNpcDrafts();
-            const adoptedN = listAdoptedNpcs();
-            if (!draftsN.length && !adoptedN.length) return;
+            if (!draftsN.length) return;
             const box = el('div', 'eo-box');
             const tagN = currentChatTag();
-            box.textContent = '对话：' + tagN.label + '　待选 ' + draftsN.length + ' 个'
-                + (adoptedN.length ? '，已采用 ' + adoptedN.length + ' 个' : '');
+            box.textContent = '对话：' + tagN.label + '　待选 ' + draftsN.length + ' 个';
             page.appendChild(box);
             return;
         }
@@ -1831,7 +1829,7 @@
             const row = el('div', 'eo-row');
 
             const btnInv = el('button', 'eo-btn eo-primary', '去盘点这一页');
-            btnInv.addEventListener('click', () => { S.activeTab = 'inv'; renderPanel(); });
+            btnInv.addEventListener('click', () => { S.activeTab = 'inv'; S.statusSubTab = 'event'; renderPanel(); });
             row.appendChild(btnInv);
 
             const btnDone = el('button', 'eo-btn', '完结');
@@ -3612,7 +3610,7 @@
 
     /** 场景区：待选（草稿）与已采用两块，卡片渲染共用一份 */
     /**
-     * NPC 模式的待选与已采用两栏（2026-12-13）。
+     * NPC 模式的待选栏（2026-12-13；已采用列表 2026-12-18 移到状态页）。
      *
      * 卡片结构照着场景那套：标题行、正文开关、右侧按钮组。
      * 差别在按钮与显示内容——NPC 没有任务条目，也没有「几条要素」这种计数。
@@ -3622,11 +3620,6 @@
         if (drafts.length) {
             page.appendChild(el('div', 'eo-sec eo-sec-inline', '待选 NPC'));
             for (const d of drafts) page.appendChild(renderNpcCard(d, 'draft'));
-        }
-        const adopted = listAdoptedNpcs();
-        if (adopted.length) {
-            page.appendChild(el('div', 'eo-sec eo-sec-inline', '已采用 NPC'));
-            for (const d of adopted) page.appendChild(renderNpcCard(d, 'active'));
         }
     }
 
@@ -3652,6 +3645,9 @@
             flag.title = d.missing.join('\n');
             head.appendChild(flag);
         }
+        if (!isDraft && !npcHasActivity(d)) {
+            head.appendChild(el('span', 'eo-badge', '无动向'));
+        }
         item.appendChild(head);
 
         // 摘一句概括，重要 NPC 才有
@@ -3675,18 +3671,28 @@
         });
         lookActs.appendChild(btnLook);
 
-        if (isDraft) {
-            const btnEdit = el('button', 'eo-btn eo-btn-toggle' + (d.__editing ? ' eo-on' : ''), '编辑');
-            btnEdit.type = 'button';
-            btnEdit.addEventListener('click', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                d.__editing = !d.__editing;
-                if (d.__editing) d.__editBuf = null;
-                repaintPage();
-            });
-            lookActs.appendChild(btnEdit);
+        const btnEdit = el('button', 'eo-btn eo-btn-toggle' + (d.__editing ? ' eo-on' : ''), '编辑');
+        btnEdit.type = 'button';
+        if (!isDraft) {
+            if (typeof d.lastEntryContent !== 'string') {
+                btnEdit.disabled = true;
+                btnEdit.title = '缺少条目快照，不能编辑';
+            } else if (S.busy) {
+                btnEdit.disabled = true;
+                btnEdit.title = '当前有操作进行中';
+            }
+        }
+        btnEdit.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (btnEdit.disabled) return;
+            d.__editing = !d.__editing;
+            if (d.__editing) d.__editBuf = null;
+            repaintPage();
+        });
+        lookActs.appendChild(btnEdit);
 
+        if (isDraft) {
             const btnDrop = el('button', 'eo-btn', '废弃');
             btnDrop.type = 'button';
             btnDrop.addEventListener('click', (e) => {
@@ -3747,15 +3753,15 @@
             item.appendChild(body);
         }
 
-        if (isDraft && d.__editing) {
-            item.appendChild(renderNpcEditBox(d));
+        if (d.__editing) {
+            item.appendChild(renderNpcEditBox(d, isDraft));
         }
 
         return item;
     }
 
-    /** 待选 NPC 的编辑框：逐字段给输入框，行事取向照旧用下拉 */
-    function renderNpcEditBox(d) {
+    /** NPC 编辑框（待选与已采用共用）：逐字段给输入框，行事取向照旧用下拉 */
+    function renderNpcEditBox(d, isDraft) {
 
         if (!d.__editBuf || typeof d.__editBuf !== 'object') {
             const buf = {};
@@ -3767,7 +3773,8 @@
         }
         const buf = d.__editBuf;
         const wrap = el('div', 'eo-draft-body eo-draft-edit');
-        wrap.appendChild(el('div', 'eo-hint', '所改者为这一份待选稿，采用之后方写入世界书。'));
+        wrap.appendChild(el('div', 'eo-hint',
+            isDraft ? '所改者为这一份待选稿，采用之后方写入世界书。' : '保存后会同步改写世界书里的这一条。'));
 
         for (const f of npcFieldsOf(null)) {
             if (f.key === 'alignMain' || f.key === 'alignSub') {
@@ -3821,22 +3828,42 @@
         rowBtns.style.marginTop = '8px';
         const btnSave = el('button', 'eo-btn eo-primary eo-press', '保存修改');
         btnSave.type = 'button';
-        btnSave.addEventListener('click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            try {
-                // 名字那一栏单独处理：它既在 buf 里、也是 draft.name
-                const patch = Object.assign({}, buf);
-                patch.name = buf.name || d.name;
-                saveNpcEdit(d.id, patch);
-                d.__editing = false;
-                d.__editBuf = null;
-                toast('已保存');
-                repaintPage();
-            } catch (err) {
-                toast(String(err && err.message || err), { ms: 6000 });
-            }
-        });
+        if (isDraft) {
+            btnSave.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                try {
+                    // 名字那一栏单独处理：它既在 buf 里、也是 draft.name
+                    const patch = Object.assign({}, buf);
+                    patch.name = buf.name || d.name;
+                    saveNpcEdit(d.id, patch);
+                    d.__editing = false;
+                    d.__editBuf = null;
+                    toast('已保存');
+                    repaintPage();
+                } catch (err) {
+                    toast(String(err && err.message || err), { ms: 6000 });
+                }
+            });
+        } else {
+            btnSave.addEventListener('click', async (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (S.busy) return;
+                btnSave.disabled = true;
+                try {
+                    const patch = Object.assign({}, buf);
+                    patch.name = buf.name || d.name;
+                    await saveAdoptedNpcEdit(d.id, patch);
+                    d.__editing = false;
+                    d.__editBuf = null;
+                    repaintPage();
+                } catch (err) {
+                    if (btnSave.isConnected) btnSave.disabled = false;
+                    toast(String(err && err.message || err), { ms: 6000 });
+                }
+            });
+        }
         rowBtns.appendChild(btnSave);
 
         const btnCancel = el('button', 'eo-btn', '放弃修改');
@@ -5392,6 +5419,243 @@
     }
 
 
+    // ---------- 页：状态（事件盘点 / NPC 动向） ----------
+
+    function renderStatusSubtabs(page) {
+        const bar = el('div', 'eo-subtabs');
+        const subs = [
+            { key: 'event', label: '事件盘点' },
+            { key: 'npc', label: '已采用 NPC' },
+        ];
+        for (const t of subs) {
+            const b = el('div', 'eo-tab eo-subtab' + (S.statusSubTab === t.key ? ' eo-tab-active' : ''), t.label);
+            makeActivatable(b, 'tab');
+            b.setAttribute('aria-selected', S.statusSubTab === t.key ? 'true' : 'false');
+            b.addEventListener('click', () => {
+                if (S.statusSubTab === t.key) return;
+                S.statusSubTab = t.key;
+                repaintPage();
+            });
+            bar.appendChild(b);
+        }
+        page.appendChild(bar);
+    }
+
+    function renderInvPage(page) {
+        renderStatusSubtabs(page);
+        if (S.statusSubTab === 'npc') renderNpcActivityPage(page);
+        else renderEventInventoryPage(page);
+        if (S.progress && S.progress.steps.length && S.progress.ownerTab === S.activeTab && S.progress.hostKey) {
+            renderProgress();
+        }
+    }
+
+    function npcActivityUndoBlockReason(rev, drafts, roleBook) {
+        const changes = Array.isArray(rev && rev.changes) ? rev.changes : [];
+        if (!changes.length) return '无可撤销的变更';
+        for (const ch of changes) {
+            const d = drafts[ch.npcId];
+            if (!d || d.status !== 'active' || !npcHasActivity(d)) return 'NPC 已删除或已不带动向';
+            if (String(d.worldBook || '') !== roleBook) return 'NPC 不在当前角色绑定世界书';
+            if (npcActivityTextOf(d) !== ch.newActivity) return '当前动向已变更';
+        }
+        return '';
+    }
+
+    function renderAdoptedNpcList(page) {
+        const adopted = listAdoptedNpcs();
+        if (!adopted.length) return;
+        page.appendChild(el('div', 'eo-sec eo-sec-inline', `已采用 NPC（${adopted.length}）`));
+        for (const d of adopted) page.appendChild(renderNpcCard(d, 'active'));
+    }
+
+    function renderNpcActivityPage(page) {
+        const enabled = npcActivityEnabled();
+        const context = ctx() || {};
+        const chatId = context.chatId || '';
+        const book = npcActivityRoleBook();
+        const s = getSettings();
+        const meta = getMeta();
+        const state = getNpcActivityState(meta);
+        const drafts = (meta && meta.npcDrafts) || {};
+        const notice = S.npcActivityNotice;
+
+        if (notice && notice.chatId === chatId && Array.isArray(notice.items) && notice.items.length) {
+            const nb = el('div', 'eo-warn');
+            const title = el('div', null, '无法关闭，以下对象仍含有动向：');
+            nb.appendChild(title);
+            for (const line of notice.items) nb.appendChild(el('div', null, '· ' + line));
+            page.appendChild(nb);
+        }
+
+        const swRow = el('div', 'eo-row');
+        const sw = el('input');
+        sw.type = 'checkbox';
+        sw.checked = enabled;
+        sw.disabled = !!S.busy;
+        markKey(sw, 'npcActivity.enabled');
+        sw.addEventListener('change', async () => {
+            const want = sw.checked;
+            sw.disabled = true;
+            try {
+                await setNpcActivityEnabled(want);
+                repaintPage();
+            } catch (e) {
+                const msg = (e && e.message) || String(e);
+                toast(msg, { bad: true, ms: 6000 });
+                repaintPage();
+            }
+        });
+        swRow.appendChild(sw);
+        swRow.appendChild(el('label', null, '启用 NPC 动向'));
+        page.appendChild(swRow);
+        if (!enabled) page.appendChild(el('div', 'eo-hint', '未启用'));
+        renderAdoptedNpcList(page);
+
+        if (!enabled) return;
+
+        if (!book) {
+            page.appendChild(el('div', 'eo-warn', '当前角色未绑定世界书。'));
+        }
+
+        const candidates = listNpcActivityCandidates();
+        const row = el('div', 'eo-row');
+        const busyHere = !!(S.busy && (S.busyOwner === 'npc-activity' || S.busyOwner === 'npc-activity-auto'));
+        const btn = el('button', 'eo-btn eo-primary', busyHere ? '更新中…' : '更新 NPC 动向');
+        btn.type = 'button';
+        btn.disabled = !!S.busy || !candidates.length || !book;
+        btn.title = !book ? '当前角色未绑定世界书' : (!candidates.length ? '暂无可更新的 NPC' : '');
+        const out = el('div', 'eo-hint');
+        btn.addEventListener('click', async () => {
+            if (S.busy || !npcActivityEnabled()) return;
+            btn.disabled = true;
+            btn.textContent = '更新中…';
+            out.className = 'eo-hint';
+            out.textContent = '正在更新…';
+            try {
+                const res = await runNpcActivityUpdate('manual');
+                if (res && res.skipped) {
+                    out.textContent = res.reason || '暂无变更';
+                    if (btn.isConnected) {
+                        btn.disabled = false;
+                        btn.textContent = '更新 NPC 动向';
+                    }
+                } else {
+                    repaintPage();
+                }
+            } catch (e) {
+                error('NPC 动向更新失败：', e);
+                toast((e && e.message) || String(e), { bad: true, ms: 6000 });
+                repaintPage();
+            }
+        });
+        row.appendChild(btn);
+        row.appendChild(el('span', 'eo-hint', '每'));
+        const everyIn = el('input', 'eo-input');
+        everyIn.type = 'number';
+        everyIn.min = '0';
+        everyIn.max = String(AUTO_EVERY_MAX);
+        everyIn.value = String(clampAutoEvery(s.npcActivity.autoEveryFloors, true));
+        everyIn.style.width = '76px';
+        everyIn.disabled = !!S.busy;
+        everyIn.title = '转述模式切换时按口径折算，建议填偶数';
+        markKey(everyIn, 'npcActivity.every');
+        everyIn.addEventListener('change', () => {
+            const v = clampAutoEvery(everyIn.value, true);
+            everyIn.value = String(v);
+            getSettings().npcActivity.autoEveryFloors = v;
+            saveSettings();
+            log(`NPC 动向自动更新间隔已设为 ${v} 层${v === 0 ? '（关闭自动，仅手动）' : ''}`);
+            repaintPage();
+        });
+        row.appendChild(everyIn);
+        row.appendChild(el('span', 'eo-hint', '层自动更新一次（0 关闭）'));
+        page.appendChild(row);
+        page.appendChild(out);
+
+        const ph = el('div');
+        ph.setAttribute('data-progress-host', 'npc-activity');
+        page.appendChild(ph);
+
+        if (!candidates.length) {
+            page.appendChild(el('div', 'eo-hint', '暂无可更新的 NPC'));
+        }
+
+        if (state && state.conflict && Array.isArray(state.conflict.items) && state.conflict.items.length) {
+            const cb = el('div', 'eo-warn');
+            cb.appendChild(el('div', null, '世界书内容不一致，未写入：'));
+            for (const it of state.conflict.items) {
+                cb.appendChild(el('div', null, `· ${it.name || 'NPC'}：${it.reason || '内容不一致'}`));
+            }
+            cb.appendChild(el('div', 'eo-hint', '请恢复条目内容，或删除后重新生成 NPC。'));
+            page.appendChild(cb);
+        }
+
+        if (state && state.lastRun) {
+            const lr = state.lastRun;
+            const t = String(lr.at || '').replace('T', ' ').slice(0, 19);
+            const tr = lr.trigger === 'auto' ? '自动' : '手动';
+            const result = lr.noChange ? '无变化' : `已更新 ${Number(lr.changedCount) || 0} 个 NPC`;
+            page.appendChild(el('div', 'eo-hint',
+                `最近更新：${t} ${tr}，${result}`));
+        }
+
+        const revisions = state && Array.isArray(state.revisions) ? state.revisions : [];
+        let latestUndoIdx = -1;
+        for (let i = revisions.length - 1; i >= 0; i--) {
+            if (revisions[i] && !revisions[i].undoneAt) { latestUndoIdx = i; break; }
+        }
+        if (revisions.length) {
+            page.appendChild(el('div', 'eo-sec', `NPC 动向更新记录（${revisions.length}）`));
+            for (let i = revisions.length - 1; i >= 0; i--) {
+                const rev = revisions[i];
+                if (!rev || typeof rev !== 'object') continue;
+                const details = el('details', 'eo-details');
+                const summary = el('summary');
+                const t = String(rev.at || '').replace('T', ' ').slice(0, 19);
+                const tr = rev.trigger === 'auto' ? '自动' : '手动';
+                const count = Array.isArray(rev.changes) ? rev.changes.length : 0;
+                summary.textContent = `${t}｜${tr}｜${count} 个 NPC${rev.undoneAt ? '｜已撤销' : ''}`;
+                details.appendChild(summary);
+                const body = el('div', 'eo-box');
+                const changes = Array.isArray(rev.changes) ? rev.changes : [];
+                for (const ch of changes) {
+                    body.appendChild(el('div', 'eo-draft-brief', `${ch.name || 'NPC'}：`));
+                    body.appendChild(el('div', null, `旧：${ch.oldActivity || '（空）'}`));
+                    body.appendChild(el('div', null, `新：${ch.newActivity || '（空）'}`));
+                    const ev = Array.isArray(ch.evidence) ? ch.evidence : [];
+                    for (const e of ev) {
+                        body.appendChild(el('div', 'eo-hint', `依据：${e.ref || ''} — ${e.quote || ''}`));
+                    }
+                }
+                if (rev.undoneAt) {
+                    body.appendChild(el('div', 'eo-hint', '已于 ' + String(rev.undoneAt).replace('T', ' ').slice(0, 19) + ' 撤销'));
+                } else if (i === latestUndoIdx) {
+                    const reason = npcActivityUndoBlockReason(rev, drafts, book);
+                    const undoBtn = el('button', 'eo-btn', '撤销本次更新');
+                    undoBtn.type = 'button';
+                    undoBtn.disabled = !!S.busy || !!reason;
+                    if (reason) undoBtn.title = reason;
+                    undoBtn.addEventListener('click', async () => {
+                        if (S.busy) return;
+                        undoBtn.disabled = true;
+                        try {
+                            await undoNpcActivityRevision(rev.id);
+                            repaintPage();
+                        } catch (e) {
+                            toast((e && e.message) || String(e), { bad: true, ms: 6000 });
+                            repaintPage();
+                        }
+                    });
+                    body.appendChild(undoBtn);
+                    if (reason) body.appendChild(el('div', 'eo-hint', reason));
+                }
+                details.appendChild(body);
+                page.appendChild(details);
+            }
+        }
+    }
+
     // ---------- 页：盘点 ----------
 
     /**
@@ -5436,7 +5700,7 @@
         return box;
     }
 
-    function renderInvPage(page) {
+    function renderEventInventoryPage(page) {
         const ev = getCurrentEvent();
         if (!ev) {
             page.appendChild(el('div', 'eo-hint', '暂无进行中的事件。请先在「生成事件」页创建。'));
@@ -5472,6 +5736,7 @@
         page.appendChild(buildInvActions(page));
         const invPh = el('div');
         invPh.id = 'eo_progress_host';
+        invPh.setAttribute('data-progress-host', 'status-event');
         page.appendChild(invPh);
         if (S.progress.steps.length && (!S.progress.ownerTab || S.progress.ownerTab === S.activeTab)) renderProgress();
 
@@ -6883,6 +7148,10 @@
                 if (r.everyBefore !== null) {
                     note += `，自动检测间隔 ${r.everyBefore} → ${r.everyAfter}`;
                     log(`自动检测间隔按模式折算：${r.everyBefore} → ${r.everyAfter}（切到${nowOn ? '转述' : '非转述'}）`);
+                }
+                if (r.npcEveryBefore !== null) {
+                    note += `，NPC 动向自动更新间隔 ${r.npcEveryBefore} → ${r.npcEveryAfter}`;
+                    log(`NPC 动向自动更新间隔按模式折算：${r.npcEveryBefore} → ${r.npcEveryAfter}（切到${nowOn ? '转述' : '非转述'}）`);
                 }
                 log(`最近楼层按模式折算：${r.before} → ${r.after}（切到${nowOn ? '转述' : '非转述'}）`);
             }

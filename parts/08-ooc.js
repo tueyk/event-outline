@@ -85,7 +85,15 @@
             everyAfter = clampAutoEvery(nowNarration ? everyBefore * 2 : everyBefore / 2, false);
             tr.autoEveryFloors = everyAfter;
         }
-        return { before, after, everyBefore, everyAfter };
+        const na = settings.npcActivity || (settings.npcActivity = {});
+        let npcEveryBefore = null;
+        let npcEveryAfter = null;
+        if (Number(na.autoEveryFloors) > 0) {
+            npcEveryBefore = clampAutoEvery(na.autoEveryFloors, false);
+            npcEveryAfter = clampAutoEvery(nowNarration ? npcEveryBefore * 2 : npcEveryBefore / 2, false);
+            na.autoEveryFloors = npcEveryAfter;
+        }
+        return { before, after, everyBefore, everyAfter, npcEveryBefore, npcEveryAfter };
     }
 
     /** 当前生效的难度档位列表（用户可在设置里自定义，为空则用内置默认） */

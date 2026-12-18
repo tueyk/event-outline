@@ -43,6 +43,12 @@
     logAtBottom: true,
         autoCheckTimer: null,
         autoRunning: false,
+        // NPC 动向更新：独立于事件盘点的自动检查与失败提示
+        npcActivityAutoTimer: null,
+        npcActivityAutoRunning: false,
+        npcActivityNotice: null,
+        // 状态页内的子页签：'event' 事件盘点 / 'npc' NPC 动向
+        statusSubTab: 'event',
         // 2026-12-14：ownerTab 记这一轮进度是哪一页发起的，进度条只挂那一页
         progress: { steps: [], startedAt: 0, endedAt: 0, timer: null, ownerTab: '', ownerMode: '', hostKey: '' },
         previewDraftIds: new Set(),

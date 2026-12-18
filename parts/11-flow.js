@@ -13,6 +13,10 @@
         'inv': '盘点',
         'inv-auto': '自动盘点',
         'inv-manual': '手动盘点',
+        'npc-activity': '更新 NPC 动向',
+        'npc-activity-auto': '自动更新 NPC 动向',
+        'npc-activity-undo': '撤销 NPC 动向更新',
+        'npc-edit': '保存 NPC 修改',
         'close': '废弃/完结',
     };
     function ownerLabel(owner) {
@@ -23,7 +27,7 @@
      * 这几步不该显示「放弃等待」——没有请求可打断，按钮点了什么也停不下来（2026-11-14 危晓反馈）。
      * 新加的 owner 默认仍显示按钮，只有确实纯本地的才往这里加，别把它们混成一团。
      */
-    const LOCAL_ONLY_OWNERS = new Set(['adopt', 'close']);
+    const LOCAL_ONLY_OWNERS = new Set(['adopt', 'close', 'npc-activity-undo', 'npc-edit']);
 
     // 忙碌提示文案随操作变：废弃/完结是本地操作，不该显示「正在请求模型」
     let busyText = S.busyText; // 引用指向 S，值统一存 S
@@ -2887,7 +2891,7 @@
         // 盘点走到 gatherContext 就会抛「已放弃等待：读取世界书之前」——看起来像盘点自己坏了。
         beginAbortableFlow();
         try {
-            startProgress('正在盘点事件状态');
+            startProgress('正在盘点事件状态', 'status-event');
             step('准备提示词');
             beginWorldBookSession();
             const parts = await gatherContext(event, { eventName: event && event.name, promptHint: (event && event.prefs && event.prefs.promptHint) || '', goal: (event && event.prefs && event.prefs.goal) || '' });
@@ -4194,6 +4198,8 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
 .eo-tab{padding:9px 16px;cursor:pointer;border-radius:9px 9px 0 0;color:var(--eo-text-5);
   font-size:14px;display:flex;align-items:center;gap:6px;white-space:nowrap;}
 .eo-tab:hover{background:var(--eo-bg-warm);color:var(--eo-dark-2);}
+.eo-subtabs{display:flex;gap:4px;border-bottom:1px solid var(--eo-line);margin:0 0 10px;padding:0;}
+.eo-subtab{padding:6px 12px;font-size:13px;}
 .eo-tab-active{background:linear-gradient(160deg,var(--eo-bg-busy),var(--eo-accent-soft));color:var(--eo-dark);
 .eo-tab:focus-visible,.eo-node:focus-visible,.eo-btn:focus-visible,
 .eo-input:focus-visible,.eo-sel:focus-visible,.eo-close:focus-visible{

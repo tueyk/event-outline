@@ -931,10 +931,10 @@
         if (content == null) {
             return { ok: false, kind: 'book', text: '', reason: '世界书里找不到条目「' + name + '」' };
         }
-        // 近况只在 NPC 自己的档案里生效，不跟引用走：引用世界书里本扩展生成的 NPC 条目时，
+        // 动向只在 NPC 自己的档案里生效，不跟引用走：引用世界书里本扩展生成的 NPC 条目时，
         // 只从引用文本里剔除扩展写入的这一行；第三方条目的原文一字不改。
         const isOwnNpcEntry = String(name).startsWith(NPC_PREFIX) || /^\s*▸NPC｜/.test(content);
-        const refContent = isOwnNpcEntry ? stripNpcRecentForRef(content) : content;
+        const refContent = isOwnNpcEntry ? stripNpcActivityForRef(content) : content;
         const rr = await npcRenderText(refContent);
         if (!rr.ok) {
             return { ok: false, kind: 'book', text: '', reason: '条目「' + name + '」渲染失败：' + rr.error };

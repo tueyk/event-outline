@@ -868,6 +868,9 @@
                 throw new Error('拒绝删除：世界书里这一条对不上');
             }
             const foreignBefore = snapshotForeignEntries(data);
+            // snapshotForeignEntries 只排除事件前缀；本函数删除的场景/任务/NPC 条目也会被拍进去，
+            // 删掉自己后它自然“消失”，不能拿它当外部条目发生变化，否则删除成功也会报校验失败。
+            foreignBefore.delete(String(uid));
             delete data.entries[uid];
             await writeWorldBook(bookName, data);
             const after = await readWorldBook(bookName);

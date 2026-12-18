@@ -35,6 +35,7 @@
         try {
             context.eventSource.on(context.eventTypes.CHAT_CHANGED, () => {
                 healEntryUids().catch(e => warn('校正条目位置失败', e));
+                S.npcActivityNotice = null;
                 // 2026-11-19：换对话或换角色，能读到的世界书可能整本不一样，内存里那份条目快照必须作废。
                 // 这是「点屏蔽不再重读」之后仅剩的三处重读时机之一（另两处：点刷新、本扩展写完书）。
                 reloadWorldBookEntries('换对话或换角色');
@@ -48,6 +49,7 @@
         try {
             context.eventSource.on(context.eventTypes.MESSAGE_RECEIVED, () => {
                 scheduleAutoInventoryCheck();
+                scheduleAutoNpcActivityCheck();
                 // shujuku 把表格写进楼里的时机比 MESSAGE_RECEIVED 晚，
                 // 立刻重绘会读到还没有表格的楼层，导致记忆来源判定成「最近楼层」。
                 // 延后再绘一次，让判定跑在数据落盘之后
@@ -58,6 +60,7 @@
             });
             context.eventSource.on(context.eventTypes.GENERATION_ENDED, () => {
                 scheduleAutoInventoryCheck();
+                scheduleAutoNpcActivityCheck();
             });
         } catch (e) {
             warn('自动盘点事件绑定失败', e);
