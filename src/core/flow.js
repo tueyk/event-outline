@@ -523,21 +523,6 @@
             }
         }
 
-        // contract（外层可选）：事先约定的条件，不分类型，有就渲染
-        // 2026-12-08 危晓：标题由「约定条件」改成「委托」，与世界书条目里状态卡那行统一叫法。
-        if (outline.contract) {
-            lines.push('');
-            lines.push('委托：');
-            const c = outline.contract;
-            if (typeof c === 'string') lines.push('  ' + c.trim());
-            else if (typeof c === 'object') {
-                for (const [k, v] of Object.entries(c)) {
-                    if (v == null || v === '') continue;
-                    lines.push(`  ${labelOf(k)}：${Array.isArray(v) ? v.join('、') : String(v).trim()}`);
-                }
-            }
-        }
-
         // 时间压力与危险程度：这两块以前只写不显示，用户看不到模型对难度的判断
         const dumpGroup = (obj, title) => {
             if (!obj || typeof obj !== 'object') return;
@@ -607,12 +592,6 @@
         lines.push(buildStateCard(event, statusOverride));
         if (round) lines.push(`盘点轮次：${round}`);
         const o = event.outline || {};
-        // 2026-12-08 危晓：条目里不再单独渲染委托段。
-        // 状态卡（buildStateCard，09-assemble.js:146-162）本来就按 CONTRACT_FIELDS 把
-        // outline.contract 逐项写成「委托：委托人：…；诉求：…」，这里再调 contractEntryLine
-        // 拼一段「约定条件：」是把同一份 contract 连写两遍——真机条目里那两段逐字相同。
-        // 4.32 当时以为条目不渲染 contract，实际 11-09（b1fa650）起状态卡就在渲染了。
-        // 连同 contractEntryLine 的 200 字上限一起去掉：不再有第二遍，也就没有截断的对象。
         // 2026-12-08 危晓：时间压力与危险程度必须进条目。
         // 它们原来一个字都没进去（这是外层字段，下面的内层摘要只处理 structure 里面的东西），
         // 于是模型看不到「没有硬期限」，自己给委托编了一个限期；也看不到致死性是「低」，
@@ -857,9 +836,6 @@
         if (!context) throw new Error('未取到酒馆上下文');
         if (!context.chatId) throw new Error('请先打开一个对话');
 
-        // 2026-12-14：链级任务同样在点生成这一刻按引用拍快照（一条链上多个节点共用这一份）
-        applyTaskRefToPrefs(prefs, '__chainContractRef', '__chainContract');
-
         // 2026-11-24 危晓定：事件链里期望结局改成必填。
         // 没有它，这一环收在哪没人定；关掉 AI 补充又没手填走向时，这一环会一条走向都没有，链子就断了。
         // 只校验用户确实要了的节点（类型或一句话填了），空节点不算。
@@ -906,10 +882,6 @@
                 eventName: chainName,
                 promptHint: prefs && prefs.promptHint,
                 goal: prefs && prefs.goal,
-                __chainContractOn: prefs && prefs.__chainContractOn,
-                __chainContract: prefs && prefs.__chainContract,
-                __chainContractCoverage: Array.isArray(prefs && prefs.__chainContractCoverage)
-                    ? prefs.__chainContractCoverage : [],
                 __chainPressure: pressure,
             });
             checkAbort('读取完世界书与楼层');
@@ -1066,10 +1038,6 @@
         if (!pick.book) throw new Error(pick.reason);
         const book = pick.book;
 
-        // 2026-12-14 危晓：任务的快照在**点生成这一刻**拍。按引用取一份内容写进本次运行，
-        // 之后再改那条待选任务，不影响已经生成出来的结果。没引用就是没有任务——任务可选项。
-        applyTaskRefToPrefs(prefs, 'contractRef', 'contract');
-
         const pos = chainPosOf(chain, nodeIdx);
         const nodes = Array.isArray(chain.nodes) ? chain.nodes : [];
         const node = nodes[pos - 1] || {};
@@ -1094,22 +1062,12 @@
             eventName: String((node && node.brief) || '').slice(0, 40),
             promptHint: prefs && prefs.promptHint,
             goal: prefs && prefs.goal,
-            __chainContractOn: prefs && prefs.__chainContractOn,
-            __chainContract: prefs && prefs.__chainContract,
-            // 2026-12-04 审查修：界面上勾的「这份委托覆盖哪几节」到不了这里，
-            // 于是 contractCoversNode 永远把所有节都当成被覆盖，委托块段白写。
-            // 只透传，不改形状；缺省就让 chainContractViewOf 按「空清单＝全覆盖」处理。
-            __chainContractCoverage: Array.isArray(prefs && prefs.__chainContractCoverage)
-                ? prefs.__chainContractCoverage : [],
             __chainPressure: String((chain && chain.pressure) || ''),
         });
         const prompt = buildChainNodePrompt(chain, nodeIdx, prefs,
             ctxParts.worldBook, buildOutlineContextText(ctxParts), prevExit);
         const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL, null);
-        // 2026-11-26：生成结果才允许剥委托（关着时），读旧档与编辑原文不走这条；
-        // 链节点按链级开关判，不看单事件那个开关
-        const { parsed, raw: rawText, quality } = parseOutline(raw,
-            { stripContract: true, contractOn: !!(prefs && prefs.__chainContractOn) });
+        const { parsed, raw: rawText, quality } = parseOutline(raw);
 
         // 2026-12-07 危晓：expect 字段撤掉，原先这里「模型漏标就补第一条」的兜底一并删除。
         // 期望结局由位置决定（第一条），不再需要任何标记。
@@ -1360,8 +1318,7 @@
             try { settleArchivedLogs(); } catch (e) { /* 日志存档失败不影响本次生成 */ }
             checkAbort('模型返回之后');
             step('解析模型返回的大纲');
-            const { parsed, raw: rawText, quality } = parseOutline(raw,
-                { stripContract: true, contractOn: !!(prefs && prefs.contractOn) });
+            const { parsed, raw: rawText, quality } = parseOutline(raw);
             // 2026-12-07 危晓：expect 字段撤掉，原先这里「模型漏标就补第一条」的兜底一并删除。
             // 期望结局由位置决定（第一条），不再需要任何标记。
             // （2026-12-02 自查：这段兜底原先连写了两份，同一条警告被记两次；重复那份已删。）
@@ -1729,7 +1686,7 @@
                     // 注意：这里**不用**它返回的 quality——那是按骨架原文里写死的
                     // 「primary: 案件推理」判的，类型覆盖成实际选中的之后就不再作数，
                     // 下面统一用 checkOutlineQualityFor(outline, mainType) 重算。
-                    const r = parseOutline(sample.yaml, { stripContract: false, contractOn: true });
+                    const r = parseOutline(sample.yaml);
                     outline = (r && r.parsed) ? r.parsed : null;
                 } catch (e) {
                     outline = null;
@@ -2965,9 +2922,6 @@ import {
   readWorldBookWithTimeout,
   upsertEventEntry,
 } from '../data/worldbook.js';
-import {
-  applyTaskRefToPrefs,
-} from '../modes/task.js';
 export {
   EVENT_TYPE_LABEL,
   NODE_TYPE_LABEL,

@@ -389,8 +389,6 @@
             corpusParts && corpusParts.goal,
             corpusParts && corpusParts.endings,
             corpusParts && corpusParts.gains,
-            // 2026-12-01（需求 2.11）：委托与链级压力也进纪要匹配语料
-            corpusParts && corpusParts.contract,
             corpusParts && corpusParts.pressure,
         ].filter(Boolean).join('\n');
         const clean = raw.replace(/\s+/g, '');

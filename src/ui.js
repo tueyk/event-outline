@@ -806,76 +806,6 @@
     }
 
     /** 链骨架预览这一块 */
-    /**
-     * 链级委托（2026-11-26 需求 4.32：1C / 1C-2 / 1C-3 / 1C-4）。
-     *
-     * 事件链上委托只在链级填一次，节点没有自己的委托——所以这里没有「节点级」输入框，
-     * 只有一张节点清单用来勾「这条委托覆盖哪几环」（不勾＝全部节点）。
-     * 2026-11-26 晚 危晓：位置在「链级设置」里（生成骨架之前就要能填），
-     * 所以落点是生成页参数 `prefs.__chainContract*`，不是骨架生成后的链草稿。
-     */
-    function renderChainContract(prefs) {
-        if (!prefs.__chainContract || typeof prefs.__chainContract !== 'object') prefs.__chainContract = {};
-        if (!Array.isArray(prefs.__chainContractCoverage)) prefs.__chainContractCoverage = [];
-        const save = () => persistGenForm();
-
-        const box = el('details', 'eo-nodetrig');
-        const sum = el('summary', 'eo-nodetrig-sum');
-        sum.appendChild(el('span', null, '委托'));
-        box.appendChild(sum);
-
-        // 2026-12-14 危晓：任务改由「任务」模式的待选任务提供，链级这里不再手填八项。
-        // 覆盖范围那份勾选保留：它说的是「这份委托覆盖链上哪几环」，与任务内容无关。
-        box.appendChild(el('div', 'eo-hint', '引用待选任务：'));
-        box.appendChild(renderTaskRefPicker(prefs.__chainContractRef, (ref) => {
-            prefs.__chainContractRef = ref || null;
-            save();
-        }));
-        if (prefs.__chainContractRef && prefs.__chainContractRef.id) {
-            const t = getTask(prefs.__chainContractRef.id);
-            if (t) box.appendChild(el('div', 'eo-outline-text', buildTaskEntryContent(t.fields, t.name)));
-        }
-
-        const listBox = el('div');
-        const paint = () => {
-            listBox.textContent = '';
-            if (!(prefs.__chainContractRef && prefs.__chainContractRef.id)) return;
-            // 覆盖清单按「链级设置里填的节点数」列出来——这一步还没有骨架，拿不到节点类型
-            const nodeCount = chainNodeCountOf(prefs.__chainNodes);
-            if (nodeCount > 0) {
-                listBox.appendChild(el('div', 'eo-hint', '委托覆盖事件范围'));
-                for (let i = 0; i < nodeCount; i++) {
-                    const pos = i + 1;
-                    const n = (Array.isArray(prefs.__chainNodePrefs) ? prefs.__chainNodePrefs[i] : null) || {};
-                    const row = el('div', 'eo-row');
-                    row.style.display = 'flex';
-                    row.style.alignItems = 'center';
-                    row.style.gap = '6px';
-                    const chk = document.createElement('input');
-                    chk.type = 'checkbox';
-                    chk.style.width = '15px';
-                    chk.style.height = '15px';
-                    chk.style.margin = '0';
-                    chk.style.marginLeft = 'auto';
-                    chk.checked = prefs.__chainContractCoverage.map(x => parseInt(x, 10)).indexOf(pos) >= 0;
-                    chk.addEventListener('change', () => {
-                        const set = new Set(prefs.__chainContractCoverage.map(x => parseInt(x, 10)).filter(n2 => n2 > 0));
-                        if (chk.checked) set.add(pos); else set.delete(pos);
-                        prefs.__chainContractCoverage = Array.from(set).sort((a, b) => a - b);
-                        save();
-                    });
-                    row.appendChild(el('span', null,
-                        '第 ' + pos + ' 环：' + String((n && n.primary) || '（未定类型）')));
-                    row.appendChild(chk);
-                    listBox.appendChild(row);
-                }
-            }
-        };
-        paint();
-        box.appendChild(listBox);
-        return box;
-    }
-
     function renderChainPreview(page) {
         const d = S.chainDraft;
         if (!d) return;
@@ -2971,13 +2901,9 @@
         page.appendChild(el('div', 'eo-sec eo-sec-inline', '场景'));
         page.appendChild(formRow('场景名', inputField({
             value: sf.name,
-            placeholder: '留空则依任务诉求取名',
+            placeholder: '留空则用默认名',
             onCommit: v => { sf.name = v; save(); },
         })));
-
-        // ---- 任务 ----
-        page.appendChild(el('div', 'eo-sec eo-sec-inline', '任务'));
-        renderSceneTask(page, sf, save);
 
         // ---- 要素 ----
         page.appendChild(el('div', 'eo-sec eo-sec-inline', '场景要素'));
@@ -3013,15 +2939,7 @@
                     const k = 'rules.' + f.key;
                     if (sf.picked[k] !== undefined) picked[k] = sf.picked[k];
                 }
-                // 2026-12-15：场景草稿记住任务来源 taskRefId。待选任务编辑保存后，
-                // 仍处于待选的场景同步更新 task 快照与名称；已采用场景不动。
-                let taskForRun = sf.task;
-                const taskRefId = sf.taskRef && sf.taskRef.id ? String(sf.taskRef.id) : '';
-                if (sf.taskRef && sf.taskRef.id) {
-                    const snap = snapshotTaskRef(sf.taskRef);
-                    taskForRun = Object.assign({}, snap.fields, { taskName: snap.name });
-                }
-                await createScene({ name: sf.name, task: taskForRun, picked, taskRefId });
+                await createScene({ name: sf.name, picked });
                 repaintPage();
             } catch (err) {
                 failProgress(err && err.message || String(err));
@@ -3037,29 +2955,6 @@
         ph.id = 'eo_progress_host';
         page.appendChild(ph);
         if (S.progress.steps.length && (!S.progress.ownerTab || S.progress.ownerTab === S.activeTab)) renderProgress();
-    }
-
-    /**
-     * 任务块。样式照单事件页的委托块（renderGenContract）：
-     * 折叠壳用 eo-nodetrig / eo-nodetrig-sum，必填星号走 var(--eo-danger)。
-     */
-    function renderSceneTask(page, sf, save) {
-        // 2026-12-14 危晓：三处的任务块去掉手填，任务只能来自「任务」模式的待选任务。
-        // 场景这里同理：只留一个引用入口，八项由被引用的那条待选任务提供。
-        //
-        // 原先这里还有「委托人可引用 NPC」的入口，它把名字写进 sf.task.client——
-        // 八项不再手填后那个落点就不存在了，所以一并撤掉；要指定委托人，在待选任务里填。
-        page.appendChild(el('div', 'eo-hint', '引用待选任务：'));
-        const wrap = el('div', 'eo-npref-wrap');
-        wrap.appendChild(renderTaskRefPicker(sf.taskRef, (ref) => {
-            sf.taskRef = ref || null;
-            save();
-        }));
-        page.appendChild(wrap);
-        if (sf.taskRef && sf.taskRef.id) {
-            const t = getTask(sf.taskRef.id);
-            if (t) page.appendChild(el('div', 'eo-outline-text', buildTaskEntryContent(t.fields, t.name)));
-        }
     }
 
     /** 七项要素。整块用虚线框圈起（同事件链节点框的外观），框内每项可折。 */
@@ -3480,14 +3375,6 @@
             }
         }
 
-        wrap.appendChild(el('div', 'eo-sec eo-sec-inline', '任务'));
-        for (const f of TASK_FIELDS) {
-            wrap.appendChild(formRow(f.label, inputField({
-                value: buf.task[f.key] || '',
-                onCommit: v => { buf.task[f.key] = v; },
-            }), { required: !!f.required }));
-        }
-
         const row = el('div', 'eo-row');
         const btnSave = el('button', 'eo-btn eo-primary eo-press', '保存编辑');
         btnSave.type = 'button';
@@ -3524,7 +3411,7 @@
      * NPC 模式的待选栏（2026-12-13；已采用列表 2026-12-18 移到状态页）。
      *
      * 卡片结构照着场景那套：标题行、正文开关、右侧按钮组。
-     * 差别在按钮与显示内容——NPC 没有任务条目，也没有「几条要素」这种计数。
+     * 差别在按钮与显示内容——NPC 没有场景条目，也没有「几条要素」这种计数。
      */
     function renderNpcDrafts(page) {
         const drafts = listNpcDrafts();
@@ -3793,8 +3680,6 @@
     }
 
     function renderSceneDrafts(page) {
-        // 旧存档里的待选场景没有 taskRefId：展示前做一次唯一的旧稿匹配，并保存同步结果。
-        if (reconcileLegacySceneTaskRefs()) saveMetaNow();
         const drafts = listSceneDrafts();
         if (drafts.length) {
             page.appendChild(el('div', 'eo-sec eo-sec-inline', '待选场景（' + drafts.length + '）'));
@@ -3836,25 +3721,7 @@
         const lookActs = el('div', 'eo-draft-acts-look');
         const useActs = el('div', 'eo-draft-acts-use');
 
-        // 2026-12-14 危晓：任务与场景正文分成两个折叠，各自独立开合。
-        // 任务块只放任务全文（与写进世界书「<场景名>·任务」那条同源），正文块只放场景。
-        const hasTask = !taskIsBlank(d.task);
-        const taskOpen = hasTask && !!d.__showTask;
-        if (hasTask) {
-            const btnTask = el('button', 'eo-btn eo-btn-toggle' + (taskOpen ? ' eo-on' : ''), '任务预览');
-            btnTask.type = 'button';
-            btnTask.title = '展开/收起本场景的任务（委托内容）';
-            btnTask.addEventListener('click', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                d.__showTask = !taskOpen;
-                repaintPage();
-            });
-            lookActs.appendChild(btnTask);
-        }
-
-        const btnLook = el('button', 'eo-btn eo-btn-toggle' + (d.__showBody ? ' eo-on' : ''),
-            hasTask ? '场景预览' : '预览');
+        const btnLook = el('button', 'eo-btn eo-btn-toggle' + (d.__showBody ? ' eo-on' : ''), '预览');
         btnLook.type = 'button';
         btnLook.addEventListener('click', (e) => {
             e.preventDefault();
@@ -3867,7 +3734,7 @@
         // 编辑只对待选开放：已采用的已经写进世界书，改这边不会同步过去，宁可不让改。
         if (isDraft) {
             const editing = S.editingDraftId === d.id;
-            const editLabel = hasTask ? '场景编辑' : '编辑';
+            const editLabel = '编辑';
             const btnEdit = el('button', 'eo-btn eo-btn-toggle' + (editing ? ' eo-on' : ''),
                 editing ? '收起' + editLabel : editLabel);
             btnEdit.type = 'button';
@@ -3930,8 +3797,7 @@
             btnRevoke.addEventListener('click', async (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                const ok = await askConfirm('撤销「' + d.name + '」？世界书里的场景条目'
-                    + '（若链中无其他场景在用，任务条目亦一并删除）将被删去，且不可还原。');
+                const ok = await askConfirm('撤销「' + d.name + '」？世界书里的场景条目将被删去，且不可还原。');
                 if (!ok) return;
                 try {
                     await revokeSceneDraft(d.id);
@@ -3948,33 +3814,11 @@
         acts.appendChild(useActs);
         item.appendChild(acts);
 
-        // ---- 任务块（2026-12-14 危晓）：只展示任务内容，与场景正文分开 ----
-        // 内容取自 buildTaskEntryContent，与采用时写进世界书「<场景名>·任务」那条同源，
-        // 所以这里看到的就是书里将来会有的，不存在两处口径。
-        if (hasTask && d.__showTask) {
-            const tb = el('div', 'eo-draft-body');
-            tb.appendChild(el('div', 'eo-draft-sub', '任务（在待选任务中可编辑任务内容）'));
-            const pre = el('div', 'eo-outline-text');
-            const taskName = String((d.scene && d.scene.taskName) || ((d.name || '') + '·任务'));
-            const text = buildTaskEntryContent(d.task, taskName);
-            pre.textContent = text || '（本次没有填写任务内容）';
-            tb.appendChild(pre);
-            item.appendChild(tb);
-        }
-
         if (d.__showBody) {
             const body = el('div', 'eo-draft-body');
             body.appendChild(el('div', 'eo-draft-sub', '场景正文'));
             const txt = el('div', 'eo-outline-text');
-            // 任务要点已在「任务」块里完整给出，这里不再重复那两行。
-            // 只在展示层裁，buildSceneEntryContent 本身不动——它同时写给世界书条目。
-            const full = buildSceneEntryContent(d.task, d.scene, d.name);
-            txt.textContent = String(full)
-                .split('\n')
-                .filter(l => !/^这里的任务：/.test(l) && !/^任务本身的条目见「/.test(l))
-                .join('\n')
-                .replace(/\n{3,}/g, '\n\n')
-                .trim();
+            txt.textContent = String(buildSceneEntryContent(d.scene, d.name) || '').trim();
             body.appendChild(txt);
             item.appendChild(body);
         }
@@ -4080,10 +3924,6 @@
         pressureRow.appendChild(pi);
         page.appendChild(pressureRow);
 
-        // 2026-11-26 需求 4.32：链级委托 + 覆盖清单。危晓 2026-11-26 晚报「链级设置里没有委托项」——
-        // 上一版挂在骨架生成后的预览里，而这一步（生成骨架之前）才是他要填的地方。
-        page.appendChild(renderChainContract(prefs));
-
         // ③ 各节点
         page.appendChild(el('div', 'eo-sec eo-sec-inline', '各节点'));
         page.appendChild(el('div', 'eo-hint',
@@ -4106,18 +3946,6 @@
         }
         btnGo.addEventListener('click', async () => {
             if (S.busy) return;
-            // 2026-12-14：任务改由待选任务提供后，这里的校验不再看旧开关。
-            // 界面上已经没有填八项的地方，旧开关若是 true 会把生成永远拦住且无路可走。
-            // 现在只在**引用了任务**时校验，校验的是将被采用的那份内容。
-            if (prefs.__chainContractRef && prefs.__chainContractRef.id) {
-                const t = getTask(prefs.__chainContractRef.id);
-                const missReq = t ? contractMissingRequired(t.fields) : ['引用的待选任务已不存在'];
-                if (missReq.length) {
-                    opOut.className = 'eo-bad';
-                    opOut.textContent = '引用的任务缺少必填项：' + missReq.join('、') + '。请到「任务」模式补齐。';
-                    return;
-                }
-            }
             btnGo.disabled = true;
             btnGo.textContent = '正在生成链骨架…';
             // 2026-12-08 危晓：有了进度条之后，这一行「正在设计这条链由哪几个事件串成，请稍候…」
@@ -4206,41 +4034,6 @@
      * 条数只决定出现几个空框，而留空本来就不生成，那个数字没有意义。
      * 也没有「AI 自动补充」：留空就是不要，模型只决定埋在哪一步。
      */
-    /**
-     * 委托参数块（2026-11-26 需求 4.32，单事件页）。
-     *
-     * 单独一块、默认关（1B / 1B-2）：关着时提示词与产物都跟改动前一样。
-     * 七项的键与顺序读 CONTRACT_FORM_FIELDS，别在这里另写一份。
-     * 七项全空＝等于没开（P5①），生成时不会产出 contract。
-     */
-    function renderGenContract(prefs) {
-        if (!prefs.contract || typeof prefs.contract !== 'object') prefs.contract = {};
-        // 2026-12-14 危晓：委托人可引用既有角色。引用是额外入口，自由文本框原样保留——
-        // 组织、行会这类非人物委托照旧手写。
-        if (!Array.isArray(prefs.contractClientRefs)) prefs.contractClientRefs = [];
-        const box = el('details', 'eo-nodetrig');
-        const sum = el('summary', 'eo-nodetrig-sum');
-        sum.appendChild(el('span', null, '委托'));
-        box.appendChild(sum);
-
-        // 2026-12-14 危晓：任务改由「任务」模式的待选任务提供，这里不再手填八项。
-        // 任务是可选项——不引用也能生成，不作任何提示与拦截。
-        // 快照在点生成时取（见 snapshotTaskRef），此处只记引用。
-        box.appendChild(el('div', 'eo-hint', '引用待选任务：'));
-        box.appendChild(renderTaskRefPicker(prefs.contractRef, (ref) => {
-            prefs.contractRef = ref || null;
-            persistGenForm();
-        }));
-
-        if (prefs.contractRef && prefs.contractRef.id) {
-            const t = getTask(prefs.contractRef.id);
-            if (t) {
-                box.appendChild(el('div', 'eo-outline-text', buildTaskEntryContent(t.fields, t.name)));
-            }
-        }
-        return box;
-    }
-
     /**
      * 灵感参考（2026-11-27 需求 4.37 §7.5）。
      * 与走向、委托、节点收获同一套折叠样式（details.eo-nodetrig + summary）。
@@ -5118,8 +4911,6 @@
         // 上一轮把 renderGenEndings 挂到了链节点编辑器的 body 上（那里用的是 cur.prefs），
         // 单事件页压根没有这一行——他看着「没看到走向区」就是这个原因。
         page.appendChild(renderGenEndings(prefs));
-        // 2026-11-26 需求 4.32：委托参数块，默认关，挂在走向之后
-        page.appendChild(renderGenContract(prefs));
         // 2026-11-23 需求 `20261123-2004`：节点收获。只在单事件页出现——
         // 链节点的埋点由模型按剧情分配，用户不控制，那里不该有输入框。
         page.appendChild(renderGenGains(prefs));
@@ -5241,17 +5032,6 @@
                 opOut.className = 'eo-bad';
                 opOut.textContent = '请先选择主类型：不同类型的事件有不同结构，不选无法生成。';
                 return;
-            }
-            // 2026-12-14：同上，校验只看引用，不看旧开关——界面上已无填八项处，
-            // 旧开关为 true 时会把生成卡死在没有入口的必填上。
-            if (prefs.contractRef && prefs.contractRef.id) {
-                const t = getTask(prefs.contractRef.id);
-                const missReq = t ? contractMissingRequired(t.fields) : ['引用的待选任务已不存在'];
-                if (missReq.length) {
-                    opOut.className = 'eo-bad';
-                    opOut.textContent = '引用的任务缺少必填项：' + missReq.join('、') + '。请到「任务」模式补齐。';
-                    return;
-                }
             }
             prefs.eventMainType = chosenMain;
             const name = String(nameInput.value || '').trim();
@@ -8743,7 +8523,7 @@
                     const ok = await askConfirm(
                         (delList.length ? `将删除 ${delList.length} 条：\n` + delList.join('\n') + '\n\n' : '')
                         + (wrList.length ? `将重写 ${wrList.length} 条（按事件卡重建正文）：\n` + wrList.join('\n') + '\n\n' : '')
-                        + '本次仅改动当前对话的 ▸事件｜ 条目，其余条目与其它对话的条目不作改动。\n'
+                        + `本次仅改动当前对话的 ${ENTRY_PREFIX} 条目，其余条目与其它对话的条目不作改动。\n`
                         + '执行后请关闭其它标签页与设备，重新载入页面再核对一次。',
                         { okText: '修复' });
                     if (!ok) return;
@@ -10134,7 +9914,6 @@ import {
   SCENE_RULE_FIELDS,
   STATUS_LABELS,
   SUB_AUTO,
-  TASK_FIELDS,
   TRACKER_MODES,
   VERSION,
   WB_MAX_CHARS_MIN,
@@ -10145,7 +9924,6 @@ import {
   clearArchivedLogs,
   clearChainDraft,
   compatiblePacksOf,
-  contractMissingRequired,
   ctx,
   debug,
   debugEnabled,
@@ -10175,7 +9953,6 @@ import {
   saveSettings,
   sessionForRun,
   statusLabel,
-  taskIsBlank,
   usableUserEndings,
   warn,
 } from './core/base.js';
@@ -10352,7 +10129,6 @@ import {
 import {
   adoptSceneDraft,
   buildSceneEntryContent,
-  buildTaskEntryContent,
   createScene,
   discardSceneDraft,
   listAdoptedScenes,
@@ -10363,12 +10139,8 @@ import {
   sceneObjectTitle,
 } from './modes/scene.js';
 import {
-  getTask,
-  reconcileLegacySceneTaskRefs,
   renderGenTask,
   renderTaskDrafts,
-  renderTaskRefPicker,
-  snapshotTaskRef,
 } from './modes/task.js';
 export {
   CN_KEY_TO_EN,
@@ -10458,7 +10230,6 @@ export {
   removeBlockedEntry,
   removeBlockedEntryAt,
   renderAdoptedNpcList,
-  renderChainContract,
   renderChainNodeEditor,
   renderChainPreview,
   renderDraftCard,
@@ -10466,7 +10237,6 @@ export {
   renderEventInventoryPage,
   renderExtraRow,
   renderGenChain,
-  renderGenContract,
   renderGenDrafts,
   renderGenEndings,
   renderGenForm,
@@ -10496,7 +10266,6 @@ export {
   renderSceneEditBox,
   renderSceneElements,
   renderSceneObjectList,
-  renderSceneTask,
   renderSetAuto,
   renderSetBook,
   renderSetChain,

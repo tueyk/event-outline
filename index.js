@@ -117,21 +117,6 @@
     time_limit: "时间约束",
     accept: "验收标准",
     how: "处置办法",
-    // contract 的子键（外层，二期 M13 用到）
-    giver: "委托人",
-    reward: "报酬",
-    // 2026-11-26 需求 4.32：委托表的七项，缺一个展示大纲就露英文键名。
-    // 2026-11-26 真机实测：client / request / acceptance / breach 四个当时没补，
-    // 展示出来就是「client：桦木沟村村长」，而 报酬 / 凭据形式 是中文——同一段里两套写法。
-    client: "委托人",
-    request: "诉求",
-    acceptance: "验收",
-    breach: "违约",
-    subcontract: "转包",
-    status: "状态",
-    proof_form: "凭据形式",
-    channel: "发布渠道",
-    other: "其他",
     // ---- 二期 M14（2026-11-09）：禁忌秘辛 ----
     taboo: "禁忌",
     knowers: "知情者",
@@ -406,7 +391,7 @@
   // src/core/base.js
   var MODULE = "event_outline";
   var VERSION = "0.2.5";
-  var ENTRY_PREFIX = "▸事件｜";
+  var ENTRY_PREFIX = "event-outline｜事件｜";
   var MAX_DRAFTS_DEFAULT = 5;
   var MAX_CHAIN_DRAFTS_DEFAULT = 5;
   var DRAFT_CAP_MIN = 1;
@@ -1033,8 +1018,6 @@
     // 一两句话说清目标与处境
     "event_type",
     // primary 一个，secondary 最多三个
-    "contract",
-    // 可选：委托关系，不占结构包名额
     "time_pressure",
     // 事件级统一时间压力
     "danger",
@@ -1439,7 +1422,6 @@
     "danger",
     "forbidden",
     "structure",
-    "contract",
     "endings",
     "reinforcements",
     "retreat",
@@ -1966,7 +1948,6 @@
       rules: [
         "steps 一到三步，超过三步说明这件事已经不是杂务了",
         "complications 要有生活气息，不能是致命威胁",
-        "委托关系写在外层 contract，不要塞进 structure",
         "不得把这类事件升级成生死危机；不得牵扯进主线阴谋"
       ]
     },
@@ -3155,7 +3136,6 @@
     "event_type",
     "endings",
     "structure",
-    "contract",
     "time_pressure",
     "danger",
     "forbidden"
@@ -3266,8 +3246,7 @@
       "time_pressure",
       "danger",
       "forbidden",
-      "structure",
-      "contract"
+      "structure"
     ]) {
       set.add(k);
     }
@@ -3513,60 +3492,6 @@
     }
     return "";
   }
-  function contractMissingRequired(c) {
-    const miss = [];
-    for (const f of CONTRACT_FORM_FIELDS) {
-      if (f.required !== true) continue;
-      if (!contractFieldText(c && c[f.key])) miss.push(f.label);
-    }
-    return miss;
-  }
-  function contractIsBlank(c) {
-    if (!c || typeof c !== "object") return true;
-    for (const f of CONTRACT_FORM_FIELDS) {
-      if (contractFieldText(c[f.key])) return false;
-    }
-    return true;
-  }
-  function contractCoversNode(cd, pos) {
-    if (!cd || cd.contractOn !== true) return false;
-    const list = Array.isArray(cd.contractCoverage) ? cd.contractCoverage : [];
-    const p = parseInt(pos, 10);
-    if (!list.length) return true;
-    return list.map(function(x) {
-      return parseInt(x, 10);
-    }).indexOf(p) >= 0;
-  }
-  function contractOnNow() {
-    const p = typeof S !== "undefined" && S && S.draftPrefs ? S.draftPrefs : null;
-    return !!(p && p.contractOn === true || p && p.__chainContractOn === true);
-  }
-  function stripContractOf(outline) {
-    if (!outline || typeof outline !== "object") return outline;
-    if (Object.prototype.hasOwnProperty.call(outline, "contract")) delete outline.contract;
-    const st = outline.structure;
-    if (st && typeof st === "object" && !Array.isArray(st) && Object.prototype.hasOwnProperty.call(st, "contract")) {
-      delete st.contract;
-    }
-    return outline;
-  }
-  function contractPromptLines(c) {
-    if (contractIsBlank(c)) return [];
-    const lines = ["", "【委托（用户定好的委托纸，必须原样落进外层 contract）】"];
-    lines.push("这一环带一笔委托。把下面的事实写进外层 contract 的对应子键：金额、期限、报酬这些数字与条件原样沿用，不得换算、不得加码、不得替它编解释。正文里 NPC 提到这笔委托时，说法要与这里一致。");
-    lines.push("contract 是外层键，与 event_name 同级，不要写进 structure。");
-    for (const f of CONTRACT_FORM_FIELDS) {
-      const v = contractFieldText(c && c[f.key]);
-      if (v) lines.push("  · " + f.label + "（" + f.key + "）：" + v);
-    }
-    lines.push("用户没填的项就省略，不要自己编一个补齐。");
-    lines.push("");
-    lines.push("委托的分寸：");
-    lines.push("  · 凭据在验收之后产生。委托做到「验收」所写的那一步，凭据才成立； steps 里任何一步都只写到办成验收条件为止。");
-    lines.push("  · 接委托那一步写领到委托与委托纸本身，凭据形式留给收尾。");
-    lines.push("  · 凭据写进收尾那一步的完成条件，或写进 exit_state；执行中的步骤只写做了什么。");
-    return lines;
-  }
   function ensureExpectEnding() {
     return false;
   }
@@ -3783,10 +3708,6 @@
     if (!task || typeof task !== "object") return true;
     return !TASK_FIELDS.some((f) => taskFieldText(task[f.key]));
   }
-  var SCENE_MODES = [
-    { key: "single", label: "单场景", hint: "一个任务对应一个场景" },
-    { key: "chain", label: "场景链", hint: "一个任务对应多个场景，每个都是完成该任务必须经过的部分" }
-  ];
   var SCENE_CHAIN_COUNT_CHOICES = CHAIN_NODE_CHOICES.slice();
   var SCENE_CHAIN_COUNT_DEFAULT = CHAIN_NODE_DEFAULT;
   var NPC_PREFIX = "event-outline｜NPC｜";
@@ -4820,7 +4741,7 @@
     }
     return v;
   }
-  function parseOutline(raw, opts) {
+  function parseOutline(raw) {
     const block = extractCodeBlock(raw, "yaml") || extractCodeBlock(raw) || raw;
     const tailText = (() => {
       const s = String(raw || "");
@@ -4831,7 +4752,7 @@
     })();
     const rawParsed = parseSimpleYaml(block);
     const dupKeys = parseSimpleYaml.duplicatesOf ? parseSimpleYaml.duplicatesOf(rawParsed) : [];
-    const parsed = patchFromOutsideFence(normalizeOutline(rawParsed, opts), tailText);
+    const parsed = patchFromOutsideFence(normalizeOutline(rawParsed), tailText);
     const hasYaml = !!extractCodeBlock(raw, "yaml");
     const nodeCount = innerNodesOf(parsed).length;
     const keys = Object.keys(parsed || {});
@@ -5171,7 +5092,7 @@
     const m = src.match(/```\s*([\s\S]*?)```/);
     return m ? m[1].trim() : null;
   }
-  function normalizeOutline(parsed, opts) {
+  function normalizeOutline(parsed) {
     if (!parsed || typeof parsed !== "object") return parsed;
     parsed = stripZeroWidth(parsed);
     const r = normalizeKeys(parsed, null);
@@ -5179,8 +5100,13 @@
       debug(`大纲键名规范化：改掉中文键 ${r.renamed} 个` + (r.lost.length ? `，同名冲突合并 ${r.lost.length} 个（${r.lost.join("、")}）` : ""));
     }
     const hoisted = hoistOuterFromStructure(r.obj);
-    const onNow = opts && typeof opts.contractOn === "boolean" ? opts.contractOn : contractOnNow();
-    if (opts && opts.stripContract === true && !onNow) stripContractOf(hoisted);
+    if (hoisted && typeof hoisted === "object") {
+      if (Object.prototype.hasOwnProperty.call(hoisted, "contract")) delete hoisted.contract;
+      const st = hoisted.structure;
+      if (st && typeof st === "object" && !Array.isArray(st) && Object.prototype.hasOwnProperty.call(st, "contract")) {
+        delete st.contract;
+      }
+    }
     return hoisted;
   }
   function patchFromOutsideFence(outline, tailText) {
@@ -5614,7 +5540,7 @@
     if (!o) return outline;
     const st = o.structure;
     if (!st || typeof st !== "object" || Array.isArray(st)) return outline;
-    const MOVABLE = ["forbidden", "time_pressure", "danger", "contract"];
+    const MOVABLE = ["forbidden", "time_pressure", "danger"];
     const moved = [];
     for (const k of MOVABLE) {
       if (o[k] !== void 0 && o[k] !== null && o[k] !== "") continue;
@@ -6350,18 +6276,7 @@
       "endingsCount",
       "endingsAuto",
       "gains",
-      "goalTo",
-      // 2026-11-26 需求 4.32：委托块不在参数表里，同样必须进这张白名单，否则刷新就丢。
-      // 链级那三项也是生成页参数（链级设置里填），一起进。
-      "contractOn",
-      "contract",
-      "__chainContractOn",
-      "__chainContract",
-      "__chainContractCoverage",
-      // 2026-12-14：任务改由引用提供后，这两个引用记录同样是页面级参数，
-      // 不在白名单里就会在切换类型时被丢掉（表现为「刚引用的任务不见了」）。
-      "contractRef",
-      "__chainContractRef"
+      "goalTo"
     ]) {
       if (prefs && prefs[k] !== void 0) keep[k] = prefs[k];
     }
@@ -6399,11 +6314,6 @@
     p.endingsCount = "3";
     p.gains = [];
     p.endingsAuto = true;
-    p.contractOn = false;
-    p.contract = {};
-    p.__chainContractOn = false;
-    p.__chainContract = {};
-    p.__chainContractCoverage = [];
     return p;
   }
   var draftPrefs = S.draftPrefs;
@@ -6952,7 +6862,7 @@
     lines.push("5. 链是有向的，不能形成环——不能出现后面的节点指回前面。");
     lines.push(`6. 最后一个节点（idx: ${n}）的走向全部写 to: end，不得再指向其他节点；前面每个节点都要有一条 to 指向它的收尾去向，每条走向只写一份，不要为同一局面写两条。`);
     lines.push("7. 每个节点只出现一次：写完一轮 nodes 即止，不得因不确定而重写，也不要自己补「收束节」之类的额外节点。");
-    lines.push("8. 这一步只输出这 4 类字段：chain_name、pressure、tone、nodes（含 endings）。不要写 triggers——它由程序按 endings 派生，模型再写一遍只会和走向对不上。不要在骨架里写事件正文——不要写 structure，不要写任何结构包，不要写 forbidden、time_pressure、danger、contract 这些事件外层键，也不要写具体的地点、敌人、线索细节。那些内容属于下一步逐节点生成的范围，此处写入将被视为多余字段丢弃。");
+    lines.push("8. 这一步只输出这 4 类字段：chain_name、pressure、tone、nodes（含 endings）。不要写 triggers——它由程序按 endings 派生，模型再写一遍只会和走向对不上。不要在骨架里写事件正文——不要写 structure，不要写任何结构包，不要写 forbidden、time_pressure、danger 这些事件外层键，也不要写具体的地点、敌人、线索细节。那些内容属于下一步逐节点生成的范围，此处写入将被视为多余字段丢弃。");
     lines.push("");
     if (worldBook) {
       lines.push("【世界设定】");
@@ -7018,19 +6928,6 @@
       }
       if (toneTxt) {
         lines.push("基调（用户已确认）：" + toneTxt);
-      }
-    }
-    {
-      const view = {
-        contractOn: prefs && prefs.__chainContractOn === true,
-        contractCoverage: Array.isArray(prefs && prefs.__chainContractCoverage) ? prefs.__chainContractCoverage : []
-      };
-      if (contractCoversNode(view, pos)) {
-        const cl = contractPromptLines(prefs && prefs.__chainContract);
-        if (cl.length) {
-          lines.push("");
-          lines.push(...cl);
-        }
       }
     }
     if (prevExit && typeof prevExit === "object") {
@@ -7361,7 +7258,7 @@
     return [
       // 2026-11-23：endings 加入外层可选键，这句改成「必填清单 + 可选清单」分开说，
       // 否则模型会以为 endings 也是必写。
-      "输出格式：只输出一个 YAML 代码块。所有类型都要有的外层键为 " + OUTLINE_OUTER_REQUIRED.join(" / ") + "（这些必填）；另有 contract、endings 两个可选键。",
+      "输出格式：只输出一个 YAML 代码块。所有类型都要有的外层键为 " + OUTLINE_OUTER_REQUIRED.join(" / ") + "（这些必填）；另有 endings 一个可选键。",
       // 2026-12-02（危晓）：原先那段限制读音标注的话整段删除——它在否定句里给了示范，
       // 模型照着例子写，产出里反而冒了出来。提示词里一字不提，让模型用自己的常用写法。
       // 这一句只说「内层键是什么」，不再给「需要哪些字段就列哪些」那种指引——
@@ -7439,9 +7336,6 @@
         }
         return lines;
       })(),
-      // 2026-11-26 需求 4.32：委托参数块。默认关，关着时这一段一个字都不进提示词；
-      // 七项全空同样不进（开了没填＝没开）。
-      ...contractPromptLines(prefs && prefs.contractOn === true ? prefs.contract : null),
       // 2026-11-23 需求 `20261123-2004`：节点收获。
       // 必须放在走向那段之外——它原来嵌在走向的 IIFE 里，而那个 IIFE 在没有走向规格时会
       // 直接 `return []`，于是「用户设了收获、模型却看不见」这套静默失效就出现了。
@@ -7466,7 +7360,7 @@
       // 外层那句「不许出现外层键」淹没在几百行里没管用。
       // 这几个键最容易放错——它们都是「内容约束」，跟 structure 里的东西长得像，
       // 所以单独点名，并说明放错的后果（读不到等于没写）。
-      "特别注意：forbidden、time_pressure、danger、contract 这几个一律写在外层，",
+      "特别注意：forbidden、time_pressure、danger 这几个一律写在外层，",
       "不得写入 structure。它们并非该类型特有结构，而是所有类型共用的，写入后将无法读取。",
       "",
       // 2026-11-06 M4.1：「下面有一条完整示例，结构照抄」这句原来放在这里，
@@ -7749,7 +7643,7 @@
     }
     if (parts.length && !o.skipProperNounRule) {
       parts.push("【地名与专名】");
-      parts.push("上面剧情里出现过的地名、村名、人名，只有用户在本次要求里明确说要用、或本次剧情确实就发生在那里时方可沿用；需新地点时，请自行命名，不得借用上述其他委托或任务中出现过的地名。");
+      parts.push("上面剧情里出现过的地名、村名、人名，只有用户在本次要求里明确说要用、或本次剧情确实就发生在那里时方可沿用；需新地点时，请自行命名，不得借用上述其他事件或任务中出现过的地名。");
       parts.push("同一条事件链的各个节点，同一个地点必须用同一种叫法，不要一处叫「废村」、另一处又给它安一个村名。");
     }
     const head = (Array.isArray(extraLines) ? extraLines : []).filter(Boolean);
@@ -9059,8 +8953,6 @@
       corpusParts && corpusParts.goal,
       corpusParts && corpusParts.endings,
       corpusParts && corpusParts.gains,
-      // 2026-12-01（需求 2.11）：委托与链级压力也进纪要匹配语料
-      corpusParts && corpusParts.contract,
       corpusParts && corpusParts.pressure
     ].filter(Boolean).join("\n");
     const clean = raw.replace(/\s+/g, "");
@@ -10438,8 +10330,9 @@ ${e.content}`).join("\n\n");
       let uid = existingUid;
       if (uid != null) {
         const e = data.entries[uid];
-        if (!e || !String(e.comment || "").startsWith(prefix)) {
-          if (e) warn("场景条目记录的位置 uid=" + uid + " 已被别的条目占用，本次按新增写入");
+        const expected = entryOpts.expectedComment !== void 0 ? String(entryOpts.expectedComment) : null;
+        if (!e || !String(e.comment || "").startsWith(prefix) || expected !== null && String(e.comment || "") !== expected) {
+          if (e) warn("世界书条目记录的位置 uid=" + uid + " 不是自己的条目，本次按新增写入");
           uid = null;
         }
       }
@@ -10467,7 +10360,7 @@ ${e.content}`).join("\n\n");
         err.written = true;
         throw err;
       }
-      return { uid };
+      return { uid, wasUpdate };
     });
   }
   async function deleteSceneEntry(bookName, uid, expectComment) {
@@ -10585,41 +10478,6 @@ ${String(m.mes || "").trim()}`);
       const subs = typeNode && Array.isArray(typeNode.secondary) ? typeNode.secondary : [];
       lines.push(`类型：${mainType}${subs.length ? "（次类型：" + subs.join("、") + "）" : ""}`);
     }
-    const CONTRACT_FIELDS = [
-      // 2026-12-14：与表单标签统一叫「委托方」（组织、行会也是委托方）
-      ["client", "委托方"],
-      ["request", "诉求"],
-      ["reward", "报酬"],
-      ["acceptance", "验收"],
-      ["breach", "违约"],
-      // 2026-11-26 需求 4.32：委托表新增的两项
-      ["proof_form", "凭据形式"],
-      ["channel", "发布渠道"],
-      ["other", "其他"],
-      ["subcontract", "转包"],
-      ["scope", "范围"],
-      ["authority", "支配关系"],
-      ["reveal", "揭示条件"]
-    ];
-    const contract = outlineOf.contract;
-    if (contract && typeof contract === "object") {
-      const parts = [];
-      const taken = /* @__PURE__ */ new Set();
-      for (const [k, label] of CONTRACT_FIELDS) {
-        taken.add(k);
-        const v = contract[k];
-        if (isBlankValue(v)) continue;
-        parts.push(`${label}：${scalarText(v)}`);
-      }
-      for (const [k, v] of Object.entries(contract)) {
-        if (taken.has(k) || isBlankValue(v)) continue;
-        parts.push(`${keyText(k)}：${scalarText(v)}`);
-      }
-      if (parts.length) {
-        lines.push("委托：");
-        for (const p of parts) lines.push(`  ${p}`);
-      }
-    }
     const coreTruth = inner("core_truth");
     if (coreTruth) {
       lines.push(`核心真相：〔禁止透露〕${coreTruth}`);
@@ -10721,18 +10579,6 @@ ${String(m.mes || "").trim()}`);
     };
     const userEndings = (Array.isArray(prefs && prefs.endings) ? prefs.endings : []).map((e) => [String(e && e.when || "").trim(), String(e && e.result || "").trim()].filter(Boolean).join(" ")).filter(Boolean).join(" ");
     const userGains = (Array.isArray(prefs && prefs.gains) ? prefs.gains : []).map((x) => String(x || "").trim()).filter(Boolean).join(" ");
-    const contractText = (() => {
-      const c = prefs && (prefs.__chainContract || prefs.contract) || null;
-      const on = !!(prefs && (prefs.__chainContractOn === true || prefs.contractOn === true));
-      if (!on || !c || typeof c !== "object") return "";
-      if (typeof contractFieldText !== "function" || typeof CONTRACT_FORM_FIELDS === "undefined") return "";
-      const parts = [];
-      for (const f of CONTRACT_FORM_FIELDS) {
-        const v = contractFieldText(c[f.key]);
-        if (v) parts.push(v);
-      }
-      return parts.join(" ");
-    })();
     const chainPressureText = String(prefs && prefs.__chainPressure || "").trim();
     const corpusParts = {
       recent: "",
@@ -10741,7 +10587,6 @@ ${String(m.mes || "").trim()}`);
       goal: String(prefs && prefs.goal || "").trim(),
       endings: userEndings,
       gains: userGains,
-      contract: contractText,
       pressure: chainPressureText
     };
     step("读取世界书");
@@ -10757,7 +10602,6 @@ ${String(m.mes || "").trim()}`);
         corpusParts.goal,
         corpusParts.endings,
         corpusParts.gains,
-        corpusParts.contract,
         corpusParts.pressure
       ].filter((x) => x).join("\n\n");
       if (typeof checkAbort === "function") checkAbort("读完最近楼层，准备读世界书");
@@ -11157,6 +11001,1973 @@ ${String(m.mes || "").trim()}`);
       }
     }
     return { structured, raw: String(raw || "") };
+  }
+
+  // src/core/flow.js
+  var NODE_TYPE_LABEL = {
+    物证: "物证",
+    证言: "证言",
+    环境: "环境",
+    时间线: "时间线",
+    关系: "关系",
+    evidence: "物证",
+    testimony: "证言",
+    environment: "环境",
+    timeline: "时间线",
+    relation: "关系"
+  };
+  var EVENT_TYPE_LABEL = {
+    案件: "案件",
+    谈判: "谈判",
+    探险: "探险",
+    危机: "危机",
+    社交博弈: "社交博弈",
+    其他: "其他",
+    case: "案件",
+    negotiation: "谈判",
+    exploration: "探险",
+    crisis: "危机",
+    social: "社交博弈",
+    other: "其他",
+    // 2026-11-04 补：模型常按英文写类型，原来只认上面那几个，写 investigation 就原样显示英文。
+    // 这里收的是实际见过的写法，认不得的走 keyText() 兜底，不再裸奔
+    案件推理: "案件推理",
+    investigation: "案件推理",
+    detective: "案件推理",
+    mystery: "悬疑",
+    谈判交涉: "谈判交涉",
+    persuasion: "谈判交涉",
+    探险探索: "探险探索",
+    adventure: "探险探索",
+    生存危机: "生存危机",
+    survival: "生存危机",
+    战斗冲突: "战斗冲突",
+    combat: "战斗冲突",
+    battle: "战斗冲突",
+    // M6（2026-11-06）：日常委托 → 日常杂务（定稿 1J）。
+    // 旧名「日常委托」保留为别名，存量事件的 event_type.primary 里可能还是旧写法，
+    // 认不出来会让它显示成未知类型。这只是读取时的名字归一，不是兼容性兜底。
+    日常杂务: "日常杂务",
+    daily: "日常杂务",
+    commission: "日常杂务",
+    日常委托: "日常杂务",
+    禁忌秘辛: "禁忌秘辛",
+    forbidden: "禁忌秘辛",
+    secret: "禁忌秘辛",
+    悬疑: "悬疑",
+    suspense: "悬疑",
+    恐怖: "恐怖",
+    horror: "恐怖",
+    情感: "情感",
+    romance: "情感"
+  };
+  function renderFieldBySpec(key, meta, value, opts) {
+    const out = [];
+    const o = opts || {};
+    if (isBlankValue(value)) return out;
+    const title = o.title || labelOfType(o.typeKey, key);
+    const kind = meta && meta.kind || "text";
+    const indent = o.indent || "  ";
+    const push = (t) => out.push(indent + t);
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+      const t = typeof value === "boolean" ? value ? "是" : "否" : String(value).trim();
+      if (t) {
+        out.push(title + "：" + t);
+      }
+      return out;
+    }
+    if (Array.isArray(value)) {
+      const allScalar = value.every((x) => x == null || typeof x !== "object");
+      if (allScalar) {
+        out.push(title + "：");
+        value.forEach((x, i) => push(`${i + 1}. ${String(x)}`));
+        return out;
+      }
+      out.push(title + "：");
+      const itemMeta = meta && (meta.item || meta.sub) || {};
+      value.forEach((el2, i) => {
+        if (el2 == null || typeof el2 !== "object") {
+          push(`${i + 1}. ${String(el2)}`);
+          return;
+        }
+        renderItem(el2, itemMeta, i, out, indent, o.typeKey);
+      });
+      return out;
+    }
+    if (typeof value === "object") {
+      out.push(title + "：");
+      const declaredKeys = meta && Array.isArray(meta.keys) ? meta.keys : [];
+      const actualKeys = Object.keys(value);
+      const orderedKeys = [
+        ...declaredKeys.filter((k) => actualKeys.includes(k)),
+        ...actualKeys.filter((k) => !declaredKeys.includes(k))
+      ];
+      for (const k of orderedKeys) {
+        const v = value[k];
+        if (v == null || v === "") continue;
+        const sub = meta && meta.sub && meta.sub[k] || meta && meta.item && meta.item[k] || null;
+        if (Array.isArray(v) || v && typeof v === "object") {
+          out.push(...renderFieldBySpec(k, sub || {}, v, { indent: indent + "  ", typeKey: o.typeKey }));
+        } else {
+          push(labelOfType(o.typeKey, k) + "：" + scalarText(v));
+        }
+      }
+      return out;
+    }
+    return out;
+  }
+  function renderItem(el2, itemMeta, index, out, indent, typeKey) {
+    const push = (t) => out.push(indent + t);
+    const declared = itemMeta && typeof itemMeta === "object" ? Object.keys(itemMeta) : [];
+    const actual = Object.keys(el2).filter((k) => el2[k] != null && el2[k] !== "");
+    const ordered = [
+      ...declared.filter((k) => actual.includes(k)),
+      ...actual.filter((k) => !declared.includes(k))
+    ];
+    const isSeqKey = (k) => {
+      const m = itemMeta && itemMeta[k];
+      if (m && (m.seq || m.ref)) return true;
+      return k === "id" || k === "round" || k === "step" || k === "index" || k === "no";
+    };
+    const titleKeys = ordered.filter((k) => !isSeqKey(k));
+    const headKey = titleKeys.length ? titleKeys[0] : ordered[0];
+    const headVal = headKey == null ? "" : String(el2[headKey]).trim();
+    const refKeys = ordered.filter((k) => {
+      const m = itemMeta && itemMeta[k];
+      return m && m.ref && !m.seq && k !== headKey && el2[k] != null && el2[k] !== "";
+    });
+    const refText = refKeys.map((k) => "（" + labelOf(k) + " " + scalarText(el2[k]) + "）").join("");
+    push(`${index + 1}. ${headVal}${refText}`);
+    for (const k of ordered) {
+      if (k === headKey) continue;
+      if (isSeqKey(k)) continue;
+      const v = el2[k];
+      const sub = itemMeta[k];
+      if (Array.isArray(v) || v && typeof v === "object") {
+        out.push(...renderFieldBySpec(k, sub || {}, v, { indent: indent + "   ", typeKey }));
+      } else {
+        out.push(indent + "   " + labelOfType(typeKey, k) + "：" + scalarText(v));
+      }
+    }
+  }
+  function renderOutlineText(outline, opts) {
+    if (!outline || typeof outline !== "object") return null;
+    const cleanZw = (v) => {
+      if (typeof v === "string") return v.replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g, "");
+      if (Array.isArray(v)) return v.map(cleanZw);
+      if (v && typeof v === "object") {
+        const o2 = {};
+        for (const k of Object.keys(v)) o2[cleanZw(k)] = cleanZw(v[k]);
+        return o2;
+      }
+      return v;
+    };
+    outline = cleanZw(outline);
+    const hideType = !!(opts && opts.hideType);
+    const lines = [];
+    const inner = (k) => innerField(outline, k);
+    if (outline.event_brief) lines.push(`一句话简介：${outline.event_brief}`);
+    const et = outline.event_type;
+    if (et && !hideType) {
+      if (typeof et === "string") {
+        lines.push(`事件类型：${EVENT_TYPE_LABEL[et] || keyText(et)}`);
+      } else {
+        const main = et.primary || et.main || et["主类型"] || "";
+        const subs = Array.isArray(et.secondary) ? et.secondary : Array.isArray(et.sub) ? et.sub : Array.isArray(et["次类型"]) ? et["次类型"] : [];
+        const mainText = EVENT_TYPE_LABEL[main] || keyText(main);
+        lines.push(`事件类型：${mainText}${subs.length ? "（兼 " + subs.map((x) => EVENT_TYPE_LABEL[x] || keyText(x)).join("、") + "）" : ""}`);
+      }
+    }
+    const endsRaw = Array.isArray(outline.endings) ? outline.endings : [];
+    if (endsRaw.length) {
+      lines.push("");
+      lines.push(`走向（共 ${endsRaw.length} 条）：`);
+      endsRaw.forEach((e, i) => {
+        if (!e || typeof e !== "object") {
+          lines.push(`  ${i + 1}. ${String(e)}`);
+          return;
+        }
+        const lk = String(e.likelihood || "").trim() || "由剧情定";
+        lines.push(`  ${i + 1}. 〔${lk}〕`);
+        const when = String(e.when || e.condition || e.trigger || "").trim();
+        const result = String(e.result || "").trim();
+        if (when) lines.push(`     触发：${when}`);
+        if (result) lines.push(`     结果：${result}`);
+      });
+    }
+    const coreTruth = inner("core_truth");
+    if (coreTruth) {
+      lines.push("");
+      lines.push("核心真相（仅你知道，不会被透露给角色）：");
+      lines.push(String(coreTruth).trim());
+    }
+    const skipStages = mainTypeOfOutline(outline) === "生存危机" || mainTypeOfOutline(outline) === "NSFW";
+    const stagesRaw = skipStages ? null : inner("phases");
+    const stages = Array.isArray(stagesRaw) ? stagesRaw : [];
+    if (stages.length) {
+      lines.push("");
+      lines.push(`阶段（共 ${stages.length} 段）：`);
+      stages.forEach((st, i) => {
+        if (!st || typeof st !== "object") {
+          lines.push(`  ${i + 1}. ${String(st)}`);
+          return;
+        }
+        const stType = st.type ? `〔${st.type}〕` : "";
+        const stGoal = String(st.goal || st.name || st["目标"] || st["名称"] || "").trim() || `第 ${i + 1} 段`;
+        const opt = st.optional === true || String(st.optional).toLowerCase() === "true" || st.optional === "是" || st.optional === "可跳过";
+        lines.push(`  ${i + 1}. ${stType}${stGoal}${opt ? "（可跳过）" : ""}`);
+        if (st.entry) lines.push(`     从：${String(st.entry).trim()}`);
+        if (st.exit) lines.push(`     到：${String(st.exit).trim()}`);
+        if (opt && st.avoid_condition) lines.push(`     跳过条件：${String(st.avoid_condition).trim()}`);
+        if (st.fields && typeof st.fields === "object") {
+          const sub = [];
+          if (Array.isArray(st.fields)) {
+            for (const v of st.fields) {
+              if (v == null || v === "") continue;
+              if (typeof v === "object") {
+                for (const [k, vv] of Object.entries(v)) {
+                  if (vv == null || vv === "") continue;
+                  const s = typeof vv === "object" ? JSON.stringify(vv) : String(vv).trim();
+                  sub.push(`${labelOf(k)}：${s}`);
+                }
+              } else {
+                sub.push(String(v).trim());
+              }
+            }
+          } else {
+            for (const [k, v] of Object.entries(st.fields)) {
+              if (v == null || v === "") continue;
+              const s = typeof v === "object" ? JSON.stringify(v) : String(v).trim();
+              sub.push(`${labelOf(k)}：${s}`);
+            }
+          }
+          if (sub.length) lines.push(`     这一段：${sub.join("；")}`);
+        }
+      });
+    }
+    const nodesRaw = inner("nodes");
+    const nodes = Array.isArray(nodesRaw) ? nodesRaw : [];
+    if (nodes.length) {
+      lines.push("");
+      lines.push(`信息节点（共 ${nodes.length} 条，按发现顺序）：`);
+      for (const n of nodes) {
+        const id = nodeId(n);
+        const type = NODE_TYPE_LABEL[n.type] || (n.type ? keyText(n.type) : "");
+        lines.push(`${id}.〔${type}〕${nodeText(n)}`);
+        if (nodeTrigger(n)) {
+          lines.push(`   触发：${nodeTrigger(n)}`);
+        }
+        if (n.consequence) lines.push(`   后果：${n.consequence}`);
+        if (n.refute_by != null) {
+          const rb = Array.isArray(n.refute_by) ? n.refute_by.join("、") : n.refute_by;
+          lines.push(`   若按此条误判，到节点 ${rb} 会被拆穿`);
+        }
+      }
+    }
+    const minNodes = inner("min_nodes_for_deduction");
+    if (minNodes) {
+      const arr = Array.isArray(minNodes) ? minNodes : [minNodes];
+      lines.push("");
+      lines.push(`推理必需节点：${arr.join("、")}（集齐这些就足以推出核心真相）`);
+    }
+    const chars = inner("characters");
+    if (chars && typeof chars === "object") {
+      lines.push("");
+      lines.push("参与角色：");
+      for (const [side, list] of Object.entries(chars)) {
+        const sideLabel = labelOf(side);
+        if (!Array.isArray(list) || !list.length) continue;
+        lines.push(`  ${sideLabel}：`);
+        for (const c of list) {
+          const cname = c.name || c["名称"] || c["角色名"] || c["姓名"] || "未命名";
+          const cRole = c.role || c.identity || c["身份"] || c["职衔"];
+          const head = [cname, cRole ? `（${cRole}）` : ""].join("");
+          lines.push(`    · ${head}`);
+          if (c.motive_detail || c.motive_type) {
+            lines.push(`      动机：${[c.motive_type, c.motive_detail].filter(Boolean).join("——")}`);
+          } else if (c.motive || c["动机"]) {
+            lines.push(`      动机：${c.motive || c["动机"]}`);
+          }
+          if (c.reason) lines.push(`      阻碍理由：${c.reason}`);
+          if (c.resolvable_by) lines.push(`      化解方式：${c.resolvable_by}`);
+          if (c.conditions) lines.push(`      条件：${c.conditions}`);
+          const cost = c.cost || c["条件或代价"] || c["代价"];
+          if (cost) lines.push(`      条件或代价：${cost}`);
+          if (c.info || c.info_known || c["掌握信息"] || c["掌握"]) {
+            lines.push(`      掌握信息：${c.info || c.info_known || c["掌握信息"] || c["掌握"]}`);
+          }
+          if (c.note) lines.push(`      备注：${c.note}`);
+        }
+      }
+    }
+    const pathsRaw = inner("paths");
+    const paths = Array.isArray(pathsRaw) ? pathsRaw : [];
+    if (paths.length) {
+      lines.push("");
+      lines.push(`推进路径（共 ${paths.length} 步）：`);
+      paths.forEach((p, i) => {
+        if (typeof p === "string") {
+          lines.push(`  ${i + 1}. ${p}`);
+          return;
+        }
+        const stepIsIndex = p.step == null || typeof p.step === "number" || /^\d+$/.test(String(p.step).trim());
+        let title = stepIsIndex ? p.name || "" : String(p.step);
+        const route = p.route || p.desc || p.detail || p.description || p["内容"] || p["路线"];
+        const nodeRaw = (p.node != null ? p.node : p["节点"] != null ? p["节点"] : "") + "";
+        const nodeRawT = nodeRaw.trim();
+        const nodeIsNum = /^\d+$/.test(nodeRawT);
+        const badge = [];
+        if (nodeIsNum) badge.push(`节点 ${nodeRawT}`);
+        const must = p.must || p.required || p.required_nodes || (nodeIsNum ? "" : nodeRawT) || "";
+        const mustText = must ? Array.isArray(must) ? must.join("、") : String(must) : "";
+        if (mustText) badge.push(mustText);
+        if (!title && route) title = String(route).split(/[，。；]/)[0];
+        lines.push(`  ${i + 1}. ${title}` + (badge.length ? `（${badge.join("，")}）` : ""));
+        if (route) lines.push(`     路线：${route}`);
+        const why = p.why || p.reason || p["存在理由"];
+        if (why) lines.push(`     存在理由：${why}`);
+        if (p.risk) lines.push(`     风险：${p.risk}`);
+        const fail = p.fail || p.failure || p.consequence || p["失败后果"];
+        if (fail) lines.push(`     失败后果：${fail}`);
+      });
+    }
+    {
+      const mainType = mainTypeOfOutline(outline);
+      const spec = specOfType(mainType);
+      const genericTypes = [
+        "战斗冲突",
+        "谈判交涉",
+        "生存危机",
+        "探险探索",
+        "社交博弈",
+        "日常杂务",
+        "禁忌秘辛",
+        "NSFW",
+        "其他",
+        // 2026-11-15 真机：三期这四类漏在白名单外，内层字段一个都没渲染，
+        // 「经营周期」的待选卡片只剩简介、时间压力、危险、禁止四项，
+        // cycle/upkeep/upgrade/cashflow/staffing 全被藏掉。
+        "追捕搜索",
+        "灾难事故",
+        "政治程序",
+        "经营周期"
+      ];
+      if (spec && genericTypes.includes(mainType)) {
+        const skip = /* @__PURE__ */ new Set([
+          "nodes",
+          "paths",
+          "min_nodes_for_deduction",
+          "core_truth",
+          "suspects",
+          "characters"
+        ]);
+        const all = {};
+        for (const g of [spec.required, spec.optional]) {
+          if (!g || typeof g !== "object") continue;
+          for (const [k, m] of Object.entries(g)) if (!(k in all)) all[k] = m;
+        }
+        const order = Array.isArray(spec.order) && spec.order.length ? [...spec.order.filter((k) => k in all), ...Object.keys(all).filter((k) => !spec.order.includes(k))] : Object.keys(all);
+        for (const key of order) {
+          if (skip.has(key)) continue;
+          const v = inner(key);
+          if (v == null || v === "") continue;
+          const rows = renderFieldBySpec(key, all[key], v, { typeKey: mainType });
+          if (rows.length) {
+            lines.push("");
+            lines.push(...rows);
+          }
+        }
+      }
+    }
+    {
+      const packsRaw = inner("packs");
+      const packTypeKey = mainTypeOfOutline(outline);
+      if (packsRaw && typeof packsRaw === "object" && !Array.isArray(packsRaw)) {
+        for (const [packName, packVal] of Object.entries(packsRaw)) {
+          if (!packVal || typeof packVal !== "object" || Array.isArray(packVal)) continue;
+          const def = OUTLINE_PACK_BY_NAME[packName];
+          const fieldDefs = def ? def.fields : null;
+          const rows = [];
+          const known = fieldDefs ? Object.keys(fieldDefs) : [];
+          const rest = Object.keys(packVal).filter((k) => !known.includes(k));
+          for (const k of [...known, ...rest]) {
+            const v = packVal[k];
+            if (isBlankValue(v)) continue;
+            const meta = fieldDefs && fieldDefs[k] ? fieldDefs[k] : { kind: "text" };
+            rows.push(...renderFieldBySpec(k, meta, v, { indent: "  ", typeKey: packTypeKey }));
+          }
+          if (!rows.length) continue;
+          lines.push("");
+          lines.push(`${packName}（结构包）：`);
+          lines.push(...rows);
+        }
+      }
+    }
+    const dumpGroup = (obj, title) => {
+      if (!obj || typeof obj !== "object") return;
+      const entries = Object.entries(obj).filter(([, v]) => v != null && String(v).trim());
+      if (!entries.length) return;
+      lines.push("");
+      lines.push(`${title}：`);
+      for (const [k, v] of entries) {
+        lines.push(`  ${keyText(k)}：${Array.isArray(v) ? v.join("、") : String(v).trim()}`);
+      }
+    };
+    dumpGroup(outline.time_pressure, "时间压力");
+    dumpGroup(outline.danger, "危险程度");
+    if (outline.forbidden) {
+      lines.push("");
+      const f = outline.forbidden;
+      lines.push("禁止事项：");
+      const list = Array.isArray(f) ? f : String(f).split("\n");
+      for (const x of list) if (String(x).trim()) lines.push(`  - ${String(x).trim()}`);
+    }
+    return lines.length ? lines.join("\n") : null;
+  }
+  function genEventId() {
+    const d = /* @__PURE__ */ new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    return `evt-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  }
+  function buildEntryContent(event, round, statusOverride) {
+    const context = ctx();
+    const lines = [];
+    lines.push(buildStateCard(event, statusOverride));
+    if (round) lines.push(`盘点轮次：${round}`);
+    const o = event.outline || {};
+    {
+      const groupBlock = (obj, title) => {
+        if (!obj || typeof obj !== "object") return;
+        const rows = [];
+        for (const [k, v] of Object.entries(obj)) {
+          if (v == null || !String(v).trim()) continue;
+          rows.push(`  ${keyText(k)}：${Array.isArray(v) ? v.join("、") : String(v).trim()}`);
+        }
+        if (!rows.length) return;
+        lines.push(`${title}：`);
+        lines.push(...rows);
+      };
+      groupBlock(o.time_pressure, "时间压力");
+      groupBlock(o.danger, "危险程度");
+    }
+    {
+      const ends = Array.isArray(o.endings) ? o.endings : [];
+      const rows = [];
+      ends.forEach((e, i) => {
+        if (!e || typeof e !== "object") return;
+        const when = String(e.when || "").trim();
+        const result = String(e.result || "").trim();
+        if (!when && !result) return;
+        const lk = String(e.likelihood || "").trim() || "由剧情定";
+        rows.push(`  ${i + 1}. 〔${lk}〕当 ${when || "（情形由你判断）"} 时 → ${result || "（结果由你补）"}`);
+      });
+      if (rows.length) {
+        lines.push("走向：");
+        lines.push(...rows);
+      }
+    }
+    if (o.forbidden) {
+      const list = Array.isArray(o.forbidden) ? o.forbidden : String(o.forbidden).split("\n");
+      const items = list.map((x) => String(x == null ? "" : x).trim()).filter(Boolean);
+      if (items.length) {
+        lines.push("禁止事项：");
+        for (const it of items) lines.push(`  - ${it}`);
+      }
+    }
+    const chars = innerField(o, "characters");
+    if (chars) {
+      if (typeof chars === "string") {
+        lines.push(`角色：${chars}`);
+      } else if (typeof chars === "object") {
+        const groups = [];
+        for (const [group, list] of Object.entries(chars)) {
+          const names = (Array.isArray(list) ? list : [list]).map((x) => x && typeof x === "object" ? String(x.name || "").trim() : String(x || "").trim()).filter(Boolean);
+          if (names.length) groups.push(`${labelOf(group)}：${names.join("、")}`);
+        }
+        if (groups.length) {
+          lines.push("角色：");
+          for (const g of groups) lines.push(`  ${g}`);
+        }
+      }
+    }
+    const summary = innerSummaryText(o, [
+      "nodes",
+      "characters",
+      "core_truth",
+      "paths",
+      "min_nodes_for_deduction",
+      "phases",
+      "steps"
+    ], 600);
+    if (summary) lines.push(summary);
+    {
+      const stepsRaw = innerField(o, "steps");
+      const steps = Array.isArray(stepsRaw) ? stepsRaw : [];
+      const rows = [];
+      steps.forEach((s, i) => {
+        if (!s || typeof s !== "object") return;
+        const what = String(s.what || "").trim();
+        const where = String(s.where || "").trim();
+        const done = String(s.done_when || "").trim();
+        const tlim = String(s.time_limit || "").trim();
+        if (!what && !done) return;
+        rows.push(`  ${i + 1}.`);
+        rows.push(`    做什么：${what || "（由你判断）"}`);
+        if (where) rows.push(`    地点：${where}`);
+        if (done) rows.push(`    完成条件：${done}`);
+        if (tlim) rows.push(`    时间约束：${tlim}`);
+      });
+      if (rows.length) {
+        lines.push("步骤：");
+        lines.push(...rows);
+      }
+    }
+    return lines.filter(Boolean).join("\n");
+  }
+  function innerSummaryText(outline, skip, budget) {
+    const inner = outlineInner(outline);
+    const out = [];
+    const mainType = mainTypeOfOutline(outline);
+    const spec = specOfType(mainType);
+    const groups = spec ? [spec.required, spec.optional] : [];
+    const all = {};
+    for (const g of groups) {
+      if (!g || typeof g !== "object") continue;
+      for (const [k, meta] of Object.entries(g)) if (!(k in all)) all[k] = meta;
+    }
+    const declared = Object.keys(all);
+    const order = spec && Array.isArray(spec.order) && spec.order.length ? [...spec.order.filter((k) => k in all), ...declared.filter((k) => !spec.order.includes(k))] : declared;
+    const extras = Object.keys(inner).filter((k) => !(k in all) && skip.indexOf(k) < 0);
+    const emit = (k) => {
+      if (skip.indexOf(k) >= 0) return;
+      if (out.join("\n").length >= (budget || 600)) return;
+      const v = inner[k];
+      if (v == null || v === "") return;
+      const meta = all[k];
+      if (meta) {
+        const lines2 = renderFieldBySpec(k, meta, v, { typeKey: mainType });
+        if (lines2 && lines2.length) out.push(...lines2);
+      } else {
+        const label = labelOf(k);
+        if (isBlankValue(v)) return;
+        if (Array.isArray(v)) {
+          const items = v.map((x) => x && typeof x === "object" ? String(x.name || x["名称"] || x.title || x.what || "").trim() : String(x || "").trim()).filter(Boolean);
+          if (items.length) {
+            out.push(`${label}：`);
+            for (const it of items) out.push(`  ${it}`);
+          }
+        } else if (typeof v === "object") {
+          const subs = [];
+          for (const [sk, sv] of Object.entries(v)) {
+            if (sv == null || sv === "") continue;
+            const s = typeof sv === "object" ? JSON.stringify(sv) : String(sv).trim();
+            if (s) subs.push(`${labelOf(sk)}：${s}`);
+          }
+          if (subs.length) {
+            out.push(`${label}：`);
+            for (const s2 of subs) out.push(`  ${s2}`);
+          }
+        } else {
+          out.push(`${label}：${String(v).trim()}`);
+        }
+      }
+    };
+    order.forEach(emit);
+    extras.forEach(emit);
+    return out.join("\n");
+  }
+  function chainSessionId(chainName) {
+    try {
+      return peekSessionForRun("chain", String(chainName || "").trim());
+    } catch (e) {
+      return "";
+    }
+  }
+  async function createChainSkeleton(chainName, prefs, nodeCount, nodePrefs, pressure) {
+    const context = ctx();
+    if (!context) throw new Error("未取到酒馆上下文");
+    if (!context.chatId) throw new Error("请先打开一个对话");
+    {
+      const lack = (Array.isArray(nodePrefs) ? nodePrefs : []).map((w, i) => ({ i: i + 1, w })).filter((x) => x.w && (String(x.w.primary || "").trim() || String(x.w.brief || "").trim())).filter((x) => !String(x.w.prefs && x.w.prefs.goal || "").trim()).map((x) => x.i);
+      if (lack.length) {
+        throw new Error("节点 " + lack.join("、") + " 还没写期望结局。事件链每一节都需写明收束点，否则该节走向无法确定、链条容易中断。请补齐后重新生成。");
+      }
+    }
+    const chainFp = prefsFingerprint({
+      chainName,
+      prefs,
+      nodePrefs,
+      pressure
+    });
+    const chainRun = sessionForRun("chain", chainName, chainFp);
+    S.openCodeSession = chainRun.sid;
+    S.openCodeRedo = !!chainRun.reused;
+    const anyNsfw = (Array.isArray(nodePrefs) ? nodePrefs : []).some((w) => String(w && w.primary || "").trim() === "NSFW");
+    const systemPrompt = buildChainSystemPrompt(anyNsfw ? "NSFW" : "");
+    beginWorldBookSession();
+    setBusy(true, false, "生成中", "chain-skeleton");
+    beginAbortableFlow();
+    try {
+      step("准备提示词");
+      checkAbort("准备提示词");
+      const ctxParts = await gatherContext(null, {
+        eventName: chainName,
+        promptHint: prefs && prefs.promptHint,
+        goal: prefs && prefs.goal,
+        __chainPressure: pressure
+      });
+      checkAbort("读取完世界书与楼层");
+      step("组装最终 prompt");
+      const prompt = buildChainSkeletonPrompt(
+        chainName,
+        prefs,
+        ctxParts.worldBook,
+        buildOutlineContextText(ctxParts),
+        nodeCount,
+        nodePrefs,
+        pressure
+      );
+      const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL, null);
+      try {
+        settleArchivedLogs();
+      } catch (e) {
+      }
+      checkAbort("模型返回之后");
+      step("解析模型返回的骨架");
+      const chain = parseChainSkeleton(raw);
+      return buildChainSkeletonResult(chain, nodeCount, nodePrefs, prefs, chainName, raw, chainRun, chainFp);
+    } finally {
+      setBusy(false, true, null, "chain-skeleton");
+    }
+  }
+  function buildChainSkeletonResult(chain, nodeCount, nodePrefs, prefs, chainName, raw, chainRun, chainFp) {
+    const want = chainNodeCountOf(nodeCount);
+    const fit = fitChainNodeCount(chain, want, nodePrefs);
+    const fixed = fit.chain;
+    const problems = [];
+    for (const c of fit.changes || []) problems.push(c);
+    const bad = checkChainSkeleton(fixed);
+    problems.push(...bad);
+    const wanted = (Array.isArray(nodePrefs) ? nodePrefs : []).slice(0, want);
+    fixed.nodes.forEach((nd, i) => {
+      const w = wanted[i];
+      const wt = String(w && w.primary || "").trim();
+      const got = String(nd && nd.primary || "").trim();
+      if (wt && got && wt !== got) {
+        problems.push(`节点 ${i + 1} 你指定的是「${wt}」，模型给的是「${got}」`);
+      }
+    });
+    const users = Array.isArray(nodePrefs) ? nodePrefs : [];
+    const flowNodes = Array.isArray(fixed.nodes) ? fixed.nodes : [];
+    flowNodes.forEach((nd, i) => {
+      const w = users[i];
+      const mine = w && Array.isArray(w.endings) ? usableUserEndings(w) : [];
+      if (!mine.length) return;
+      const modelEnds = Array.isArray(nd.endings) ? nd.endings : [];
+      nd.endings = mine.map((e, k) => ({
+        when: String(e.when || "").trim(),
+        result: String(e.result || "").trim(),
+        to: e.to == null || String(e.to).trim() === "" ? "end" : String(e.to).trim(),
+        likelihood: String(e.likelihood || "").trim() || String(modelEnds[k] && modelEnds[k].likelihood || "").trim() || ""
+      }));
+    });
+    flowNodes.forEach((nd, i) => {
+      const w = users[i];
+      const p = w && w.prefs || {};
+      const g = String(p.goal || "").trim();
+      const gt = String(p.goalTo || "").trim();
+      const isLast = i >= flowNodes.length - 1;
+      const ends = Array.isArray(nd.endings) ? nd.endings : [];
+      const toNext = isLast ? "end" : String(i + 2);
+      const npSelf = Array.isArray(nodePrefs) && nodePrefs[i] ? nodePrefs[i] : null;
+      const npOwn = npSelf && npSelf.prefs && typeof npSelf.prefs === "object" ? npSelf.prefs : null;
+      const mined = npOwn ? chainUserEndings(npOwn) : [];
+      const autoOn = p.endingsAuto !== false;
+      const v = String(p.endingsCount || "").trim();
+      const target = Math.max(1, Math.floor(Number({ "三条": 3, "四条": 4, "五条": 5 }[v] || v) || 3));
+      const planned = mined.length + 1 + (autoOn ? Math.max(0, target - (mined.length + 1)) : 0);
+      if (planned <= 1) {
+        const only = ends[0] || {};
+        nd.endings = [{
+          when: String(only.when || "").trim() || "玩家按期望走通",
+          result: String(only.result || "").trim() || g || "这一环按期望收尾",
+          to: toNext,
+          likelihood: String(p.goalLikelihood || "").trim() || String(only.likelihood || "").trim()
+        }];
+        return;
+      }
+      if (gt) {
+        if (!ends.some((e) => String(e && e.to || "").trim() === gt)) {
+          ends.unshift({
+            when: "玩家按期望走通",
+            result: g || "这一环按期望收尾",
+            to: gt,
+            likelihood: String(p.goalLikelihood || "").trim()
+          });
+        }
+      }
+      nd.endings = ends;
+    });
+    return { "chain": fixed, raw, problems, run: { sid: chainRun.sid, reused: chainRun.reused, fp: chainFp } };
+  }
+  async function createChainNode(chain, nodeIdx, chainId, prefs, prevExit) {
+    const context = ctx();
+    if (!context) throw new Error("未取到酒馆上下文");
+    const pick = pickWriteWorldBook();
+    if (!pick.book) throw new Error(pick.reason);
+    const book = pick.book;
+    const pos = chainPosOf(chain, nodeIdx);
+    const nodes = Array.isArray(chain.nodes) ? chain.nodes : [];
+    const node = nodes[pos - 1] || {};
+    const chainName = String(chain && chain.chain_name || "").trim();
+    const chainFp = prefsFingerprint({ chainName, prefs });
+    let sid = peekSessionForRun("chain", chainName);
+    if (!sid) sid = sessionForRun("chain", chainName, chainFp).sid;
+    S.openCodeSession = sid;
+    S.openCodeRedo = false;
+    const systemPrompt = buildOutlineSystemPrompt(node.primary);
+    const ctxParts = await gatherContext(null, {
+      eventName: String(node && node.brief || "").slice(0, 40),
+      promptHint: prefs && prefs.promptHint,
+      goal: prefs && prefs.goal,
+      __chainPressure: String(chain && chain.pressure || "")
+    });
+    const prompt = buildChainNodePrompt(
+      chain,
+      nodeIdx,
+      prefs,
+      ctxParts.worldBook,
+      buildOutlineContextText(ctxParts),
+      prevExit
+    );
+    const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL, null);
+    const { parsed, raw: rawText, quality } = parseOutline(raw);
+    const failReasons = [];
+    if (!String(raw || "").trim()) {
+      failReasons.push("模型返回了空内容");
+    } else if (quality && !quality.ok) {
+      failReasons.push("大纲结构不完整：" + (quality.missing || []).join("；"));
+    }
+    const genFailed = failReasons.length > 0;
+    if (genFailed) {
+      warn("链节点 " + pos + "/" + nodes.length + " 生成失败：" + failReasons.join("；"));
+    }
+    const id = genEventId();
+    const mainType = String(node.primary || "").trim();
+    if (mainType && parsed) {
+      if (!parsed.event_type || typeof parsed.event_type !== "object") parsed.event_type = {};
+      parsed.event_type.primary = mainType;
+    }
+    const name = String(node.brief || parsed && parsed.event_name || "").trim() || `未命名节点（${(/* @__PURE__ */ new Date()).toLocaleDateString("zh-CN")}）`;
+    const event = {
+      id,
+      name,
+      autoNamed: !node.brief,
+      brief: String(parsed && parsed.event_brief || "").trim(),
+      status: "draft",
+      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+      closedAt: null,
+      chatId: context.chatId,
+      worldBook: book,
+      entryUid: null,
+      entryVersion: 1,
+      floorBase: countFloors(),
+      floorBaseNarration: !!getSettings().memory.narrationMode,
+      prefs: (() => {
+        const o = Object.assign({}, prefs);
+        delete o._groupMode;
+        const nodeOwn = Array.isArray(prefs.__chainNodePrefs) ? (prefs.__chainNodePrefs[pos - 1] || {}).prefs || null : null;
+        if (nodeOwn && typeof nodeOwn === "object") Object.assign(o, nodeOwn);
+        delete o.__chainNodePrefs;
+        delete o.__chainNodes;
+        return o;
+      })(),
+      outline: parsed,
+      outlineRaw: rawText,
+      // 一手原文：模型输出的原样，编辑大纲只改 outlineRaw，不碰这一份（2026-11-30 需求 §4.40）
+      outlineRawModel: rawText,
+      parseQuality: quality,
+      // 2026-11-27 修：这里原来没有 tracker，链节点采用后当前事件就没有它，
+      // 盘点页读 triggeredNodes 直接崩（Cannot read properties of undefined）。
+      // 与单事件草稿保持一致，一次补齐；老卡由 healOutline 里的 ensureTracker 兜。
+      tracker: {
+        triggeredNodes: [],
+        pendingNodes: [],
+        progress: [],
+        refutedMisleads: [],
+        offPathBranches: [],
+        nodeVetoed: [],
+        autoCommitted: [],
+        manualNotes: ""
+      },
+      // 这次世界书取用的结论也留档（同单事件）
+      worldBookInfo: ctxParts && ctxParts.worldBookInfo || null,
+      // M16：在链里的位置
+      chain: {
+        id: chainId,
+        name: chain.chain_name || "",
+        idx: nodeIdx,
+        pos,
+        total: nodes.length
+      },
+      exitState: exitStateOf(parsed),
+      // 2026-11-09：生成失败就存下来，但打上标记。列表里会标出来、不能直接采用。
+      // 老事件没这个字段，读的时候按正常处理。
+      genFailed,
+      genFailReasons: failReasons
+    };
+    const meta = getMeta();
+    enforceDraftLimits(meta, id);
+    meta.events[id] = event;
+    saveMeta();
+    return event;
+  }
+  async function runChain(chain, chainId, prefs, mode, hooks) {
+    const h = hooks || {};
+    const nodes = Array.isArray(chain.nodes) ? chain.nodes : [];
+    const want = h.only && h.only.length ? h.only.map((x) => parseInt(x, 10)) : null;
+    const order = nodes.map((n, i) => n && n.idx != null ? parseInt(n.idx, 10) : i + 1).filter((idx) => !want || want.indexOf(idx) >= 0);
+    const made = [];
+    let prevExit = null;
+    beginWorldBookSession();
+    beginAbortableFlow();
+    for (let i = 0; i < order.length; i++) {
+      checkAbort(`第 ${i + 1}/${order.length} 个节点开跑之前`);
+      step(`生成第 ${i + 1}/${order.length} 个节点`);
+      const ev = await createChainNode(chain, order[i], chainId, prefs, prevExit);
+      made.push(ev);
+      prevExit = ev.exitState;
+      checkAbort(`第 ${i + 1}/${order.length} 个节点生成完之后`);
+      const done = h.onNode ? await h.onNode(ev, i, order.length) : void 0;
+      if (done === "stop") break;
+      if (mode === "manual" && i < order.length - 1 && typeof h.waitNext === "function") {
+        const go = await h.waitNext(i + 1, order.length);
+        if (go === "stop") break;
+      }
+    }
+    return made;
+  }
+  function withUserEndings(outline, prefs) {
+    const o = outline || {};
+    const userEnds = Array.isArray(prefs && prefs.endings) ? usableUserEndings(prefs) : [];
+    if (!userEnds.length) return o;
+    if (Array.isArray(o.endings) && o.endings.length) return o;
+    const out = [];
+    const goal = String(prefs && prefs.goal || "").trim();
+    if (goal) {
+      out.push({ when: "玩家按期望走通", result: goal, likelihood: String(prefs && prefs.goalLikelihood || "").trim() });
+    }
+    userEnds.forEach((e) => {
+      out.push({
+        when: String(e.when || "").trim(),
+        result: String(e.result || "").trim(),
+        likelihood: String(e.likelihood || "").trim()
+      });
+    });
+    o.endings = out;
+    return o;
+  }
+  function applyGoalLikelihood(outline, prefs) {
+    const o = outline;
+    const want = String(prefs && prefs.goalLikelihood || "").trim();
+    if (!want || !o || !Array.isArray(o.endings) || !o.endings.length) return o;
+    const first = o.endings[0];
+    if (!first || typeof first !== "object") return o;
+    o.endings[0] = Object.assign({}, first, { likelihood: want });
+    return o;
+  }
+  async function createEvent(eventName, prefs) {
+    const context = ctx();
+    if (!context) throw new Error("未取到酒馆上下文");
+    if (!context.chatId) throw new Error("请先打开一个对话");
+    const pick = pickWriteWorldBook();
+    if (!pick.book) throw new Error(pick.reason);
+    const book = pick.book;
+    const run = sessionForRun("event", eventName, prefsFingerprint({
+      eventName,
+      prefs
+    }));
+    S.openCodeSession = run.sid;
+    S.openCodeRedo = !!run.reused;
+    try {
+      pruneSessionMaps();
+    } catch (e) {
+    }
+    setBusy(true, false, "生成中", "gen");
+    beginAbortableFlow();
+    try {
+      startProgress("正在生成事件大纲");
+      step("准备提示词");
+      checkAbort("准备提示词");
+      const systemPrompt = buildOutlineSystemPrompt(prefs && prefs.eventMainType);
+      beginWorldBookSession();
+      const ctxParts = await gatherContext(null, { eventName, promptHint: prefs && prefs.promptHint, goal: prefs && prefs.goal });
+      checkAbort("读取完世界书与楼层");
+      step("组装最终 prompt");
+      const prompt = buildOutlinePrompt(eventName, prefs, ctxParts.worldBook, buildOutlineContextText(ctxParts));
+      const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL, null);
+      try {
+        settleArchivedLogs();
+      } catch (e) {
+      }
+      checkAbort("模型返回之后");
+      step("解析模型返回的大纲");
+      const { parsed, raw: rawText, quality } = parseOutline(raw);
+      const upstreamErr = String(raw || "").match(/Got response status (4\d\d|5\d\d)[^\n]*/);
+      if (!String(raw || "").trim() || upstreamErr) {
+        const why = upstreamErr ? upstreamErr[0].split(" at ")[0].trim() : "模型返回了空内容";
+        error("模型这次没有返回大纲：" + why);
+        throw new Error("模型这次没有返回大纲：" + why + "。这是上游接口的错误（多为限流、超时或余额不足），不是格式问题，稍后重试即可。");
+      }
+      if (quality && prefs) {
+        const gq = checkGainsFor(parsed, prefs);
+        const wantN = (Array.isArray(prefs.gains) ? prefs.gains : []).filter((x) => String(x || "").trim()).length;
+        debug(`节点收获：用户设 ${wantN} 条，大纲里收到 ${gainsOf(parsed).length} 处`);
+        if (gq.errors.length) {
+          warn("节点收获：" + gq.errors.join("；"));
+        }
+        if (gq.warns.length) {
+          debug("节点收获提示：" + gq.warns.join("；"));
+        }
+        const eq = checkAskedEndings(parsed, prefs);
+        if (eq.warns.length) {
+          debug("走向对照：" + eq.warns.join("；"));
+        }
+      }
+      if (quality && quality.drift && quality.drift.length) {
+        warn(`字段名没有按骨架输出：${quality.drift.join("；")}（渲染层容错，仍可正常显示）`);
+      }
+      const nodeCount = innerNodesOf(parsed).length;
+      const mtOfNode = String(parsed && parsed.event_type && parsed.event_type.primary || "").trim();
+      const nodesType = !mtOfNode || /案件|推理/.test(mtOfNode);
+      step(`解析完成：${nodeCount} 个信息节点` + (nodeCount ? "" : nodesType ? "（未识别到节点，原始输出可在日志页查看）" : "（本类型按自身字段推进度，不使用信息节点，属正常情况）"));
+      if (quality && !quality.ok) {
+        step(`⚠ 结构不完整：${quality.missing.join("；")}`);
+      }
+      const id = genEventId();
+      const meta = getMeta();
+      const givenName = String(eventName || "").trim();
+      const aiName = String(parsed && parsed.event_name || "").trim();
+      const finalName = givenName || aiName || `未命名事件（${(/* @__PURE__ */ new Date()).toLocaleDateString("zh-CN")}）`;
+      if (!givenName) {
+        if (aiName) log(`事件名留空，采用模型自动命名：「${finalName}」`);
+        else warn("事件名留空且模型未返回 event_name，已按日期兜底命名");
+      }
+      const event = {
+        id,
+        name: finalName,
+        autoNamed: !givenName,
+        brief: String(parsed && parsed.event_brief || "").trim(),
+        // 新事件先落成待选草稿：不写世界书、不设为当前事件。
+        // 用户点「采用」之后才真正生效，避免反复重生成时来回写删世界书
+        status: "draft",
+        createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+        closedAt: null,
+        chatId: context.chatId,
+        worldBook: book,
+        entryUid: null,
+        entryVersion: 1,
+        // 自动盘点的计数基线：自上次盘点以来的楼层数（口径随转述模式变，见 countFloors）
+        floorBase: countFloors(),
+        // 记下基线是按哪种口径量的。模式一变，旧基线就失效，要按新口径重挂
+        floorBaseNarration: !!getSettings().memory.narrationMode,
+        // 只存真正的偏好项；界面草稿状态不进事件卡
+        prefs: (() => {
+          const o = Object.assign({}, prefs);
+          delete o._groupMode;
+          return o;
+        })(),
+        // 2026-11-23：用户手填过走向、模型却没写时，用手填的兜底
+        outline: applyGoalLikelihood(withUserEndings(parsed, prefs), prefs),
+        outlineRaw: rawText,
+        // 一手原文：链节点同单事件一致，留一份不可编辑的原样输出
+        outlineRawModel: rawText,
+        // 解析质量留档：事后在事件详情页能看到这次生成到底缺了什么
+        parseQuality: quality,
+        // 这次世界书取用的结论也留档：生成完的结果区要照着它说人话
+        worldBookInfo: ctxParts && ctxParts.worldBookInfo || null,
+        tracker: {
+          triggeredNodes: [],
+          pendingNodes: [],
+          // 2026-11-06：战斗目标与阶段用这套字符串 key（node 类型仍走 triggeredNodes）
+          progress: [],
+          refutedMisleads: [],
+          offPathBranches: [],
+          nodeVetoed: [],
+          autoCommitted: [],
+          manualNotes: ""
+        },
+        inventories: []
+      };
+      enforceDraftLimits(meta, id);
+      meta.events[id] = event;
+      saveMeta();
+      return event;
+    } catch (e) {
+      failProgress(e && e.message || String(e));
+      throw e;
+    } finally {
+      setBusy(false, true, null, "gen");
+    }
+  }
+  async function commitDraft(id, opts) {
+    const meta = getMeta();
+    const event = meta.events[id];
+    if (!event) throw new Error("找不到这个待选事件");
+    if (event.status !== "draft") throw new Error("这个事件不是待选状态");
+    const cur = getCurrentEvent();
+    if (cur) {
+      const sameChain = !!(opts && opts.allowChain && cur.chain && cur.chain.id && event.chain && event.chain.id && String(cur.chain.id) === String(event.chain.id));
+      if (!sameChain) {
+        throw new Error(`「${cur.name}」还在进行中，请先完结或废弃它，再采用新的待选事件`);
+      }
+    }
+    setBusy(true, false, "正在采用事件并写入世界书…", "adopt");
+    try {
+      const pick = pickWriteWorldBook();
+      const book = event.worldBook || pick.book;
+      if (!book) throw new Error(pick.reason);
+      const content = buildEntryContent(event, 0, "active");
+      const res = await upsertEventEntry(
+        book,
+        content,
+        `${ENTRY_PREFIX}${event.name}｜chatId=${event.chatId}`,
+        null,
+        event
+      );
+      event.entryUid = res.uid;
+      event.status = "active";
+      event.floorBase = countFloors();
+      event.floorBaseNarration = !!getSettings().memory.narrationMode;
+      meta.currentEventId = id;
+      saveMeta();
+      clearGenFormOnAdopt();
+      log(`已采用事件「${event.name}」，世界书条目 uid=${res.uid}`);
+      toast("已写入世界书。查看或手动编辑世界书前请先刷新页面（F5），否则基于旧数据修改会覆盖本次内容", { ms: 9e3 });
+      return event;
+    } catch (e) {
+      if (e && e.written && e.uid != null) {
+        event.entryUid = e.uid;
+        event.status = "active";
+        event.floorBase = countFloors();
+        event.floorBaseNarration = !!getSettings().memory.narrationMode;
+        meta.currentEventId = id;
+        try {
+          saveMeta();
+        } catch (e2) {
+        }
+        warn(`事件「${event.name}」的条目已写入（uid=${e.uid}）但校验未通过，已记账避免重复写入`);
+      }
+      failProgress(e && e.message || String(e));
+      throw e;
+    } finally {
+      setBusy(false, true, null, "adopt");
+    }
+  }
+  function draftCap(which) {
+    const sm = getSettings();
+    const raw = which === "chain" ? sm.draftCapChain !== void 0 ? sm.draftCapChain : MAX_CHAIN_DRAFTS_DEFAULT : sm.draftCapSingle !== void 0 ? sm.draftCapSingle : MAX_DRAFTS_DEFAULT;
+    let n = Math.floor(Number(raw));
+    if (!Number.isFinite(n)) n = which === "chain" ? MAX_CHAIN_DRAFTS_DEFAULT : MAX_DRAFTS_DEFAULT;
+    if (n < DRAFT_CAP_MIN) n = DRAFT_CAP_MIN;
+    if (n > DRAFT_CAP_MAX) n = DRAFT_CAP_MAX;
+    return n;
+  }
+  function buildSkeletonSampleYaml(mainType) {
+    const t = String(mainType || "").trim();
+    if (!t) return null;
+    let skel = null;
+    try {
+      skel = skeletonForType(t, {});
+    } catch (e) {
+      skel = null;
+    }
+    if (!skel || !skel.main) return null;
+    const lines = Array.isArray(skel.main) ? skel.main : String(skel.main).split("\n");
+    if (!lines.length) return null;
+    let noteCount = 0;
+    let lastNote = "";
+    const out = lines.map((raw) => {
+      if (typeof raw !== "string") return raw;
+      const hashAt = raw.lastIndexOf("#");
+      const note = hashAt >= 0 ? raw.slice(hashAt + 1).trim() : "";
+      const head = hashAt >= 0 ? raw.slice(0, hashAt) : raw;
+      if (!note) {
+        if (/^\s*-\s*""\s*$/.test(head) && lastNote) {
+          noteCount++;
+          return head.replace(/""(\s*)$/, '"' + lastNote.replace(/"/g, "'") + '"$1');
+        }
+        return head.replace(/\s+$/, "");
+      }
+      lastNote = note;
+      let line = head;
+      if (/^\s*-\s*0\s*$/.test(line) || /:\s*0\s*$/.test(line)) return line;
+      const quoted = line.replace(/:\s*""\s*$/, ': "' + note.replace(/"/g, "'") + '"');
+      if (quoted !== line) {
+        noteCount++;
+        return quoted;
+      }
+      const itemQuoted = line.replace(/^(\s*)-\s*""\s*$/, (mm, sp) => sp + '- "' + note.replace(/"/g, "'") + '"');
+      if (itemQuoted !== line) {
+        noteCount++;
+        return itemQuoted;
+      }
+      if (/:\s*$/.test(line)) return line + "   # " + note;
+      return line;
+    });
+    return { yaml: out.join("\n"), noteCount };
+  }
+  function makeMockDrafts(kind, nodeCount, opts) {
+    const meta = getMeta();
+    const chatId = (ctx() || {}).chatId || "";
+    const book = (getCurrentEvent() || {}).worldBook || (pickWriteWorldBook() || {}).book || "";
+    const n = Math.max(1, Math.min(8, Math.round(Number(nodeCount) || 1)));
+    const typeList = Array.isArray(opts && opts.types) && opts.types.length ? opts.types.map((x) => String(x || "").trim()).filter(Boolean) : ["案件推理"];
+    const typeAt = (i) => typeList[(i - 1) % typeList.length] || "案件推理";
+    const stamp = Date.now().toString(36);
+    const chainId = "chain_mock_" + stamp;
+    const hhmmss = (() => {
+      const d = /* @__PURE__ */ new Date();
+      const pad = (x) => String(x).padStart(2, "0");
+      return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    })();
+    const chainName = `模拟事件链（${n} 节）@${hhmmss}`;
+    let cleared = 0;
+    for (const id of Object.keys(meta.events || {})) {
+      if (String(id).indexOf("evt-mock-") !== 0) continue;
+      const old = meta.events[id];
+      if (old && old.entryUid != null && old.worldBook) {
+        try {
+          const pr = deleteEventEntry(old.worldBook, old.entryUid);
+          if (pr && typeof pr.catch === "function") {
+            pr.catch((e) => warn(`清上一批模拟卡时删条目失败：${old.name}（uid=${old.entryUid}）`, e));
+          }
+        } catch (e) {
+          warn(`清上一批模拟卡时删条目失败：${old.name}（uid=${old.entryUid}）`, e);
+        }
+      }
+      delete meta.events[id];
+      if (String(meta.currentEventId || "") === String(id)) meta.currentEventId = null;
+      cleared++;
+    }
+    const made = [];
+    for (let i = 1; i <= n; i++) {
+      const isChain = kind === "chain";
+      const id = `evt-mock-${stamp}-${i}`;
+      const mainType = typeAt(i);
+      const name = isChain ? `${chainName}·第 ${i} 节·${mainType}` : `模拟事件 ${i}·${mainType}@${hhmmss}`;
+      const sample = buildSkeletonSampleYaml(mainType);
+      let outline = null;
+      if (sample) {
+        try {
+          const r = parseOutline(sample.yaml);
+          outline = r && r.parsed ? r.parsed : null;
+        } catch (e) {
+          outline = null;
+          warn(`造骨架示例解析失败：${mainType}`, e);
+        }
+      }
+      if (!outline || typeof outline !== "object") {
+        outline = {
+          event_name: name,
+          event_brief: "（该类型没有骨架示例，仅造出外层空框）",
+          event_type: { primary: mainType, secondary: [] },
+          forbidden: ["不得提前说出真相"],
+          structure: {}
+        };
+      }
+      outline.event_name = name;
+      outline.event_type = { primary: mainType, secondary: [] };
+      const quality = checkOutlineQualityFor(outline, mainType);
+      const ev = {
+        id,
+        name,
+        autoNamed: false,
+        brief: String(outline.event_brief || ""),
+        status: "draft",
+        createdAt: new Date(Date.now() + i * 1e3).toISOString(),
+        closedAt: null,
+        chatId,
+        worldBook: book,
+        entryUid: null,
+        entryVersion: 1,
+        floorBase: countFloors(),
+        floorBaseNarration: false,
+        prefs: {},
+        outline,
+        outlineRaw: sample ? sample.yaml : "",
+        parseQuality: quality || checkOutlineQuality(outline)
+      };
+      if (isChain) {
+        ev.chain = { id: chainId, name: chainName, pos: i, total: n };
+      }
+      ensureTracker(ev);
+      meta.events[id] = ev;
+      made.push(id);
+    }
+    saveMeta();
+    log(`造模拟内容：${kind === "chain" ? `一条 ${n} 节的链` : `${n} 个单事件`}，清掉旧模拟卡 ${cleared} 张，新 id ${made.join("、")}`);
+    return { kind, count: n, made, cleared };
+  }
+  function enforceDraftLimits(meta, newId) {
+    if (!meta || !meta.events) return;
+    const all = Object.values(meta.events).filter((e) => e && e.id !== newId);
+    const singles = all.filter((e) => e.status === "draft" && !e.chain);
+    singles.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+    while (singles.length >= draftCap("single")) {
+      const drop = singles.shift();
+      delete meta.events[drop.id];
+      cleanupDraftViewState(drop.id);
+      log(`待选事件已有 ${draftCap("single")} 个，挤掉最早的「${drop.name}」`);
+    }
+    const byChain = {};
+    for (const e of all) {
+      if (e.status !== "draft" || !e.chain || !e.chain.id) continue;
+      (byChain[e.chain.id] = byChain[e.chain.id] || []).push(e);
+    }
+    const born = Object.keys(byChain).map((cid) => {
+      const evs = byChain[cid].slice().sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+      return {
+        id: cid,
+        at: String(evs[0] && evs[0].createdAt || ""),
+        evs,
+        name: evs[0] && evs[0].chain && evs[0].chain.name || ""
+      };
+    }).sort((a, b) => a.at.localeCompare(b.at));
+    const capChain = draftCap("chain");
+    const metaNew = meta.events[newId];
+    let extraNewChain = 0;
+    if (metaNew && metaNew.status === "draft" && metaNew.chain && metaNew.chain.id && !byChain[metaNew.chain.id]) {
+      extraNewChain = 1;
+    }
+    while (born.length + extraNewChain > capChain) {
+      if (!born.length) break;
+      const drop = born.shift();
+      for (const e of drop.evs) {
+        delete meta.events[e.id];
+        cleanupDraftViewState(e.id);
+      }
+      log(`待选链超过 ${capChain} 条，挤掉最早的「${drop.name || drop.id}」`);
+    }
+  }
+  function discardDraft(id) {
+    const meta = getMeta();
+    const event = meta.events[id];
+    if (!event || event.status !== "draft") return false;
+    delete meta.events[id];
+    cleanupDraftViewState(id);
+    saveMeta();
+    log(`已丢弃待选事件「${event.name}」`);
+    return true;
+  }
+  function cleanupDraftViewState(id) {
+    const key = String(id);
+    if (S.editingDraftId != null && String(S.editingDraftId) === key) {
+      discardPendingEdit();
+    }
+    if (S.previewDraftIds && S.previewDraftIds.delete && S.previewDraftIds.has(key)) {
+      S.previewDraftIds.delete(key);
+    }
+  }
+  function saveDraftEdit(id, patch) {
+    const meta = getMeta();
+    const event = meta.events[id];
+    if (!event) throw new Error("找不到这个待选事件");
+    if (event.status !== "draft") {
+      throw new Error("只能编辑还没采用的事件；已采用的大纲已经写进世界书，请废弃后重新生成");
+    }
+    const p = patch || {};
+    const rawText = String(p.raw == null ? "" : p.raw);
+    if (!rawText.trim()) throw new Error("大纲内容为空，保存会清空这个事件");
+    const r = parseOutline(rawText);
+    const fatal = [];
+    if (!r.parsed || typeof r.parsed !== "object" || !Object.keys(r.parsed).length) {
+      fatal.push("解析不出任何字段，这份内容不是合法的 YAML");
+    }
+    if (!String(r.raw || "").trim()) {
+      fatal.push("内容为空");
+    }
+    if (!fatal.length) {
+      const shape = checkOutlineShape(r.parsed);
+      const outerOk = !!(shape && shape.ok);
+      let hasProgress = false;
+      try {
+        hasProgress = progressItemsOf(r.parsed).items.length > 0;
+      } catch (e) {
+        hasProgress = false;
+      }
+      if (!outerOk && !hasProgress) {
+        fatal.push("内容结构不完整，疑似缩进或破折号被改坏");
+      }
+    }
+    if (fatal.length) {
+      warn(`大纲编辑未保存（格式错误）：${fatal.join("；")}`);
+      throw new Error("格式有问题，没有保存：" + fatal.join("；") + "。请检查缩进、冒号与破折号是否被删除。");
+    }
+    const issues = checkOutlineRefs(r.parsed);
+    if (issues.length) warn(`编辑后大纲自检：${issues.join("；")}`);
+    event.outline = r.parsed;
+    event.outlineRaw = rawText;
+    const parsedName = String(r.parsed.event_name || "").trim();
+    if (parsedName && parsedName !== event.name) {
+      event.name = parsedName;
+      event.autoNamed = false;
+    }
+    const brief = String(r.parsed.event_brief || "").trim();
+    if (brief) event.brief = brief;
+    event.parseQuality = checkOutlineShape(r.parsed);
+    event.editedAt = (/* @__PURE__ */ new Date()).toISOString();
+    event.editedCount = (event.editedCount || 0) + 1;
+    saveMeta();
+    log(`已保存待选事件「${event.name}」的大纲编辑（第 ${event.editedCount} 次，${rawText.length} 字）`);
+    return { event, quality: event.parseQuality, issues };
+  }
+  function checkOutlineShape(outline) {
+    const o = outline || {};
+    const hinted = String(o.event_type && o.event_type.primary || "").trim();
+    return checkOutlineQualityFor(o, hinted);
+  }
+  function checkOutlineRefs(outline) {
+    if (!outline || typeof outline !== "object") return [];
+    const issues = [];
+    const nodes = innerNodesOf(outline);
+    const ids = nodes.map((n) => Number(nodeId(n))).filter((n) => Number.isFinite(n));
+    for (let i = 1; i <= ids.length; i++) {
+      if (!ids.includes(i)) {
+        issues.push(`节点编号从 1 到 ${ids.length} 之间缺 ${i}`);
+        break;
+      }
+    }
+    const dup = ids.filter((n, i) => ids.indexOf(n) !== i);
+    if (dup.length) issues.push(`节点编号重复：${[...new Set(dup)].join("、")}`);
+    if (!nodes.length) issues.push("没有识别到任何信息节点");
+    const idSet = new Set(ids);
+    const pathsRaw = innerField(outline, "paths");
+    (Array.isArray(pathsRaw) ? pathsRaw : []).forEach((s, i) => {
+      if (!s || typeof s !== "object") return;
+      const ref = s.node;
+      if (ref == null) return;
+      const refs = Array.isArray(ref) ? ref : [ref];
+      refs.forEach((r) => {
+        const v = Number(r);
+        if (Number.isFinite(v) && !idSet.has(v)) {
+          issues.push(`推进路径第 ${s.step || i + 1} 步引用了不存在的节点 ${r}`);
+        }
+      });
+    });
+    for (const n of nodes) {
+      const rb = n.refute_by;
+      if (rb == null) continue;
+      (Array.isArray(rb) ? rb : [rb]).forEach((r) => {
+        const v = Number(r);
+        if (Number.isFinite(v) && !idSet.has(v)) {
+          issues.push(`节点 ${nodeId(n)} 的反向证据引用了不存在的节点 ${r}`);
+        }
+      });
+    }
+    return issues;
+  }
+  function outlineToYaml(outline) {
+    if (!outline || typeof outline !== "object") return "";
+    const q = (s) => {
+      const t = String(s).replace(/\\r/g, "");
+      if (/[\\n"'#:]/.test(t) || /^\\s|\\s$/.test(t) || /^(true|false|null|~|\\d+(\\.\\d+)?)$/.test(t)) {
+        return JSON.stringify(t);
+      }
+      return t;
+    };
+    const scalar = (v) => {
+      if (v == null) return "null";
+      if (Array.isArray(v)) return "[" + v.map((x) => q(typeof x === "object" ? JSON.stringify(x) : x)).join(", ") + "]";
+      if (typeof v === "object") return null;
+      return q(v);
+    };
+    const lines = [];
+    const pushKV = (k, v, indent) => {
+      const pad = " ".repeat(indent);
+      const s = scalar(v);
+      lines.push(`${pad}${k}: ${s}`);
+    };
+    const pushBlockOrKV = (k, v, indent) => {
+      const pad = " ".repeat(indent);
+      if (v == null) return;
+      if (typeof v === "string") {
+        if (v.includes("\\n")) {
+          lines.push(`${pad}${k}: |`);
+          v.split("\\n").forEach((l) => lines.push(`${pad}  ${l}`));
+        } else pushKV(k, v, indent);
+        return;
+      }
+      if (Array.isArray(v)) {
+        if (!v.length) {
+          lines.push(`${pad}${k}: []`);
+          return;
+        }
+        lines.push(`${pad}${k}:`);
+        for (const item of v) writeListItem(item, indent + 2, "");
+        return;
+      }
+      if (typeof v === "object") {
+        const entries = Object.entries(v).filter(([, x]) => x !== void 0);
+        if (!entries.length) {
+          lines.push(`${pad}${k}: {}`);
+          return;
+        }
+        lines.push(`${pad}${k}:`);
+        for (const [k2, v2] of entries) pushBlockOrKV(k2, v2, indent + 2);
+        return;
+      }
+      pushKV(k, v, indent);
+    };
+    const writeListItem = (item, indent) => {
+      const pad = " ".repeat(indent);
+      if (item == null || typeof item !== "object") {
+        lines.push(`${pad}- ${scalar(item)}`);
+        return;
+      }
+      if (Array.isArray(item)) {
+        lines.push(`${pad}-`);
+        item.forEach((x) => writeListItem(x, indent + 2));
+        return;
+      }
+      const entries = Object.entries(item).filter(([, x]) => x !== void 0);
+      if (!entries.length) {
+        lines.push(`${pad}- {}`);
+        return;
+      }
+      entries.forEach(([k, v], idx) => {
+        if (idx === 0) {
+          const s = scalar(v);
+          if (s != null) return lines.push(`${pad}- ${k}: ${s}`);
+          lines.push(`${pad}- ${k}:`);
+        } else if (v === null) {
+          lines.push(`${pad}  ${k}: null`);
+        } else if (typeof v === "object") {
+          pushBlockOrKV(k, v, indent + 2);
+          return;
+        } else {
+          const s = scalar(v);
+          lines.push(`${pad}  ${k}: ${s}`);
+          return;
+        }
+        if (typeof v === "object") {
+          if (Array.isArray(v)) {
+            if (!v.length) lines[lines.length - 1] += " []";
+            else v.forEach((x) => writeListItem(x, indent + 4));
+          } else {
+            const es = Object.entries(v).filter(([, x]) => x !== void 0);
+            if (!es.length) lines[lines.length - 1] += " {}";
+            else es.forEach(([k2, v2]) => pushBlockOrKV(k2, v2, indent + 4));
+          }
+        } else if (typeof v === "string" && v.includes("\\n")) {
+          lines.push(`${pad}  ${k}: ${v.split("\\n").join(`\\n${pad}    `)}`);
+        }
+      });
+    };
+    for (const [k, v] of Object.entries(outline)) {
+      if (v === void 0) continue;
+      pushBlockOrKV(k, v, 0);
+    }
+    return lines.join("\\n") + "\\n";
+  }
+  async function runInventory(owner) {
+    const event = getCurrentEvent();
+    if (!event) throw new Error("当前没有进行中的事件");
+    if (event.status !== "active") throw new Error("该事件已结束");
+    const inventoryOwner = owner || "inv";
+    setBusy(true, false, "生成中", inventoryOwner);
+    beginAbortableFlow();
+    try {
+      startProgress("正在盘点事件状态", "status-event");
+      step("准备提示词");
+      beginWorldBookSession();
+      const parts = await gatherContext(event, { eventName: event && event.name, promptHint: event && event.prefs && event.prefs.promptHint || "", goal: event && event.prefs && event.prefs.goal || "" });
+      const systemPrompt = buildInventorySystemPrompt();
+      const prompt = buildInventoryPrompt(parts, event);
+      const raw = await callModel(systemPrompt, prompt);
+      step("解析盘点结果");
+      const { structured, raw: rawText } = parseInventory(raw);
+      step(structured ? "结构化结果解析成功" : "未解析到结构化结果，仅保留文字报告");
+      const round = (event.inventories || []).length + 1;
+      const record = {
+        at: (/* @__PURE__ */ new Date()).toISOString(),
+        round,
+        raw: rawText,
+        parsed: structured,
+        committedToBook: false
+      };
+      if (structured) {
+        const t = event.tracker;
+        const mode = getSettings().tracker.mode;
+        const vetoed = new Set(t.nodeVetoed || []);
+        const triggered = new Set(t.triggeredNodes || []);
+        const pending = /* @__PURE__ */ new Set();
+        for (const n of Array.isArray(structured.triggeredNodes) ? structured.triggeredNodes : []) {
+          const num = Number(n);
+          if (!Number.isFinite(num)) continue;
+          if (vetoed.has(num)) continue;
+          if (mode === "manual") continue;
+          if (mode === "semi") {
+            if (!triggered.has(num)) pending.add(num);
+            continue;
+          }
+          if (!triggered.has(num)) {
+            triggered.add(num);
+            t.autoCommitted.push({ node: num, at: record.at, round });
+          }
+        }
+        if (mode === "semi") {
+          t.pendingNodes = Array.from(pending).sort((a, b) => a - b);
+          record.suggestedNodes = t.pendingNodes.slice();
+          log(`半自动：模型建议计入 ${t.pendingNodes.length ? t.pendingNodes.join("、") : "无"}，等待确认`);
+        }
+        if (mode === "auto") {
+          t.triggeredNodes = Array.from(triggered).sort((a, b) => a - b);
+        }
+        if (Array.isArray(structured.triggeredProgress) && structured.triggeredProgress.length) {
+          const valid = new Set(progressItemsOf(event.outline).items.map((it) => it.key));
+          if (mode !== "manual") {
+            const done = new Set(t.progress || []);
+            for (const k of structured.triggeredProgress) {
+              const key = String(k || "").trim();
+              if (!valid.has(key)) continue;
+              if (mode === "semi") {
+                if (!record.suggestedProgress) record.suggestedProgress = [];
+                if (!done.has(key)) record.suggestedProgress.push(key);
+                continue;
+              }
+              if (!done.has(key)) {
+                done.add(key);
+                t.autoCommitted.push({ progress: key, at: record.at, round });
+              }
+            }
+            if (mode === "auto") t.progress = Array.from(done).sort();
+            if (mode === "semi") {
+              log(`半自动：模型建议计入 ${record.suggestedProgress.length} 个进度条目，等待确认`);
+            }
+          }
+        }
+        if (Array.isArray(structured.refutedMisleads) && mode === "auto") {
+          const set = new Set(t.refutedMisleads || []);
+          for (const r of structured.refutedMisleads) set.add(String(r));
+          t.refutedMisleads = Array.from(set);
+        }
+        if (Array.isArray(structured.offPathBranches) && mode === "auto") {
+          t.offPathBranches = structured.offPathBranches.filter((o) => o && o.desc);
+        }
+      }
+      event.inventories = event.inventories || [];
+      event.inventories.push(record);
+      event.entryVersion = (event.entryVersion || 1) + 1;
+      const content = buildEntryContent(event, round);
+      const res = await upsertEventEntry(
+        event.worldBook,
+        content,
+        `${ENTRY_PREFIX}${event.name}｜chatId=${event.chatId}`,
+        event.entryUid,
+        event
+      );
+      if (String(event.entryUid) !== String(res.uid)) {
+        event.entryUid = res.uid;
+      }
+      if (res && res.uid != null) event.entryUid = res.uid;
+      event.floorBase = countFloors();
+      event.floorBaseNarration = !!getSettings().memory.narrationMode;
+      saveMeta();
+      toast("盘点已写回世界书。要查看或手动编辑世界书，请先刷新页面（F5），否则改的是旧数据，会把这批内容盖掉", { ms: 9e3 });
+      return { record, event };
+    } catch (e) {
+      failProgress(e && e.message || String(e));
+      throw e;
+    } finally {
+      setBusy(false, true, null, inventoryOwner);
+    }
+  }
+  function clearSiblingEntryRefs(meta, closedEvent, deletedUid) {
+    if (!meta || !meta.events || !closedEvent) return 0;
+    const hasUid = deletedUid != null;
+    const chainId = closedEvent.chain && closedEvent.chain.id ? String(closedEvent.chain.id) : "";
+    let cleared = 0;
+    for (const ev of Object.values(meta.events)) {
+      if (!ev || ev === closedEvent) continue;
+      if (ev.entryUid == null) continue;
+      if (hasUid && String(ev.entryUid) !== String(deletedUid)) continue;
+      if (String(ev.worldBook || "") !== String(closedEvent.worldBook || "")) continue;
+      if (String(ev.chatId || "") !== String(closedEvent.chatId || "")) continue;
+      const sameChain = chainId && ev.chain && ev.chain.id && String(ev.chain.id) === chainId;
+      const isHistorical = ev.status !== "draft" && ev.status !== "active";
+      if (!sameChain && !isHistorical) continue;
+      warn(`清掉事件「${ev.name}」指向 uid=${ev.entryUid} 的旧记录（${sameChain ? "同一链" : "历史卡片"}，该条目已不属于它）`);
+      ev.entryUid = null;
+      cleared++;
+    }
+    return cleared;
+  }
+  async function closeEvent(abandoned) {
+    const event = getCurrentEvent();
+    if (!event) throw new Error("当前没有事件");
+    setBusy(true, false, abandoned ? "正在废弃事件并清理世界书条目…" : "正在完结事件并清理世界书条目…", "close");
+    try {
+      let deletedUid = null;
+      if (event.entryUid != null || event.worldBook) {
+        const book = event.worldBook || pickWriteWorldBook().book;
+        if (book) {
+          const before = findEventEntryUid(await readWorldBook(book), event);
+          const res = await deleteEventEntryForEvent(book, event);
+          if (res && res.deleted) deletedUid = before != null ? before : event.entryUid;
+        }
+        event.entryUid = null;
+      }
+      event.status = abandoned ? "abandoned" : "completed";
+      event.closedAt = (/* @__PURE__ */ new Date()).toISOString();
+      const meta = getMeta();
+      meta.currentEventId = null;
+      const cleared = clearSiblingEntryRefs(meta, event, deletedUid);
+      if (cleared) log(`收尾时清掉 ${cleared} 条指向已删除条目的旧记录（同一链或同书同对话的历史卡片）`);
+      await applyRetention(meta);
+      S.openCodeSession = "";
+      saveMeta();
+      log(`事件「${event.name}」已${abandoned ? "废弃" : "完结"}，世界书条目已清理，事件卡转历史`);
+      const next = chainNextNode(meta, event);
+      try {
+        const nm = String(event.chain && event.chain.name || next && next.chain && next.chain.name || "").trim();
+        S.openCodeSession = nm ? peekSessionForRun("chain", nm) : "";
+      } catch (e) {
+        S.openCodeSession = "";
+      }
+      if (next) {
+        if (String(next.status) === "queued") {
+          try {
+            await startQueuedEvent(next, meta);
+            toast(`已接续到第 ${next.chain.pos} 节「${next.name}」`);
+          } catch (e) {
+            meta.chainResume = {
+              chainId: String(event.chain && event.chain.id || ""),
+              pos: Number(next.chain.pos) || 0,
+              name: next.name
+            };
+            saveMeta();
+            error(`接续第 ${next.chain.pos} 节「${next.name}」失败：`, e);
+            toast("下一节没写进世界书：" + (e && e.message || e) + "\n到「盘点」页点「接续下一节」可以重试", { bad: true, ms: 9e3 });
+          }
+        } else if (String(next.status) === "active" && next.entryUid == null) {
+          try {
+            await startQueuedEvent(next, meta);
+            toast(`已接续到第 ${next.chain.pos} 节「${next.name}」`);
+          } catch (e) {
+            meta.chainResume = {
+              chainId: String(event.chain && event.chain.id || ""),
+              pos: Number(next.chain.pos) || 0,
+              name: next.name
+            };
+            saveMeta();
+            error(`接续第 ${next.chain.pos} 节「${next.name}」失败：`, e);
+            toast("下一节没写进世界书：" + (e && e.message || e) + "\n到「盘点」页点「接续下一节」可以重试", { bad: true, ms: 9e3 });
+          }
+        } else if (String(next.status) === "active" && next.entryUid != null) {
+          next.floorBase = countFloors();
+          next.floorBaseNarration = !!getSettings().memory.narrationMode;
+          meta.currentEventId = next.id;
+          saveMeta();
+          log(`已接续到存量节点「${next.name}」（条目本来就在，未重写）`);
+          toast(`已接续到第 ${next.chain.pos} 节「${next.name}」`);
+        }
+      }
+      return event;
+    } finally {
+      setBusy(false, null, null, "close");
+    }
+  }
+  async function applyRetention(meta) {
+    const s = getSettings();
+    const all = Object.values(meta.events || {});
+    const pick = (status) => all.filter((e) => e.status === status).sort((a, b) => String(b.closedAt || "").localeCompare(String(a.closedAt || "")));
+    const done = pick("completed");
+    const limitDone = Math.max(1, Number(s.retention.completed) || 20);
+    const dropDone = done.slice(limitDone);
+    for (const e of dropDone) {
+      delete meta.events[e.id];
+    }
+    if (dropDone.length) log(`历史保留：完结事件超上限 ${limitDone}，清理了 ${dropDone.length} 条最旧的：${dropDone.map((e) => e.name).join("、")}`);
+    const ab = pick("abandoned");
+    const limitAb = Math.max(1, Number(s.retention.abandoned) || 3);
+    const dropAb = ab.slice(limitAb);
+    for (const e of dropAb) {
+      delete meta.events[e.id];
+    }
+    if (dropAb.length) log(`历史保留：废弃事件超上限 ${limitAb}，清理了 ${dropAb.length} 条最旧的：${dropAb.map((e) => e.name).join("、")}`);
+    const orph = all.filter((e) => e.status === "orphaned").sort((a, b) => String(b.reconciledAt || b.closedAt || "").localeCompare(String(a.reconciledAt || a.closedAt || "")));
+    const limitOrph = Math.max(1, Number(s.retention.abandoned) || 3);
+    const dropOrph = orph.slice(limitOrph);
+    for (const e of dropOrph) {
+      delete meta.events[e.id];
+    }
+    if (dropOrph.length) log(`历史保留：条目已丢失超上限 ${limitOrph}，清理了 ${dropOrph.length} 条最旧的：${dropOrph.map((e) => e.name).join("、")}`);
+  }
+  function chainHasLaterAdopted(ev, events) {
+    if (!ev || !Array.isArray(ev.inventories) || !ev.inventories.length) return false;
+    const cid = ev.chain && ev.chain.id ? String(ev.chain.id) : "";
+    if (!cid) return false;
+    const pos = Number(ev.chain && ev.chain.pos) || 0;
+    for (const other of Object.values(events || {})) {
+      if (!other || other === ev) continue;
+      if (!other.chain || String(other.chain.id || "") !== cid) continue;
+      if (!(Number(other.chain.pos) > pos)) continue;
+      const st = String(other.status || "");
+      if (st === "draft" || st === "queued") continue;
+      return true;
+    }
+    return false;
+  }
+  function chainNextNode(meta, ev) {
+    if (!meta || !meta.events || !ev || !ev.chain || !ev.chain.id) return null;
+    const want = (Number(ev.chain.pos) || 0) + 1;
+    for (const other of Object.values(meta.events)) {
+      if (!other || other === ev) continue;
+      if (!other.chain || String(other.chain.id || "") !== String(ev.chain.id)) continue;
+      if (Number(other.chain.pos) !== want) continue;
+      return other;
+    }
+    return null;
+  }
+  async function startQueuedEvent(ev, meta) {
+    const m = meta || getMeta();
+    if (!ev) throw new Error("没有要接续的节点");
+    const book = ev.worldBook || pickWriteWorldBook().book;
+    if (!book) throw new Error("没有可写的世界书");
+    const res = await upsertEventEntry(
+      book,
+      buildEntryContent(ev, 0, "active"),
+      `${ENTRY_PREFIX}${ev.name}｜chatId=${ev.chatId}`,
+      ev.entryUid,
+      ev
+    );
+    ev.entryUid = res.uid;
+    ev.status = "active";
+    ev.floorBase = countFloors();
+    ev.floorBaseNarration = !!getSettings().memory.narrationMode;
+    m.currentEventId = ev.id;
+    m.chainResume = null;
+    saveMeta();
+    log(`已接续「${ev.name}」，世界书条目 uid=${res.uid}`);
+    return ev;
+  }
+  async function resumeChainEvent() {
+    const meta = getMeta();
+    const r = meta && meta.chainResume;
+    if (!r) throw new Error("没有待接续的节点");
+    const cur = getCurrentEvent();
+    if (cur) throw new Error(`「${cur.name}」还在进行中，请先完结或废弃它再接续`);
+    const ev = Object.values(meta.events).find((e) => e && e.chain && String(e.chain.id || "") === String(r.chainId) && Number(e.chain.pos) === Number(r.pos));
+    if (!ev) throw new Error("待接续的节点找不到了");
+    return startQueuedEvent(ev, meta);
+  }
+  async function reconcileEventEntries(apply) {
+    const meta = getMeta();
+    const report = { scanned: 0, lost: [], superseded: [], drifted: [], unreadable: [], applied: 0, currentCleared: "", counts: null, book: null };
+    if (!meta || !meta.events) return report;
+    const allEv = Object.values(meta.events).filter(Boolean);
+    report.counts = {
+      total: allEv.length,
+      active: allEv.filter((e) => e.status === "active").length,
+      draftNoEntry: allEv.filter((e) => e.status === "draft" && e.entryUid == null).length,
+      draftWithEntry: allEv.filter((e) => e.status === "draft" && e.entryUid != null).length,
+      queued: allEv.filter((e) => e.status === "queued").length,
+      history: allEv.filter((e) => e.status !== "active" && e.status !== "draft" && e.status !== "queued").length,
+      noBook: allEv.filter((e) => (e.status === "active" || e.status === "draft") && !e.worldBook).length
+    };
+    clearWorldBookCache();
+    const list = Object.values(meta.events).filter((ev) => ev && ev.worldBook && (ev.status === "active" || ev.status === "draft" && ev.entryUid != null));
+    report.scanned = list.length;
+    const dataByBook = {};
+    const readBookOnce = async (bookName) => {
+      const key = String(bookName);
+      if (Object.prototype.hasOwnProperty.call(dataByBook, key)) return dataByBook[key];
+      try {
+        dataByBook[key] = await readWorldBookWithTimeout(key, 8e3);
+      } catch (e) {
+        dataByBook[key] = null;
+        if (report.unreadable.indexOf(key) < 0) report.unreadable.push(key);
+        warn(`对账：读取世界书「${key}」失败，这本书里的事件本次跳过`, e);
+      }
+      return dataByBook[key];
+    };
+    const targetBook = (getCurrentEvent() || {}).worldBook || (pickWriteWorldBook() || {}).book || "";
+    if (targetBook) {
+      const data = await readBookOnce(targetBook);
+      if (data) {
+        const entries = Object.values(data && data.entries || {});
+        report.book = {
+          name: String(targetBook),
+          total: entries.length,
+          mine: entries.filter((e) => String(e && e.comment || "").startsWith(ENTRY_PREFIX)).length
+        };
+      }
+    }
+    if (!list.length) return report;
+    for (const ev of list) await readBookOnce(ev.worldBook);
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    for (const ev of list) {
+      const data = dataByBook[String(ev.worldBook)];
+      if (!data) continue;
+      const found = findEventEntryUid(data, ev);
+      if (found == null) {
+        report.lost.push(ev);
+        if (!apply) continue;
+        ev.lostUid = ev.entryUid == null ? null : ev.entryUid;
+        ev.entryUid = null;
+        ev.status = "orphaned";
+        ev.reconciledAt = nowIso;
+        if (String(meta.currentEventId || "") === String(ev.id)) {
+          meta.currentEventId = null;
+          report.currentCleared = ev.name;
+        }
+        report.applied++;
+        continue;
+      }
+      if (String(found) !== String(ev.entryUid)) {
+        report.drifted.push(ev);
+        if (apply) {
+          ev.entryUid = found;
+          report.applied++;
+        }
+      }
+      if (chainHasLaterAdopted(ev, meta.events)) {
+        report.superseded.push(ev);
+        if (apply) {
+          ev.status = "superseded";
+          ev.reconciledAt = nowIso;
+          if (String(meta.currentEventId || "") === String(ev.id)) {
+            meta.currentEventId = null;
+            report.currentCleared = ev.name;
+          }
+          report.applied++;
+        }
+      }
+    }
+    if (apply && report.applied) {
+      await applyRetention(meta);
+      saveMeta();
+      log(`对账已落状态：条目已丢失 ${report.lost.length} 条、已被后续取代 ${report.superseded.length} 条、编号纠正 ${report.drifted.length} 条` + (report.currentCleared ? `；当前事件「${report.currentCleared}」的指针已清空` : ""));
+    }
+    return report;
+  }
+  async function clearSupersededEntries() {
+    const meta = getMeta();
+    const out = { total: 0, cleared: [], gone: [], failed: [] };
+    if (!meta || !meta.events) return out;
+    const list = Object.values(meta.events).filter((ev) => ev && ev.status === "superseded" && ev.worldBook && ev.entryUid != null);
+    out.total = list.length;
+    if (!list.length) return out;
+    clearWorldBookCache();
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    for (const ev of list) {
+      try {
+        const res = await deleteEventEntryForEvent(ev.worldBook, ev);
+        if (res && res.deleted) out.cleared.push(ev);
+        else out.gone.push(ev);
+        ev.entryUid = null;
+        ev.entryClearedAt = nowIso;
+      } catch (e) {
+        out.failed.push(ev);
+        warn(`清除异常条目：「${ev.name}」的条目删除失败`, e);
+      }
+    }
+    if (out.cleared.length || out.gone.length) saveMeta();
+    if (out.cleared.length) log(`清除异常条目：已删除 ${out.cleared.length} 条已被取代事件的条目：${out.cleared.map((e) => e.name).join("、")}`);
+    if (out.gone.length) log(`清除异常条目：${out.gone.length} 条事件的条目原本已不存在，仅清空卡片上的编号：${out.gone.map((e) => e.name).join("、")}`);
+    if (out.failed.length) error(`清除异常条目：${out.failed.length} 条删除失败，卡片编号保持不变：${out.failed.map((e) => e.name).join("、")}`);
+    return out;
+  }
+  function getProgressSet(event) {
+    return new Set(event && event.tracker && event.tracker.progress || []);
+  }
+  function toggleProgress(key) {
+    const event = getCurrentEvent();
+    if (!event) return;
+    if (!event.tracker) event.tracker = {};
+    const done = getProgressSet(event);
+    if (done.has(key)) done.delete(key);
+    else done.add(key);
+    event.tracker.progress = Array.from(done).sort();
+    log(`手动${done.has(key) ? "计入" : "撤销"}进度 ${key}（当前已完成 ${event.tracker.progress.length} 项）`);
+    saveMeta();
+  }
+  function toggleNode(nodeId2) {
+    const event = getCurrentEvent();
+    if (!event) return;
+    const triggered = new Set(event.tracker.triggeredNodes || []);
+    const vetoed = new Set(event.tracker.nodeVetoed || []);
+    const pending = new Set(event.tracker.pendingNodes || []);
+    const id = Number(nodeId2);
+    if (triggered.has(id)) {
+      triggered.delete(id);
+      vetoed.add(id);
+    } else {
+      triggered.add(id);
+      vetoed.delete(id);
+    }
+    pending.delete(id);
+    event.tracker.triggeredNodes = Array.from(triggered).sort((a, b) => a - b);
+    event.tracker.nodeVetoed = Array.from(vetoed).sort((a, b) => a - b);
+    event.tracker.pendingNodes = Array.from(pending).sort((a, b) => a - b);
+    log(`手动${triggered.has(id) ? "计入" : "撤销"}节点 ${id}（当前已触发 ${event.tracker.triggeredNodes.length} 个）`);
+    saveMeta();
+    if (!triggered.has(id)) {
+      toast(`已撤销节点 ${id}：自动盘点将不再勾选该节点。如需恢复，请到盘点页点击「恢复自动勾选」`, { bad: true });
+    }
+  }
+  function restoreVetoedNodes() {
+    const event = getCurrentEvent();
+    if (!event) return 0;
+    const t = event.tracker || {};
+    const vetoed = (t.nodeVetoed || []).slice();
+    if (!vetoed.length) return 0;
+    const auto = (t.autoCommitted || []).slice();
+    const hitAuto = auto.filter((a) => vetoed.includes(a.node)).map((a) => a.node);
+    let n = 0;
+    if (hitAuto.length) {
+      t.autoCommitted = auto.filter((a) => !hitAuto.includes(a.node));
+      log(`已撤回 ${hitAuto.length} 个自动勾选并交回模型判断（${hitAuto.join("、")}）`);
+      n += hitAuto.length;
+    }
+    const rest = vetoed.filter((id) => !hitAuto.includes(id));
+    if (rest.length) {
+      n += rest.length;
+      log(`已恢复 ${rest.length} 个被否决的节点，自动盘点会重新判断（${rest.join("、")}）`);
+    }
+    t.nodeVetoed = [];
+    saveMeta();
+    return n;
+  }
+  function confirmPending(nodeId2) {
+    const event = getCurrentEvent();
+    if (!event) return;
+    const id = Number(nodeId2);
+    const pending = new Set(event.tracker.pendingNodes || []);
+    if (!pending.has(id)) return;
+    const triggered = new Set(event.tracker.triggeredNodes || []);
+    const vetoed = new Set(event.tracker.nodeVetoed || []);
+    triggered.add(id);
+    vetoed.delete(id);
+    pending.delete(id);
+    event.tracker.triggeredNodes = Array.from(triggered).sort((a, b) => a - b);
+    event.tracker.nodeVetoed = Array.from(vetoed).sort((a, b) => a - b);
+    event.tracker.pendingNodes = Array.from(pending).sort((a, b) => a - b);
+    event.tracker.autoCommitted.push({ node: id, at: (/* @__PURE__ */ new Date()).toISOString(), round: (event.inventories || []).length, confirmed: true });
+    log(`确认建议：节点 ${id} 已计入（剩余待确认 ${pending.size} 个）`);
+    saveMeta();
+  }
+  function dismissPending(nodeId2) {
+    const event = getCurrentEvent();
+    if (!event) return;
+    const id = Number(nodeId2);
+    const pending = new Set(event.tracker.pendingNodes || []);
+    if (!pending.has(id)) return;
+    pending.delete(id);
+    event.tracker.pendingNodes = Array.from(pending).sort((a, b) => a - b);
+    log(`忽略建议：节点 ${id}（剩余待确认 ${pending.size} 个）`);
+    saveMeta();
   }
 
   // src/modes/npc.js
@@ -12755,8 +14566,6 @@ ${rawText}`);
       if (!Array.isArray(arr)) return;
       for (const r of arr) if (r && r.name) out.push(r);
     };
-    push(o.taskClientRefs);
-    if (o.task && typeof o.task === "object") push(o.task.taskClientRefs);
     const list = Array.isArray(o.npc) ? o.npc : [];
     for (const obj of list) if (obj && Array.isArray(obj.__refs)) push(obj.__refs);
     return out;
@@ -12889,6 +14698,640 @@ ${rawText}`);
     } catch (e) {
       return { ok: false, error: String(e && e.message || e), text: src };
     }
+  }
+
+  // src/modes/scene.js
+  function sceneDefaultName() {
+    return "未命名场景";
+  }
+  function scenePickedList(picked) {
+    const p = picked && typeof picked === "object" ? picked : {};
+    const out = [];
+    for (const el2 of SCENE_ELEMENTS) {
+      if (el2.list) continue;
+      for (const it of el2.items) {
+        const k = el2.key + "." + it.key;
+        if (!Object.prototype.hasOwnProperty.call(p, k)) continue;
+        out.push({
+          elKey: el2.key,
+          elLabel: el2.label,
+          item: it,
+          text: String(p[k] == null ? "" : p[k]).trim()
+        });
+      }
+    }
+    return out;
+  }
+  function sceneListOf(picked, elKey) {
+    const p = picked && typeof picked === "object" ? picked : {};
+    const arr = p[elKey];
+    if (!Array.isArray(arr)) return [];
+    return arr.filter((o) => o && typeof o === "object");
+  }
+  function sceneObjectList(picked) {
+    return sceneListOf(picked, "npc");
+  }
+  function sceneOptionalBlank(picked) {
+    const out = [];
+    for (const el2 of SCENE_ELEMENTS) {
+      if (!el2.list) continue;
+      const arr = sceneListOf(picked, el2.key);
+      arr.forEach((row, i) => {
+        const ons = row && row.__on || {};
+        const titleIt = el2.items.find((it) => it.title) || el2.items[0];
+        const who = String(row && row[titleIt.key] || "").trim() || "第 " + (i + 1) + " 个";
+        for (const it of el2.items) {
+          if (it.optional !== true) continue;
+          if (ons[it.key] !== true) continue;
+          if (!String(row[it.key] || "").trim()) {
+            out.push(el2.label + "「" + who + "」的" + it.label);
+          }
+        }
+      });
+    }
+    return out;
+  }
+  function sceneObjectTitle(obj, idx, elDef) {
+    const titleKey = elDef && elDef.items ? (elDef.items.find((it) => it.title) || elDef.items[0] || {}).key || "who" : "who";
+    const who = String(obj && obj[titleKey] || "").trim();
+    if (!who) return "第 " + (idx + 1) + " 个";
+    return who.length > 24 ? who.slice(0, 24) + "…" : who;
+  }
+  function scenePickedByElement(picked) {
+    const grouped = {};
+    for (const row of scenePickedList(picked)) {
+      (grouped[row.elKey] = grouped[row.elKey] || []).push(row);
+    }
+    return grouped;
+  }
+  function scenePickedRules(picked) {
+    const p = picked && typeof picked === "object" ? picked : {};
+    const out = [];
+    for (const f of SCENE_RULE_FIELDS) {
+      const k = "rules." + f.key;
+      if (!Object.prototype.hasOwnProperty.call(p, k)) continue;
+      out.push({ ...f, text: String(p[k] == null ? "" : p[k]).trim() });
+    }
+    return out;
+  }
+  function buildSceneSystemPrompt() {
+    return [
+      "你是跑团主持人的助手，负责把一处「场景」记述清楚，供后续撰写正文使用。",
+      "",
+      "本文件只描写世界本身的样貌：有哪些事物、可由谁接触、在何种条件下会发生何种变化。",
+      "本文件**不安排主角**——不写主角先做什么、如何行动、应达成什么。",
+      "主角的行动由玩家自行决定，此处只将世界如实呈现。",
+      "",
+      "输出必须为 YAML。除 YAML 外不输出任何说明文字，亦不加代码块标记以外的内容。",
+      "只使用给定之键，不得自增；某项若无内容，则填写空字符串，不得虚构。",
+      // 2026-12-11：原先这里没接生成需求，于是「用词以世界书里出现过的为准」那条默认规则
+      // 在场景模式里根本没生效，模型自己造词（真机出现过「几串铜钱与一枚银币」）。
+      // 单事件与链骨架两处都接了，场景不能漏。
+      ...buildRequirementLines()
+    ].join("\n");
+  }
+  function buildScenePrompt(opts) {
+    const o = opts || {};
+    const lines = [];
+    lines.push("【要做的事】");
+    lines.push("写一处场景：" + String(o.name || "未命名场景"));
+    lines.push("");
+    const grouped = scenePickedByElement(o.picked);
+    const lists = {};
+    for (const el2 of SCENE_ELEMENTS) {
+      if (!el2.list) continue;
+      const arr = sceneListOf(o.picked, el2.key);
+      if (arr.length) lists[el2.key] = arr;
+    }
+    const elKeys = Object.keys(grouped).concat(Object.keys(lists));
+    if (!elKeys.length) {
+      lines.push("【须写之内容】");
+      lines.push("（本次未勾选任何要素。仅需撰写一处最基本的场景描述，不得自行增补其他项。）");
+      lines.push("");
+    } else {
+      lines.push("【须写之内容：仅限下列各项，其余一律不得出现】");
+      lines.push("标注「已给定」者，系用户亲笔所写。撰写时以其所写为准，并补足为可被看见的具体描述：数量、质地、位置、状态皆须写到眼前可辨的程度，措辞另行拟定。其本意保持不变，详略由你补全。用户写下「少量」「数具」「若干」一类含糊数目者，须据此推定一个具体件数。");
+      lines.push("未标注者，依其后所附说明自行撰写。");
+      for (const el2 of SCENE_ELEMENTS) {
+        if (el2.list) continue;
+        const rows = grouped[el2.key];
+        if (!rows || !rows.length) continue;
+        lines.push("");
+        lines.push("◆ " + el2.label);
+        for (const row of rows) {
+          if (row.text) {
+            lines.push("- " + row.item.label + "（已给定）：" + row.text);
+          } else {
+            lines.push("- " + row.item.label + "：" + row.item.hint);
+          }
+        }
+      }
+      for (const el2 of SCENE_ELEMENTS) {
+        if (!el2.list) continue;
+        const arr = lists[el2.key];
+        if (!arr || !arr.length) continue;
+        lines.push("");
+        lines.push("◆ " + el2.label + "（列表）");
+        lines.push("  下面列出的，须按同样的顺序与条数写回；未列出者不得增补，也不得几个并作一段。");
+        arr.forEach((obj, i) => {
+          const titleIt = el2.items.find((it) => it.title) || el2.items[0];
+          const refNames = (Array.isArray(obj.__refs) ? obj.__refs : []).map((r) => String(r && r.name || "")).filter(Boolean).join("、");
+          const who = String(obj[titleIt.key] || "").trim() || refNames || "第 " + (i + 1) + " 个";
+          lines.push("  " + who + "：");
+          if (refNames) {
+            const REF_KEEP = ["where", "doing", "know"];
+            let any = false;
+            for (const it of el2.items) {
+              if (REF_KEEP.indexOf(it.key) < 0) continue;
+              const v = String(obj[it.key] == null ? "" : obj[it.key]).trim();
+              any = true;
+              if (v) {
+                lines.push("    - " + it.label + "（已给定）：" + v);
+              } else {
+                lines.push("    - " + it.label + "：" + it.hint + "（未给定：依其身份与本场景处境作合理延伸，须与其取向、状态相容，并与其在档案中的记载一致）");
+              }
+            }
+            if (any) {
+              lines.push("    - 是谁、反应规则：见下文「引用角色」一段，本处不另撰。");
+            }
+            return;
+          }
+          for (const it of el2.items) {
+            const ons = obj.__on || {};
+            if (it.optional === true && ons[it.key] !== true) continue;
+            const v = String(obj[it.key] == null ? "" : obj[it.key]).trim();
+            if (v) {
+              lines.push("    - " + it.label + "（已给定）：" + v);
+            } else {
+              lines.push("    - " + it.label + "：" + it.hint);
+            }
+          }
+        });
+      }
+      lines.push("");
+      lines.push("未列出之项不得撰写，亦不必为充篇幅而补写「此处无某某」。");
+      lines.push("");
+    }
+    const rulePicked = scenePickedRules(o.picked);
+    if (rulePicked.length) {
+      lines.push("【推进规则】");
+      lines.push("标注「已给定」者，系用户亲笔所写。撰写时以其所写为准，补足为可据以行动的具体描述，本意保持不变。");
+      for (const r of rulePicked) {
+        if (r.text) {
+          lines.push("- " + r.key + "：" + r.label + "（已给定）：" + r.text);
+        } else {
+          lines.push("- " + r.key + "：" + r.label + "——" + r.hint);
+        }
+      }
+      lines.push("此项所述者为「此后将如何」，非剧本。写清触发条件即可，不得铺陈为一段叙事。");
+      lines.push("");
+    }
+    if (o.refText) {
+      lines.push(buildNpcRefsBlock(o.refText));
+      lines.push("");
+    }
+    lines.push("【输出格式】");
+    lines.push("顶层仅写下列诸键：");
+    lines.push("  scene_name: 场景名");
+    lines.push("  scene_brief: 以一至二句说明此处为何地");
+    lines.push("  elements:");
+    lines.push("    <要素键>:");
+    lines.push("      <小条键>: 内容");
+    lines.push("    <列表型要素键>:              # 每个条目一个「- 」，键为该要素规定的那组");
+    lines.push("      - <首条键>: …");
+    lines.push("  rules:");
+    lines.push("    timePace: 时间节奏");
+    lines.push("    worsen: 恶化节奏");
+    lines.push("");
+    lines.push("elements 之下仅列已勾选之要素与小条。可用之键如下：");
+    if (!elKeys.length) {
+      lines.push("  （本次未勾选任何要素，elements 留空即可）");
+    } else {
+      for (const el2 of SCENE_ELEMENTS) {
+        if (el2.list) {
+          const arr = lists[el2.key];
+          if (arr && arr.length) {
+            lines.push("  " + el2.key + "（" + el2.label + "）：列表，须写 " + arr.length + " 个条目，键为 " + el2.items.map((it) => it.key).join("、"));
+          }
+          continue;
+        }
+        const rows = grouped[el2.key];
+        if (!rows || !rows.length) continue;
+        lines.push("  " + el2.key + "（" + el2.label + "）：" + rows.map((r) => r.item.key).join("、"));
+      }
+    }
+    lines.push("");
+    lines.push("示例（仅为格式示范，键是你这次勾的那几个，值须照其本义撰写）：");
+    lines.push("  scene_name: 某某地");
+    lines.push("  scene_brief: 一句话交代此处为何地。");
+    lines.push("  elements:");
+    {
+      let wrote = false;
+      for (const el2 of SCENE_ELEMENTS) {
+        if (el2.list) continue;
+        const rows = grouped[el2.key];
+        if (!rows || !rows.length) continue;
+        lines.push("    " + el2.key + ":");
+        for (const row of rows) {
+          lines.push("      " + row.item.key + ": 此处撰写「" + row.item.label + "」一项的内容");
+        }
+        wrote = true;
+      }
+      for (const el2 of SCENE_ELEMENTS) {
+        if (!el2.list) continue;
+        const arr = lists[el2.key];
+        if (!arr || !arr.length) continue;
+        const titleIt = el2.items.find((it) => it.title) || el2.items[0];
+        lines.push("    " + el2.key + ":");
+        arr.forEach((obj, i) => {
+          const who = sceneObjectTitle(obj, i, el2);
+          lines.push("      - " + titleIt.key + ": 此处写「" + who + "」的身份或名称");
+          for (const it of el2.items) {
+            if (it.key === titleIt.key) continue;
+            const ons = obj.__on || {};
+            if (it.optional === true && ons[it.key] !== true) continue;
+            lines.push("        " + it.key + ": 此处撰写「" + who + "」的" + it.label);
+          }
+        });
+        wrote = true;
+      }
+      if (!wrote) lines.push("    （留空）");
+    }
+    lines.push("  rules:");
+    lines.push("    timePace: 何时将向前推进一步");
+    lines.push("    worsen: 何种条件下将转为不利");
+    lines.push("");
+    lines.push("每个键只写它那一栏要求的內容。上面已经逐条写明各栏要什么，不要把某一栏的内容写到另一栏名下，也不要拿一栏去代替另一栏。");
+    lines.push("");
+    if (o.worldBook) {
+      lines.push("【世界设定（供参照，不得照抄）】");
+      lines.push(String(o.worldBook).slice(0, 16e3));
+      lines.push("");
+    }
+    if (o.ctxText) {
+      lines.push("【近期剧情（供参照）】");
+      lines.push(String(o.ctxText).slice(0, 16e3));
+      lines.push("");
+    }
+    lines.push("现仅输出 YAML。");
+    return lines.join("\n");
+  }
+  function parseScene(raw, picked) {
+    const problems = [];
+    let text = String(raw || "").trim();
+    if (!text) return { ok: false, scene: null, problems: ["模型返回了空内容"] };
+    const fence = text.match(/```(?:ya?ml)?\s*([\s\S]*?)```/i);
+    if (fence) text = fence[1].trim();
+    const upstream = text.match(/Got response status (4\d\d|5\d\d)[^\n]*/);
+    if (upstream) {
+      return { ok: false, scene: null, problems: ["上游接口报错：" + upstream[0].slice(0, 80)] };
+    }
+    let parsed;
+    try {
+      parsed = parseSimpleYaml(text);
+    } catch (e) {
+      return { ok: false, scene: null, problems: ["YAML 解析失败：" + (e && e.message || e)] };
+    }
+    if (!parsed || typeof parsed !== "object") {
+      return { ok: false, scene: null, problems: ["YAML 解析结果不是对象"] };
+    }
+    const els = parsed.elements && typeof parsed.elements === "object" ? parsed.elements : {};
+    const rules = parsed.rules && typeof parsed.rules === "object" ? parsed.rules : {};
+    const got = {};
+    const missingItems = [];
+    for (const row of scenePickedList(picked)) {
+      const block = els[row.elKey];
+      const v = block && typeof block === "object" ? block[row.item.key] : null;
+      const sv = v == null ? "" : String(v).trim();
+      if (!sv) {
+        missingItems.push({ el: row.elKey, elLabel: row.elLabel, item: row.item.label });
+        continue;
+      }
+      (got[row.elKey] = got[row.elKey] || {})[row.item.key] = sv;
+    }
+    const gotRules = {};
+    for (const r of scenePickedRules(picked)) {
+      const v = rules[r.key];
+      const sv = v == null ? "" : String(v).trim();
+      if (!sv) {
+        missingItems.push({ el: "rules", elLabel: "推进规则", item: r.label });
+        continue;
+      }
+      gotRules[r.key] = sv;
+    }
+    let wantListTotal = 0;
+    for (const el2 of SCENE_ELEMENTS) {
+      if (!el2.list) continue;
+      const wants = sceneListOf(picked, el2.key);
+      if (!wants.length) continue;
+      wantListTotal += wants.length;
+      const rawEl = els[el2.key];
+      const raw2 = Array.isArray(rawEl) ? rawEl : rawEl && typeof rawEl === "object" ? [rawEl] : [];
+      const gots = [];
+      for (const row of raw2) {
+        if (!row || typeof row !== "object") continue;
+        const one = {};
+        for (const it of el2.items) {
+          const sv = row[it.key] == null ? "" : String(row[it.key]).trim();
+          if (sv) one[it.key] = sv;
+        }
+        gots.push(one);
+      }
+      if (gots.length < wants.length) {
+        missingItems.push({
+          el: el2.key,
+          elLabel: el2.label,
+          item: "缺 " + (wants.length - gots.length) + " 个（应 " + wants.length + " 个，实得 " + gots.length + " 个）"
+        });
+      }
+      wants.forEach((want, i) => {
+        const one = gots[i];
+        if (!one) return;
+        for (const it of el2.items) {
+          const filled = String(want[it.key] == null ? "" : want[it.key]).trim();
+          if (!filled) continue;
+          if (!one[it.key]) {
+            missingItems.push({
+              el: el2.key,
+              elLabel: el2.label,
+              item: "第 " + (i + 1) + " 个的「" + it.label + "」"
+            });
+          }
+        }
+      });
+      if (gots.length) got[el2.key] = gots;
+    }
+    if (missingItems.length) {
+      const names = missingItems.map((m) => m.elLabel + "·" + m.item);
+      const want = scenePickedList(picked).length + scenePickedRules(picked).length + wantListTotal;
+      problems.push("漏写了 " + missingItems.length + "/" + want + " 条：" + names.join("、"));
+    }
+    const scene = {
+      name: String(parsed.scene_name || "").trim(),
+      brief: String(parsed.scene_brief || "").trim(),
+      elements: got,
+      rules: gotRules
+    };
+    return { ok: problems.length === 0, scene, problems, missingItems };
+  }
+  function buildSceneEntryContent(scene, sceneName) {
+    const lines = [];
+    lines.push("【场景】" + String(sceneName || scene.name || "未命名场景"));
+    if (scene.brief) lines.push(scene.brief);
+    lines.push("");
+    for (const el2 of SCENE_ELEMENTS) {
+      const block = scene.elements && scene.elements[el2.key];
+      if (!block) continue;
+      if (el2.list) {
+        if (!Array.isArray(block) || !block.length) continue;
+        const titleIt = el2.items.find((it) => it.title) || el2.items[0];
+        lines.push("◆ " + el2.label);
+        block.forEach((obj, i) => {
+          if (!obj || typeof obj !== "object") return;
+          const head = String(obj[titleIt.key] || "").trim();
+          lines.push("· " + (head || "第 " + (i + 1) + " 个"));
+          for (const it of el2.items) {
+            if (it.key === titleIt.key) continue;
+            const v = obj[it.key];
+            if (!v) continue;
+            lines.push("  - " + it.label + "：" + v);
+          }
+        });
+        lines.push("");
+        continue;
+      }
+      if (!Object.keys(block).length) continue;
+      lines.push("◆ " + el2.label);
+      for (const it of el2.items) {
+        const v = block[it.key];
+        if (!v) continue;
+        lines.push("- " + it.label + "：" + v);
+      }
+      lines.push("");
+    }
+    const r = scene.rules || {};
+    if (r.timePace || r.worsen) {
+      lines.push("◆ 推进规则");
+      if (r.timePace) lines.push("- 时间节奏：" + r.timePace);
+      if (r.worsen) lines.push("- 恶化节奏：" + r.worsen);
+      lines.push("");
+    }
+    return lines.join("\n").trim();
+  }
+  function genSceneId() {
+    return "scn-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6);
+  }
+  function ensureSceneDrafts(meta) {
+    if (!meta.sceneDrafts || typeof meta.sceneDrafts !== "object") meta.sceneDrafts = {};
+    return meta.sceneDrafts;
+  }
+  async function createScene(opts) {
+    const o = opts || {};
+    const context = ctx();
+    if (!context) throw new Error("未取到酒馆上下文");
+    if (!context.chatId) throw new Error("请先打开一个对话");
+    const pick = pickWriteWorldBook();
+    if (!pick.book) throw new Error(pick.reason);
+    {
+      const blanks = sceneOptionalBlank(o.picked);
+      if (blanks.length) throw new Error("已勾选但未填写：" + blanks.join("、"));
+    }
+    const sceneName = String(o.name || "").trim() || sceneDefaultName();
+    const refText = await resolveNpcRefsOrThrow(o.picked);
+    setBusy(true, false, "生成中", "gen");
+    beginAbortableFlow();
+    try {
+      startProgress("正在生成场景");
+      step("准备提示词");
+      checkAbort("准备提示词");
+      beginWorldBookSession();
+      const ctxParts = await gatherContext(null, { eventName: sceneName });
+      checkAbort("读取完世界书与楼层");
+      step("组装最终 prompt");
+      const prompt = buildScenePrompt({
+        name: sceneName,
+        picked: o.picked,
+        worldBook: ctxParts.worldBook,
+        ctxText: buildOutlineContextText(ctxParts),
+        refText
+      });
+      const systemPrompt = buildSceneSystemPrompt();
+      step("请求模型");
+      const raw = await callModel(systemPrompt, prompt, "", null);
+      checkAbort("模型返回之后");
+      step("解析场景");
+      const res = parseScene(raw, o.picked);
+      if (!res.ok) {
+        const fatal = res.problems.filter((p) => !/^漏写了 /.test(p));
+        if (fatal.length) {
+          error("场景解析失败：" + res.problems.join("；"));
+          throw new Error("场景解析未通过：" + res.problems.join("；"));
+        }
+        warn("场景「" + (res.scene && res.scene.name || sceneName) + "」" + res.problems.join("；"));
+      }
+      const scene = res.scene;
+      if (!scene.name) scene.name = sceneName;
+      const missing = (res.missingItems || []).map((m) => m.elLabel + "·" + m.item);
+      const meta = getMeta();
+      const drafts = ensureSceneDrafts(meta);
+      const id = genSceneId();
+      drafts[id] = {
+        id,
+        kind: "single",
+        name: scene.name,
+        chatId: context.chatId,
+        worldBook: pick.book,
+        createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+        status: "draft",
+        picked: o.picked || {},
+        scene,
+        rawText: String(raw || ""),
+        // 勾了但模型没写出来的条目（空数组＝一条不缺），卡片上按它提示
+        missing
+      };
+      saveMetaNow();
+      log("已生成待选场景「" + scene.name + "」");
+      return drafts[id];
+    } finally {
+      setBusy(false, true, null, "gen");
+    }
+  }
+  function listSceneDrafts() {
+    const d = ensureSceneDrafts(getMeta());
+    return Object.values(d).filter((x) => x && x.status === "draft").sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  }
+  function listAdoptedScenes() {
+    const d = ensureSceneDrafts(getMeta());
+    return Object.values(d).filter((x) => x && x.status === "active").sort((a, b) => String(b.adoptedAt || b.createdAt).localeCompare(String(a.adoptedAt || a.createdAt)));
+  }
+  function getSceneDraft(id) {
+    return ensureSceneDrafts(getMeta())[id] || null;
+  }
+  function discardSceneDraft(id) {
+    const meta = getMeta();
+    const d = ensureSceneDrafts(meta);
+    const draft = d[id];
+    if (!draft) throw new Error("未找到该待选场景");
+    if (draft.status !== "draft") throw new Error("该场景已采用，请使用撤销");
+    const nm = draft.name || id;
+    delete d[id];
+    saveMetaNow();
+    log("已废弃待选场景「" + nm + "」");
+  }
+  async function revokeSceneDraft(id) {
+    const meta = getMeta();
+    const d = ensureSceneDrafts(meta);
+    const draft = d[id];
+    if (!draft) throw new Error("未找到该场景");
+    if (draft.status !== "active") throw new Error("该场景不处于已采用状态");
+    setBusy(true, false, "正在撤销…", "adopt");
+    try {
+      const book = draft.worldBook || pickWriteWorldBook().book;
+      const problems = [];
+      if (draft.sceneUid != null) {
+        try {
+          await deleteSceneEntry(book, draft.sceneUid, draft.sceneComment);
+        } catch (e) {
+          problems.push("场景条目：" + (e && e.message || e));
+        }
+      }
+      if (problems.length) {
+        error("撤销场景「" + draft.name + "」未完全成功：" + problems.join("；"));
+        throw new Error("部分条目未能删除：" + problems.join("；"));
+      }
+      const nm = draft.name;
+      delete d[id];
+      saveMetaNow();
+      log("已撤销场景「" + nm + "」");
+      toast("已从世界书删除。刷新页面（F5）后世界书面板才会同步", { ms: 9e3 });
+    } finally {
+      setBusy(false, true, null, "adopt");
+    }
+  }
+  async function adoptSceneDraft(id) {
+    const meta = getMeta();
+    const draft = ensureSceneDrafts(meta)[id];
+    if (!draft) throw new Error("未找到该待选场景");
+    if (draft.status !== "draft") throw new Error("该场景不处于待选状态");
+    setBusy(true, false, "正在写入世界书…", "adopt");
+    try {
+      const book = draft.worldBook || pickWriteWorldBook().book;
+      if (!book) throw new Error("无可写入的世界书");
+      const sceneComment = SCENE_PREFIX + draft.name + "｜chatId=" + draft.chatId;
+      const sceneContent = buildSceneEntryContent(draft.scene, draft.name);
+      const sceneRes = await upsertSceneEntry(book, sceneContent, sceneComment, draft.sceneUid);
+      draft.sceneUid = sceneRes.uid;
+      draft.sceneComment = sceneComment;
+      draft.status = "active";
+      draft.adoptedAt = (/* @__PURE__ */ new Date()).toISOString();
+      draft.floorBase = countFloors();
+      saveMetaNow();
+      log("已采用场景「" + draft.name + "」，条目 uid=" + sceneRes.uid);
+      toast("已写入世界书。查看或手动编辑世界书前请先刷新页面（F5）", { ms: 9e3 });
+      return draft;
+    } finally {
+      setBusy(false, true, null, "adopt");
+    }
+  }
+  function makeSceneEditBuf(draft) {
+    return {
+      name: String(draft.name || ""),
+      brief: String(draft.scene && draft.scene.brief || ""),
+      elements: JSON.parse(JSON.stringify(draft.scene && draft.scene.elements || {})),
+      rules: {
+        timePace: String(draft.scene && draft.scene.rules && draft.scene.rules.timePace || ""),
+        worsen: String(draft.scene && draft.scene.rules && draft.scene.rules.worsen || "")
+      }
+    };
+  }
+  function saveSceneEdit(id, buf) {
+    const meta = getMeta();
+    const d = ensureSceneDrafts(meta);
+    const draft = d[id];
+    if (!draft) throw new Error("未找到该待选场景");
+    if (draft.status !== "draft") throw new Error("仅可编辑待选场景；已采用者请先撤销再行修改");
+    const b = buf || {};
+    const name = String(b.name || "").trim();
+    if (!name) throw new Error("场景名不得为空");
+    const els = {};
+    for (const elDef of SCENE_ELEMENTS) {
+      const src = b.elements && b.elements[elDef.key];
+      if (!src) continue;
+      if (elDef.list) {
+        if (!Array.isArray(src)) continue;
+        const arr = [];
+        for (const row of src) {
+          if (!row || typeof row !== "object") continue;
+          const one = {};
+          for (const it of elDef.items) {
+            const v = String(row[it.key] == null ? "" : row[it.key]).trim();
+            if (v) one[it.key] = v;
+          }
+          if (Object.keys(one).length) arr.push(one);
+        }
+        if (arr.length) els[elDef.key] = arr;
+        continue;
+      }
+      const block = {};
+      for (const it of elDef.items) {
+        const v = String(src[it.key] == null ? "" : src[it.key]).trim();
+        if (v) block[it.key] = v;
+      }
+      if (Object.keys(block).length) els[elDef.key] = block;
+    }
+    draft.name = name;
+    draft.scene = {
+      name,
+      brief: String(b.brief || "").trim(),
+      elements: els,
+      rules: {
+        timePace: String(b.rules && b.rules.timePace || "").trim(),
+        worsen: String(b.rules && b.rules.worsen || "").trim()
+      }
+    };
+    saveMetaNow();
+    log("待选场景「" + name + "」已保存修改");
+    return draft;
   }
 
   // src/modes/npc-page.js
@@ -13621,733 +16064,6 @@ ${rawText}`);
     return wrap;
   }
 
-  // src/modes/scene.js
-  function sceneDefaultName(task) {
-    const req = String(taskFieldText(task && task.request) || "").trim();
-    if (!req) return "未命名场景";
-    return req.length > 20 ? req.slice(0, 20) + "…" : req;
-  }
-  function scenePickedList(picked) {
-    const p = picked && typeof picked === "object" ? picked : {};
-    const out = [];
-    for (const el2 of SCENE_ELEMENTS) {
-      if (el2.list) continue;
-      for (const it of el2.items) {
-        const k = el2.key + "." + it.key;
-        if (!Object.prototype.hasOwnProperty.call(p, k)) continue;
-        out.push({
-          elKey: el2.key,
-          elLabel: el2.label,
-          item: it,
-          text: String(p[k] == null ? "" : p[k]).trim()
-        });
-      }
-    }
-    return out;
-  }
-  function sceneListOf(picked, elKey) {
-    const p = picked && typeof picked === "object" ? picked : {};
-    const arr = p[elKey];
-    if (!Array.isArray(arr)) return [];
-    return arr.filter((o) => o && typeof o === "object");
-  }
-  function sceneObjectList(picked) {
-    return sceneListOf(picked, "npc");
-  }
-  function sceneOptionalBlank(picked) {
-    const out = [];
-    for (const el2 of SCENE_ELEMENTS) {
-      if (!el2.list) continue;
-      const arr = sceneListOf(picked, el2.key);
-      arr.forEach((row, i) => {
-        const ons = row && row.__on || {};
-        const titleIt = el2.items.find((it) => it.title) || el2.items[0];
-        const who = String(row && row[titleIt.key] || "").trim() || "第 " + (i + 1) + " 个";
-        for (const it of el2.items) {
-          if (it.optional !== true) continue;
-          if (ons[it.key] !== true) continue;
-          if (!String(row[it.key] || "").trim()) {
-            out.push(el2.label + "「" + who + "」的" + it.label);
-          }
-        }
-      });
-    }
-    return out;
-  }
-  function sceneObjectTitle(obj, idx, elDef) {
-    const titleKey = elDef && elDef.items ? (elDef.items.find((it) => it.title) || elDef.items[0] || {}).key || "who" : "who";
-    const who = String(obj && obj[titleKey] || "").trim();
-    if (!who) return "第 " + (idx + 1) + " 个";
-    return who.length > 24 ? who.slice(0, 24) + "…" : who;
-  }
-  function scenePickedByElement(picked) {
-    const grouped = {};
-    for (const row of scenePickedList(picked)) {
-      (grouped[row.elKey] = grouped[row.elKey] || []).push(row);
-    }
-    return grouped;
-  }
-  function scenePickedRules(picked) {
-    const p = picked && typeof picked === "object" ? picked : {};
-    const out = [];
-    for (const f of SCENE_RULE_FIELDS) {
-      const k = "rules." + f.key;
-      if (!Object.prototype.hasOwnProperty.call(p, k)) continue;
-      out.push({ ...f, text: String(p[k] == null ? "" : p[k]).trim() });
-    }
-    return out;
-  }
-  function buildSceneSystemPrompt() {
-    return [
-      "你是跑团主持人的助手，负责把一处「场景」记述清楚，供后续撰写正文使用。",
-      "",
-      "本文件只描写世界本身的样貌：有哪些事物、可由谁接触、在何种条件下会发生何种变化。",
-      "本文件**不安排主角**——不写主角先做什么、如何行动、应达成什么。",
-      "主角的行动由玩家自行决定，此处只将世界如实呈现。",
-      "",
-      "输出必须为 YAML。除 YAML 外不输出任何说明文字，亦不加代码块标记以外的内容。",
-      "只使用给定之键，不得自增；某项若无内容，则填写空字符串，不得虚构。",
-      // 2026-12-11：原先这里没接生成需求，于是「用词以世界书里出现过的为准」那条默认规则
-      // 在场景模式里根本没生效，模型自己造词（真机出现过「几串铜钱与一枚银币」）。
-      // 单事件与链骨架两处都接了，场景不能漏。
-      ...buildRequirementLines()
-    ].join("\n");
-  }
-  function buildScenePrompt(opts) {
-    const o = opts || {};
-    const lines = [];
-    lines.push("【要做的事】");
-    lines.push("写一处场景：" + String(o.name || "未命名场景"));
-    lines.push("");
-    if (o.task && !taskIsBlank(o.task)) {
-      lines.push("【任务（用户填写，原样采用）】");
-      for (const f of TASK_FIELDS) {
-        const v = taskFieldText(o.task[f.key]);
-        if (v) lines.push("- " + f.label + "：" + v);
-      }
-      lines.push("");
-      lines.push("任务所记为「此事须办成什么」，非主角之行动步骤。撰写场景时仅据此判断此处应有哪些事物，不得将其改写为主角当行之流程。");
-      lines.push("");
-    }
-    const grouped = scenePickedByElement(o.picked);
-    const lists = {};
-    for (const el2 of SCENE_ELEMENTS) {
-      if (!el2.list) continue;
-      const arr = sceneListOf(o.picked, el2.key);
-      if (arr.length) lists[el2.key] = arr;
-    }
-    const elKeys = Object.keys(grouped).concat(Object.keys(lists));
-    if (!elKeys.length) {
-      lines.push("【须写之内容】");
-      lines.push("（本次未勾选任何要素。仅需撰写一处最基本的场景描述，不得自行增补其他项。）");
-      lines.push("");
-    } else {
-      lines.push("【须写之内容：仅限下列各项，其余一律不得出现】");
-      lines.push("标注「已给定」者，系用户亲笔所写。撰写时以其所写为准，并补足为可被看见的具体描述：数量、质地、位置、状态皆须写到眼前可辨的程度，措辞另行拟定。其本意保持不变，详略由你补全。用户写下「少量」「数具」「若干」一类含糊数目者，须据此推定一个具体件数。");
-      lines.push("未标注者，依其后所附说明自行撰写。");
-      for (const el2 of SCENE_ELEMENTS) {
-        if (el2.list) continue;
-        const rows = grouped[el2.key];
-        if (!rows || !rows.length) continue;
-        lines.push("");
-        lines.push("◆ " + el2.label);
-        for (const row of rows) {
-          if (row.text) {
-            lines.push("- " + row.item.label + "（已给定）：" + row.text);
-          } else {
-            lines.push("- " + row.item.label + "：" + row.item.hint);
-          }
-        }
-      }
-      for (const el2 of SCENE_ELEMENTS) {
-        if (!el2.list) continue;
-        const arr = lists[el2.key];
-        if (!arr || !arr.length) continue;
-        lines.push("");
-        lines.push("◆ " + el2.label + "（列表）");
-        lines.push("  下面列出的，须按同样的顺序与条数写回；未列出者不得增补，也不得几个并作一段。");
-        arr.forEach((obj, i) => {
-          const titleIt = el2.items.find((it) => it.title) || el2.items[0];
-          const refNames = (Array.isArray(obj.__refs) ? obj.__refs : []).map((r) => String(r && r.name || "")).filter(Boolean).join("、");
-          const who = String(obj[titleIt.key] || "").trim() || refNames || "第 " + (i + 1) + " 个";
-          lines.push("  " + who + "：");
-          if (refNames) {
-            const REF_KEEP = ["where", "doing", "know"];
-            let any = false;
-            for (const it of el2.items) {
-              if (REF_KEEP.indexOf(it.key) < 0) continue;
-              const v = String(obj[it.key] == null ? "" : obj[it.key]).trim();
-              any = true;
-              if (v) {
-                lines.push("    - " + it.label + "（已给定）：" + v);
-              } else {
-                lines.push("    - " + it.label + "：" + it.hint + "（未给定：依其身份与本场景处境作合理延伸，须与其取向、状态相容，并与其在档案中的记载一致）");
-              }
-            }
-            if (any) {
-              lines.push("    - 是谁、反应规则：见下文「引用角色」一段，本处不另撰。");
-            }
-            return;
-          }
-          for (const it of el2.items) {
-            const ons = obj.__on || {};
-            if (it.optional === true && ons[it.key] !== true) continue;
-            const v = String(obj[it.key] == null ? "" : obj[it.key]).trim();
-            if (v) {
-              lines.push("    - " + it.label + "（已给定）：" + v);
-            } else {
-              lines.push("    - " + it.label + "：" + it.hint);
-            }
-          }
-        });
-      }
-      lines.push("");
-      lines.push("未列出之项不得撰写，亦不必为充篇幅而补写「此处无某某」。");
-      lines.push("");
-    }
-    const rulePicked = scenePickedRules(o.picked);
-    if (rulePicked.length) {
-      lines.push("【推进规则】");
-      lines.push("标注「已给定」者，系用户亲笔所写。撰写时以其所写为准，补足为可据以行动的具体描述，本意保持不变。");
-      for (const r of rulePicked) {
-        if (r.text) {
-          lines.push("- " + r.key + "：" + r.label + "（已给定）：" + r.text);
-        } else {
-          lines.push("- " + r.key + "：" + r.label + "——" + r.hint);
-        }
-      }
-      lines.push("此项所述者为「此后将如何」，非剧本。写清触发条件即可，不得铺陈为一段叙事。");
-      lines.push("");
-    }
-    if (o.refText) {
-      lines.push(buildNpcRefsBlock(o.refText));
-      lines.push("");
-    }
-    lines.push("【输出格式】");
-    lines.push("顶层仅写下列诸键：");
-    lines.push("  scene_name: 场景名");
-    lines.push("  scene_brief: 以一至二句说明此处为何地");
-    lines.push("  elements:");
-    lines.push("    <要素键>:");
-    lines.push("      <小条键>: 内容");
-    lines.push("    <列表型要素键>:              # 每个条目一个「- 」，键为该要素规定的那组");
-    lines.push("      - <首条键>: …");
-    lines.push("  rules:");
-    lines.push("    timePace: 时间节奏");
-    lines.push("    worsen: 恶化节奏");
-    lines.push("");
-    lines.push("elements 之下仅列已勾选之要素与小条。可用之键如下：");
-    if (!elKeys.length) {
-      lines.push("  （本次未勾选任何要素，elements 留空即可）");
-    } else {
-      for (const el2 of SCENE_ELEMENTS) {
-        if (el2.list) {
-          const arr = lists[el2.key];
-          if (arr && arr.length) {
-            lines.push("  " + el2.key + "（" + el2.label + "）：列表，须写 " + arr.length + " 个条目，键为 " + el2.items.map((it) => it.key).join("、"));
-          }
-          continue;
-        }
-        const rows = grouped[el2.key];
-        if (!rows || !rows.length) continue;
-        lines.push("  " + el2.key + "（" + el2.label + "）：" + rows.map((r) => r.item.key).join("、"));
-      }
-    }
-    lines.push("");
-    lines.push("示例（仅为格式示范，键是你这次勾的那几个，值须照其本义撰写）：");
-    lines.push("  scene_name: 某某地");
-    lines.push("  scene_brief: 一句话交代此处为何地。");
-    lines.push("  elements:");
-    {
-      let wrote = false;
-      for (const el2 of SCENE_ELEMENTS) {
-        if (el2.list) continue;
-        const rows = grouped[el2.key];
-        if (!rows || !rows.length) continue;
-        lines.push("    " + el2.key + ":");
-        for (const row of rows) {
-          lines.push("      " + row.item.key + ": 此处撰写「" + row.item.label + "」一项的内容");
-        }
-        wrote = true;
-      }
-      for (const el2 of SCENE_ELEMENTS) {
-        if (!el2.list) continue;
-        const arr = lists[el2.key];
-        if (!arr || !arr.length) continue;
-        const titleIt = el2.items.find((it) => it.title) || el2.items[0];
-        lines.push("    " + el2.key + ":");
-        arr.forEach((obj, i) => {
-          const who = sceneObjectTitle(obj, i, el2);
-          lines.push("      - " + titleIt.key + ": 此处写「" + who + "」的身份或名称");
-          for (const it of el2.items) {
-            if (it.key === titleIt.key) continue;
-            const ons = obj.__on || {};
-            if (it.optional === true && ons[it.key] !== true) continue;
-            lines.push("        " + it.key + ": 此处撰写「" + who + "」的" + it.label);
-          }
-        });
-        wrote = true;
-      }
-      if (!wrote) lines.push("    （留空）");
-    }
-    lines.push("  rules:");
-    lines.push("    timePace: 何时将向前推进一步");
-    lines.push("    worsen: 何种条件下将转为不利");
-    lines.push("");
-    lines.push("每个键只写它那一栏要求的內容。上面已经逐条写明各栏要什么，不要把某一栏的内容写到另一栏名下，也不要拿一栏去代替另一栏。");
-    lines.push("");
-    if (o.worldBook) {
-      lines.push("【世界设定（供参照，不得照抄）】");
-      lines.push(String(o.worldBook).slice(0, 16e3));
-      lines.push("");
-    }
-    if (o.ctxText) {
-      lines.push("【近期剧情（供参照）】");
-      lines.push(String(o.ctxText).slice(0, 16e3));
-      lines.push("");
-    }
-    lines.push("现仅输出 YAML。");
-    return lines.join("\n");
-  }
-  function parseScene(raw, picked) {
-    const problems = [];
-    let text = String(raw || "").trim();
-    if (!text) return { ok: false, scene: null, problems: ["模型返回了空内容"] };
-    const fence = text.match(/```(?:ya?ml)?\s*([\s\S]*?)```/i);
-    if (fence) text = fence[1].trim();
-    const upstream = text.match(/Got response status (4\d\d|5\d\d)[^\n]*/);
-    if (upstream) {
-      return { ok: false, scene: null, problems: ["上游接口报错：" + upstream[0].slice(0, 80)] };
-    }
-    let parsed;
-    try {
-      parsed = parseSimpleYaml(text);
-    } catch (e) {
-      return { ok: false, scene: null, problems: ["YAML 解析失败：" + (e && e.message || e)] };
-    }
-    if (!parsed || typeof parsed !== "object") {
-      return { ok: false, scene: null, problems: ["YAML 解析结果不是对象"] };
-    }
-    const els = parsed.elements && typeof parsed.elements === "object" ? parsed.elements : {};
-    const rules = parsed.rules && typeof parsed.rules === "object" ? parsed.rules : {};
-    const got = {};
-    const missingItems = [];
-    for (const row of scenePickedList(picked)) {
-      const block = els[row.elKey];
-      const v = block && typeof block === "object" ? block[row.item.key] : null;
-      const sv = v == null ? "" : String(v).trim();
-      if (!sv) {
-        missingItems.push({ el: row.elKey, elLabel: row.elLabel, item: row.item.label });
-        continue;
-      }
-      (got[row.elKey] = got[row.elKey] || {})[row.item.key] = sv;
-    }
-    const gotRules = {};
-    for (const r of scenePickedRules(picked)) {
-      const v = rules[r.key];
-      const sv = v == null ? "" : String(v).trim();
-      if (!sv) {
-        missingItems.push({ el: "rules", elLabel: "推进规则", item: r.label });
-        continue;
-      }
-      gotRules[r.key] = sv;
-    }
-    let wantListTotal = 0;
-    for (const el2 of SCENE_ELEMENTS) {
-      if (!el2.list) continue;
-      const wants = sceneListOf(picked, el2.key);
-      if (!wants.length) continue;
-      wantListTotal += wants.length;
-      const rawEl = els[el2.key];
-      const raw2 = Array.isArray(rawEl) ? rawEl : rawEl && typeof rawEl === "object" ? [rawEl] : [];
-      const gots = [];
-      for (const row of raw2) {
-        if (!row || typeof row !== "object") continue;
-        const one = {};
-        for (const it of el2.items) {
-          const sv = row[it.key] == null ? "" : String(row[it.key]).trim();
-          if (sv) one[it.key] = sv;
-        }
-        gots.push(one);
-      }
-      if (gots.length < wants.length) {
-        missingItems.push({
-          el: el2.key,
-          elLabel: el2.label,
-          item: "缺 " + (wants.length - gots.length) + " 个（应 " + wants.length + " 个，实得 " + gots.length + " 个）"
-        });
-      }
-      wants.forEach((want, i) => {
-        const one = gots[i];
-        if (!one) return;
-        for (const it of el2.items) {
-          const filled = String(want[it.key] == null ? "" : want[it.key]).trim();
-          if (!filled) continue;
-          if (!one[it.key]) {
-            missingItems.push({
-              el: el2.key,
-              elLabel: el2.label,
-              item: "第 " + (i + 1) + " 个的「" + it.label + "」"
-            });
-          }
-        }
-      });
-      if (gots.length) got[el2.key] = gots;
-    }
-    if (missingItems.length) {
-      const names = missingItems.map((m) => m.elLabel + "·" + m.item);
-      const want = scenePickedList(picked).length + scenePickedRules(picked).length + wantListTotal;
-      problems.push("漏写了 " + missingItems.length + "/" + want + " 条：" + names.join("、"));
-    }
-    const scene = {
-      name: String(parsed.scene_name || "").trim(),
-      brief: String(parsed.scene_brief || "").trim(),
-      elements: got,
-      rules: gotRules
-    };
-    return { ok: problems.length === 0, scene, problems, missingItems };
-  }
-  function buildSceneEntryContent(task, scene, sceneName) {
-    const lines = [];
-    lines.push("【场景】" + String(sceneName || scene.name || "未命名场景"));
-    if (scene.brief) lines.push(scene.brief);
-    lines.push("");
-    if (task && !taskIsBlank(task)) {
-      const req = taskFieldText(task.request);
-      const ch = taskFieldText(task.channel);
-      if (req) lines.push("这里的任务：" + req + (ch ? "（" + ch + "）" : ""));
-      const tn = String(scene.taskName || "").trim();
-      if (tn) lines.push("任务本身的条目见「" + tn + "」。");
-      lines.push("");
-    }
-    for (const el2 of SCENE_ELEMENTS) {
-      const block = scene.elements && scene.elements[el2.key];
-      if (!block) continue;
-      if (el2.list) {
-        if (!Array.isArray(block) || !block.length) continue;
-        const titleIt = el2.items.find((it) => it.title) || el2.items[0];
-        lines.push("◆ " + el2.label);
-        block.forEach((obj, i) => {
-          if (!obj || typeof obj !== "object") return;
-          const head = String(obj[titleIt.key] || "").trim();
-          lines.push("· " + (head || "第 " + (i + 1) + " 个"));
-          for (const it of el2.items) {
-            if (it.key === titleIt.key) continue;
-            const v = obj[it.key];
-            if (!v) continue;
-            lines.push("  - " + it.label + "：" + v);
-          }
-        });
-        lines.push("");
-        continue;
-      }
-      if (!Object.keys(block).length) continue;
-      lines.push("◆ " + el2.label);
-      for (const it of el2.items) {
-        const v = block[it.key];
-        if (!v) continue;
-        lines.push("- " + it.label + "：" + v);
-      }
-      lines.push("");
-    }
-    const r = scene.rules || {};
-    if (r.timePace || r.worsen) {
-      lines.push("◆ 推进规则");
-      if (r.timePace) lines.push("- 时间节奏：" + r.timePace);
-      if (r.worsen) lines.push("- 恶化节奏：" + r.worsen);
-      lines.push("");
-    }
-    return lines.join("\n").trim();
-  }
-  function buildTaskEntryContent(task, taskName) {
-    const lines = [];
-    lines.push("【任务】" + String(taskName || "未命名任务"));
-    lines.push("");
-    for (const f of TASK_FIELDS) {
-      const v = taskFieldText(task && task[f.key]);
-      if (v) lines.push("- " + f.label + "：" + v);
-    }
-    return lines.join("\n").trim();
-  }
-  function genSceneId() {
-    return "scn-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6);
-  }
-  function ensureSceneDrafts(meta) {
-    if (!meta.sceneDrafts || typeof meta.sceneDrafts !== "object") meta.sceneDrafts = {};
-    return meta.sceneDrafts;
-  }
-  async function createScene(opts) {
-    const o = opts || {};
-    const context = ctx();
-    if (!context) throw new Error("未取到酒馆上下文");
-    if (!context.chatId) throw new Error("请先打开一个对话");
-    const pick = pickWriteWorldBook();
-    if (!pick.book) throw new Error(pick.reason);
-    if (o.task && !taskIsBlank(o.task)) {
-      const miss = taskMissingRequired(o.task);
-      if (miss.length) throw new Error("任务尚缺必填项：" + miss.join("、"));
-    }
-    {
-      const blanks = sceneOptionalBlank(o.picked);
-      if (blanks.length) throw new Error("已勾选但未填写：" + blanks.join("、"));
-    }
-    const sceneName = String(o.name || "").trim() || sceneDefaultName(o.task);
-    const taskName = String(o.task && o.task.taskName || "").trim() || sceneName + "·任务";
-    const refText = await resolveNpcRefsOrThrow(o.picked);
-    setBusy(true, false, "生成中", "gen");
-    beginAbortableFlow();
-    try {
-      startProgress("正在生成场景");
-      step("准备提示词");
-      checkAbort("准备提示词");
-      beginWorldBookSession();
-      const ctxParts = await gatherContext(null, { eventName: sceneName });
-      checkAbort("读取完世界书与楼层");
-      step("组装最终 prompt");
-      const prompt = buildScenePrompt({
-        name: sceneName,
-        task: o.task,
-        picked: o.picked,
-        worldBook: ctxParts.worldBook,
-        ctxText: buildOutlineContextText(ctxParts),
-        refText
-      });
-      const systemPrompt = buildSceneSystemPrompt();
-      step("请求模型");
-      const raw = await callModel(systemPrompt, prompt, "", null);
-      checkAbort("模型返回之后");
-      step("解析场景");
-      const res = parseScene(raw, o.picked);
-      if (!res.ok) {
-        const fatal = res.problems.filter((p) => !/^漏写了 /.test(p));
-        if (fatal.length) {
-          error("场景解析失败：" + res.problems.join("；"));
-          throw new Error("场景解析未通过：" + res.problems.join("；"));
-        }
-        warn("场景「" + (res.scene && res.scene.name || sceneName) + "」" + res.problems.join("；"));
-      }
-      const scene = res.scene;
-      if (!scene.name) scene.name = sceneName;
-      scene.taskName = taskName;
-      const missing = (res.missingItems || []).map((m) => m.elLabel + "·" + m.item);
-      const meta = getMeta();
-      const drafts = ensureSceneDrafts(meta);
-      const id = genSceneId();
-      drafts[id] = {
-        id,
-        kind: "single",
-        name: scene.name,
-        taskName,
-        chatId: context.chatId,
-        worldBook: pick.book,
-        createdAt: (/* @__PURE__ */ new Date()).toISOString(),
-        status: "draft",
-        // 2026-12-15：记住任务来源，待选任务编辑保存后同步本稿的 task 快照与名称。
-        taskRefId: String(o.taskRefId || ""),
-        task: o.task || {},
-        picked: o.picked || {},
-        scene,
-        rawText: String(raw || ""),
-        // 勾了但模型没写出来的条目（空数组＝一条不缺），卡片上按它提示
-        missing
-      };
-      saveMetaNow();
-      log("已生成待选场景「" + scene.name + "」");
-      return drafts[id];
-    } finally {
-      setBusy(false, true, null, "gen");
-    }
-  }
-  function listSceneDrafts() {
-    const d = ensureSceneDrafts(getMeta());
-    return Object.values(d).filter((x) => x && x.status === "draft").sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-  }
-  function listAdoptedScenes() {
-    const d = ensureSceneDrafts(getMeta());
-    return Object.values(d).filter((x) => x && x.status === "active").sort((a, b) => String(b.adoptedAt || b.createdAt).localeCompare(String(a.adoptedAt || a.createdAt)));
-  }
-  function getSceneDraft(id) {
-    return ensureSceneDrafts(getMeta())[id] || null;
-  }
-  function discardSceneDraft(id) {
-    const meta = getMeta();
-    const d = ensureSceneDrafts(meta);
-    const draft = d[id];
-    if (!draft) throw new Error("未找到该待选场景");
-    if (draft.status !== "draft") throw new Error("该场景已采用，请使用撤销");
-    const nm = draft.name || id;
-    delete d[id];
-    saveMetaNow();
-    log("已废弃待选场景「" + nm + "」");
-  }
-  async function revokeSceneDraft(id) {
-    const meta = getMeta();
-    const d = ensureSceneDrafts(meta);
-    const draft = d[id];
-    if (!draft) throw new Error("未找到该场景");
-    if (draft.status !== "active") throw new Error("该场景不处于已采用状态");
-    setBusy(true, false, "正在撤销…", "adopt");
-    try {
-      const book = draft.worldBook || pickWriteWorldBook().book;
-      const problems = [];
-      if (draft.sceneUid != null) {
-        try {
-          await deleteSceneEntry(book, draft.sceneUid, draft.sceneComment);
-        } catch (e) {
-          problems.push("场景条目：" + (e && e.message || e));
-        }
-      }
-      const others = sceneChainSiblings(draft);
-      const ownsTask = sceneOwnsTaskEntry(draft, others);
-      let deletedTask = false;
-      if (ownsTask && draft.taskUid != null) {
-        try {
-          await deleteSceneEntry(book, draft.taskUid, draft.taskComment);
-          deletedTask = true;
-        } catch (e) {
-          problems.push("任务条目：" + (e && e.message || e));
-        }
-      } else if (!ownsTask) {
-        debug("场景链「" + draft.chainId + "」还有别的场景在用，任务条目保留");
-      }
-      if (problems.length) {
-        error("撤销场景「" + draft.name + "」未完全成功：" + problems.join("；"));
-        throw new Error("部分条目未能删除：" + problems.join("；"));
-      }
-      const nm = draft.name;
-      delete d[id];
-      saveMetaNow();
-      log("已撤销场景「" + nm + "」，" + (deletedTask ? "场景与任务条目均已删除" : "已删除场景条目，任务条目保留"));
-      toast("已从世界书删除。刷新页面（F5）后世界书面板才会同步", { ms: 9e3 });
-    } finally {
-      setBusy(false, true, null, "adopt");
-    }
-  }
-  function sceneChainSiblings(draft) {
-    const cid = draft && draft.chainId;
-    if (!cid) return [];
-    const d = ensureSceneDrafts(getMeta());
-    return Object.values(d).filter((x) => x && x !== draft && x.chainId === cid);
-  }
-  function sceneOwnsTaskEntry(draft, others) {
-    if (!draft.chainId) return true;
-    return !(others || []).some((x) => x.status === "active");
-  }
-  async function adoptSceneDraft(id) {
-    const meta = getMeta();
-    const draft = ensureSceneDrafts(meta)[id];
-    if (!draft) throw new Error("未找到该待选场景");
-    if (draft.status !== "draft") throw new Error("该场景不处于待选状态");
-    setBusy(true, false, "正在写入世界书…", "adopt");
-    try {
-      const book = draft.worldBook || pickWriteWorldBook().book;
-      if (!book) throw new Error("无可写入的世界书");
-      const taskComment = TASK_PREFIX + draft.taskName + "｜chatId=" + draft.chatId;
-      const sceneComment = SCENE_PREFIX + draft.name + "｜chatId=" + draft.chatId;
-      const others = sceneChainSiblings(draft);
-      const ownsTask = sceneOwnsTaskEntry(draft, others);
-      let taskRes = null;
-      if (ownsTask) {
-        const taskContent = buildTaskEntryContent(draft.task, draft.taskName) + "\n\n对应场景：" + draft.name;
-        taskRes = await upsertSceneEntry(book, taskContent, taskComment, draft.taskUid);
-      } else {
-        debug("场景链「" + draft.chainId + "」已有场景在先，本次不重写任务条目");
-      }
-      const sceneContent = buildSceneEntryContent(draft.task, draft.scene, draft.name) + "\n\n对应任务：" + draft.taskName;
-      const sceneRes = await upsertSceneEntry(book, sceneContent, sceneComment, draft.sceneUid);
-      if (taskRes) draft.taskUid = taskRes.uid;
-      draft.sceneUid = sceneRes.uid;
-      draft.taskComment = taskComment;
-      draft.sceneComment = sceneComment;
-      draft.status = "active";
-      draft.adoptedAt = (/* @__PURE__ */ new Date()).toISOString();
-      draft.floorBase = countFloors();
-      saveMetaNow();
-      log("已采用场景「" + draft.name + "」，条目 uid=" + sceneRes.uid + (taskRes ? "（任务条目 uid=" + taskRes.uid + "）" : "（任务条目已在书里，未重写）"));
-      toast("已写入世界书。查看或手动编辑世界书前请先刷新页面（F5）", { ms: 9e3 });
-      return draft;
-    } finally {
-      setBusy(false, true, null, "adopt");
-    }
-  }
-  function makeSceneEditBuf(draft) {
-    return {
-      name: String(draft.name || ""),
-      brief: String(draft.scene && draft.scene.brief || ""),
-      elements: JSON.parse(JSON.stringify(draft.scene && draft.scene.elements || {})),
-      rules: {
-        timePace: String(draft.scene && draft.scene.rules && draft.scene.rules.timePace || ""),
-        worsen: String(draft.scene && draft.scene.rules && draft.scene.rules.worsen || "")
-      },
-      task: (() => {
-        const t = {};
-        for (const f of TASK_FIELDS) t[f.key] = String(taskFieldText(draft.task && draft.task[f.key]) || "");
-        return t;
-      })()
-    };
-  }
-  function saveSceneEdit(id, buf) {
-    const meta = getMeta();
-    const d = ensureSceneDrafts(meta);
-    const draft = d[id];
-    if (!draft) throw new Error("未找到该待选场景");
-    if (draft.status !== "draft") throw new Error("仅可编辑待选场景；已采用者请先撤销再行修改");
-    const b = buf || {};
-    const name = String(b.name || "").trim();
-    if (!name) throw new Error("场景名不得为空");
-    const els = {};
-    for (const elDef of SCENE_ELEMENTS) {
-      const src = b.elements && b.elements[elDef.key];
-      if (!src) continue;
-      if (elDef.list) {
-        if (!Array.isArray(src)) continue;
-        const arr = [];
-        for (const row of src) {
-          if (!row || typeof row !== "object") continue;
-          const one = {};
-          for (const it of elDef.items) {
-            const v = String(row[it.key] == null ? "" : row[it.key]).trim();
-            if (v) one[it.key] = v;
-          }
-          if (Object.keys(one).length) arr.push(one);
-        }
-        if (arr.length) els[elDef.key] = arr;
-        continue;
-      }
-      const block = {};
-      for (const it of elDef.items) {
-        const v = String(src[it.key] == null ? "" : src[it.key]).trim();
-        if (v) block[it.key] = v;
-      }
-      if (Object.keys(block).length) els[elDef.key] = block;
-    }
-    const task = {};
-    for (const f of TASK_FIELDS) {
-      const v = String(b.task && b.task[f.key] || "").trim();
-      if (v) task[f.key] = v;
-    }
-    if (!taskIsBlank(task)) {
-      const miss = taskMissingRequired(task);
-      if (miss.length) throw new Error("任务尚缺必填项：" + miss.join("、"));
-    }
-    draft.name = name;
-    draft.taskName = draft.taskName || name + "·任务";
-    draft.scene = {
-      name,
-      brief: String(b.brief || "").trim(),
-      elements: els,
-      rules: {
-        timePace: String(b.rules && b.rules.timePace || "").trim(),
-        worsen: String(b.rules && b.rules.worsen || "").trim()
-      },
-      taskName: draft.taskName
-    };
-    draft.task = task;
-    saveMetaNow();
-    log("待选场景「" + name + "」已保存修改");
-    return draft;
-  }
-
   // src/modes/task.js
   function ensureTaskDrafts(meta) {
     const m = meta || getMeta();
@@ -14362,6 +16078,12 @@ ${rawText}`);
     const d = ensureTaskDrafts();
     if (!d) return [];
     return Object.values(d).filter((x) => x && typeof x === "object").sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+  }
+  function listDraftTasks() {
+    return listTasks().filter((t) => t.status === "draft");
+  }
+  function listAdoptedTasks() {
+    return listTasks().filter((t) => t.status === "active");
   }
   function getTask(id) {
     const d = ensureTaskDrafts();
@@ -14382,6 +16104,8 @@ ${rawText}`);
     const fields = taskFieldsOf(o.fields || {});
     const name = String(o.name || "").trim();
     if (!name) throw new Error("任务名必填：起一个能认出它的短名");
+    const missing = taskMissingRequired(fields);
+    if (missing.length) throw new Error("任务尚缺必填项：" + missing.join("、"));
     const meta = getMeta();
     const d = ensureTaskDrafts(meta);
     if (!d) throw new Error("未取到聊天存档，无法保存待选任务");
@@ -14394,78 +16118,82 @@ ${rawText}`);
       // 引用的名字已经写进 fields.client，这里只留出处，不参与生成。
       clientRefs: Array.isArray(o.clientRefs) ? o.clientRefs.slice() : [],
       createdAt: (/* @__PURE__ */ new Date()).toISOString(),
-      chatId: ctx() && ctx().chatId || ""
+      chatId: ctx() && ctx().chatId || "",
+      status: "draft"
     };
     saveMetaNow();
     log("已收下待选任务「" + name + "」：" + Object.keys(fields).length + " 项");
     return d[id];
   }
-  function saveTask(id, patch) {
-    reconcileLegacySceneTaskRefs();
+  async function saveTask(id, patch) {
     const d = ensureTaskDrafts();
     const t = d && d[id];
     if (!t) throw new Error("未找到该待选任务");
     const p = patch || {};
-    if (p.name != null) {
-      const nm = String(p.name).trim();
-      if (!nm) throw new Error("任务名不得为空");
-      t.name = nm;
+    const nextName = p.name != null ? String(p.name).trim() : String(t.name || "").trim();
+    if (!nextName) throw new Error("任务名不得为空");
+    const nextFields = p.fields && typeof p.fields === "object" ? taskFieldsOf(p.fields) : taskFieldsOf(t.fields || {});
+    const missing = taskMissingRequired(nextFields);
+    if (missing.length) throw new Error("任务尚缺必填项：" + missing.join("、"));
+    if (t.status === "active") {
+      if (S.busy) throw new Error("当前有操作正在进行，请稍后再试");
+      setBusy(true, false, "正在保存任务…", "adopt");
+      try {
+        const book = t.worldBook || pickWriteWorldBook().book;
+        if (!book) throw new Error("无可写入的世界书");
+        const chatId = String(t.chatId || ctx() && ctx().chatId || "");
+        const comment = TASK_PREFIX + nextName + "｜chatId=" + chatId;
+        const content = buildTaskEntryContent(nextFields, nextName);
+        let res;
+        try {
+          res = await upsertSceneEntry(book, content, comment, t.entryUid, {
+            expectedComment: t.entryComment || ""
+          });
+        } catch (e) {
+          if (e && e.written && e.uid != null) {
+            t.entryUid = e.uid;
+            t.entryComment = comment;
+            t.worldBook = book;
+            t.name = nextName;
+            t.fields = nextFields;
+            t.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+            saveMetaNow();
+            error("已采用任务「" + nextName + "」的条目已写入（uid=" + e.uid + "）但校验未通过，已记账避免重复写入");
+          }
+          throw e;
+        }
+        t.entryUid = res.uid;
+        t.entryComment = comment;
+        t.worldBook = book;
+        t.name = nextName;
+        t.fields = nextFields;
+        t.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+        saveMetaNow();
+        log("已保存已采用任务「" + t.name + "」，同步更新世界书条目");
+        if (!res.wasUpdate) {
+          toast("原任务条目已不存在或编号已变化，已按新增写回并更新记录，请核对世界书。", { ms: 9e3 });
+        }
+        return t;
+      } finally {
+        setBusy(false, true, null, "adopt");
+      }
     }
-    if (p.fields && typeof p.fields === "object") t.fields = taskFieldsOf(p.fields);
+    t.name = nextName;
+    t.fields = nextFields;
     t.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-    const synced = syncTaskToPendingScenes(id);
     saveMetaNow();
-    log("已保存待选任务「" + t.name + "」" + (synced ? "，同步 " + synced + " 个待选场景的任务快照" : ""));
+    log("已保存待选任务「" + t.name + "」");
     return t;
   }
-  function taskSnapshotForScene(t) {
-    if (!t) return {};
-    return Object.assign({}, taskFieldsOf(t.fields || {}), { taskName: t.name });
-  }
-  function reconcileLegacySceneTaskRefs() {
-    const meta = getMeta();
-    const drafts = meta && meta.sceneDrafts;
-    const tasks = listTasks();
-    if (!drafts || !tasks.length) return 0;
-    let linked = 0;
-    for (const d of Object.values(drafts)) {
-      if (!d || d.status !== "draft" || d.taskRefId || taskIsBlank(d.task)) continue;
-      const snap = d.task || {};
-      const scored = tasks.map((t) => {
-        let same = 0;
-        for (const f of TASK_FIELDS) {
-          const a = String(taskFieldText(snap[f.key])).trim();
-          const b = String(taskFieldText(t.fields && t.fields[f.key])).trim();
-          if (a && b && a === b) same++;
-        }
-        return { t, same };
-      }).sort((a, b) => b.same - a.same);
-      const best = scored[0];
-      const second = scored[1];
-      if (!best || best.same < 2) continue;
-      if (second && second.same === best.same) continue;
-      d.taskRefId = best.t.id;
-      d.task = taskSnapshotForScene(best.t);
-      d.taskName = best.t.name;
-      if (d.scene && typeof d.scene === "object") d.scene.taskName = best.t.name;
-      linked++;
+  function buildTaskEntryContent(task, taskName) {
+    const lines = [];
+    lines.push("【任务】" + String(taskName || "未命名任务"));
+    lines.push("");
+    for (const f of TASK_FIELDS) {
+      const v = taskFieldText(task && task[f.key]);
+      if (v) lines.push("- " + f.label + "：" + v);
     }
-    return linked;
-  }
-  function syncTaskToPendingScenes(id) {
-    const t = getTask(id);
-    const meta = getMeta();
-    const drafts = meta && meta.sceneDrafts;
-    if (!t || !drafts) return 0;
-    let synced = 0;
-    for (const d of Object.values(drafts)) {
-      if (!d || d.status !== "draft" || d.taskRefId !== id) continue;
-      d.task = taskSnapshotForScene(t);
-      d.taskName = t.name;
-      if (d.scene && typeof d.scene === "object") d.scene.taskName = t.name;
-      synced++;
-    }
-    return synced;
+    return lines.join("\n").trim();
   }
   function renameTask(id, name) {
     return saveTask(id, { name });
@@ -14474,47 +16202,92 @@ ${rawText}`);
     const d = ensureTaskDrafts();
     const t = d && d[id];
     if (!t) throw new Error("未找到该待选任务");
-    const users = countTaskRefs(id);
+    if (t.status === "active") throw new Error("已采用任务请使用撤销，不能直接删除");
     delete d[id];
     saveMetaNow();
-    log("已删除待选任务「" + (t.name || id) + "」" + (users ? "（另有 " + users + " 处仍引用它）" : ""));
-    return { deleted: true, refs: users };
+    log("已删除待选任务「" + (t.name || id) + "」");
+    return { deleted: true };
   }
-  function countTaskRefs(id) {
-    const want = String(id || "");
-    if (!want) return 0;
-    let n = 0;
-    const walk = (prefs) => {
-      if (!prefs || typeof prefs !== "object") return;
-      const refs = [prefs.contractRef, prefs.__chainContractRef];
-      const sf = prefs.__sceneForm;
-      if (sf && sf.taskRef) refs.push(sf.taskRef);
-      for (const r of refs) if (r && String(r.id || "") === want) n++;
-    };
-    walk(S.draftPrefs);
-    return n;
-  }
-  function snapshotTaskRef(ref) {
-    const r = ref || {};
-    const id = String(r.id || "");
-    if (!id) return null;
-    const t = getTask(id);
-    if (!t) {
-      throw new Error("引用的待选任务已不存在：" + String(r.name || id) + "。请到「任务」模式重新选一条");
+  async function adoptTask(id) {
+    const d = ensureTaskDrafts();
+    const t = d && d[id];
+    if (!t) throw new Error("未找到该待选任务");
+    if (S.busy) throw new Error("当前有操作正在进行，请稍后再试");
+    if (t.status !== "draft") throw new Error("该任务不是待选状态");
+    const active = listAdoptedTasks();
+    if (active.length) {
+      throw new Error("当前已有已采用任务「" + (active[0].name || active[0].id) + "」，请先撤销它再采用新任务");
     }
-    return {
-      name: t.name,
-      fields: Object.assign({}, t.fields)
-    };
+    const name = String(t.name || "").trim();
+    if (!name) throw new Error("任务名不得为空");
+    const missing = taskMissingRequired(t.fields || {});
+    if (missing.length) throw new Error("任务尚缺必填项：" + missing.join("、"));
+    const pick = pickWriteWorldBook();
+    const book = t.worldBook || pick.book;
+    if (!book) throw new Error(pick.reason);
+    setBusy(true, false, "正在写入世界书…", "adopt");
+    try {
+      const chatId = String(t.chatId || ctx() && ctx().chatId || "");
+      const comment = TASK_PREFIX + name + "｜chatId=" + chatId;
+      const content = buildTaskEntryContent(t.fields || {}, name);
+      let res;
+      try {
+        res = await upsertSceneEntry(book, content, comment, t.entryUid);
+      } catch (e) {
+        if (e && e.written && e.uid != null) {
+          t.entryUid = e.uid;
+          t.entryComment = comment;
+          t.worldBook = book;
+          t.status = "active";
+          t.adoptedAt = (/* @__PURE__ */ new Date()).toISOString();
+          saveMetaNow();
+          error("采用任务「" + name + "」时条目已写入（uid=" + e.uid + "）但校验未通过，已记账避免重复写入");
+        }
+        throw e;
+      }
+      t.entryUid = res.uid;
+      t.entryComment = comment;
+      t.worldBook = book;
+      t.status = "active";
+      t.adoptedAt = (/* @__PURE__ */ new Date()).toISOString();
+      saveMetaNow();
+      log("已采用任务「" + name + "」，条目 uid=" + t.entryUid);
+      toast("已写入世界书。查看或手动编辑世界书前请先刷新页面（F5），否则基于旧数据修改会覆盖本次内容", { ms: 9e3 });
+      return t;
+    } finally {
+      setBusy(false, true, null, "adopt");
+    }
   }
-  function applyTaskRefToPrefs(prefs, refKey, targetKey) {
-    if (!prefs || typeof prefs !== "object") return;
-    const ref = prefs[refKey];
-    if (!ref || !ref.id) return;
-    const snap = snapshotTaskRef(ref);
-    prefs[targetKey] = Object.assign({}, snap.fields);
-    if (targetKey === "contract") prefs.contractOn = true;
-    if (targetKey === "__chainContract") prefs.__chainContractOn = true;
+  async function revokeTask(id) {
+    const d = ensureTaskDrafts();
+    const t = d && d[id];
+    if (!t) throw new Error("未找到该任务");
+    if (S.busy) throw new Error("当前有操作正在进行，请稍后再试");
+    if (t.status !== "active") throw new Error("该任务不是已采用状态");
+    setBusy(true, false, "正在撤销…", "adopt");
+    try {
+      const book = t.worldBook || pickWriteWorldBook().book;
+      if (t.entryUid != null) {
+        if (!book) throw new Error("无可写入的世界书");
+        try {
+          await deleteSceneEntry(book, t.entryUid, t.entryComment);
+        } catch (e) {
+          error("撤销任务「" + (t.name || id) + "」失败：" + (e && e.message || e));
+          throw e;
+        }
+      }
+      t.status = "draft";
+      delete t.entryUid;
+      delete t.entryComment;
+      delete t.worldBook;
+      delete t.adoptedAt;
+      saveMetaNow();
+      log("已撤销任务「" + (t.name || id) + "」，回到待选");
+      toast("已从世界书删除。刷新页面（F5）后世界书面板才会同步", { ms: 9e3 });
+      return t;
+    } finally {
+      setBusy(false, true, null, "adopt");
+    }
   }
   function renderGenTask(page, prefs) {
     if (!prefs.__taskForm || typeof prefs.__taskForm !== "object") {
@@ -14579,7 +16352,7 @@ ${rawText}`);
       e.preventDefault();
       e.stopPropagation();
       try {
-        const miss = contractMissingRequired(taskFieldsOf(tf.fields));
+        const miss = taskMissingRequired(taskFieldsOf(tf.fields));
         if (!String(tf.name || "").trim()) miss.unshift("任务名");
         if (miss.length) throw new Error("尚缺必填项：" + miss.join("、"));
         createTask({ name: tf.name, fields: tf.fields, clientRefs: tf.clientRefs });
@@ -14594,24 +16367,31 @@ ${rawText}`);
     page.appendChild(actRow);
   }
   function renderTaskDrafts(page) {
-    const list = listTasks();
-    page.appendChild(el("div", "eo-sec eo-sec-inline", "待选任务（" + list.length + "）"));
-    if (!list.length) {
-      return;
+    const pending = listDraftTasks();
+    page.appendChild(el("div", "eo-sec eo-sec-inline", "待选任务（" + pending.length + "）"));
+    if (pending.length) {
+      const box = el("div", "eo-nplist-wrap");
+      for (const t of pending) box.appendChild(renderTaskCard(t, false));
+      page.appendChild(box);
     }
-    const box = el("div", "eo-nplist-wrap");
-    for (const t of list) box.appendChild(renderTaskCard(t));
-    page.appendChild(box);
+    const adopted = listAdoptedTasks();
+    page.appendChild(el("div", "eo-sec eo-sec-inline", "已采用任务（" + adopted.length + "）"));
+    if (adopted.length) {
+      const box = el("div", "eo-nplist-wrap");
+      for (const t of adopted) box.appendChild(renderTaskCard(t, true));
+      page.appendChild(box);
+    }
   }
-  function renderTaskCard(t) {
+  function renderTaskCard(t, isAdopted) {
     const item = el("div", "eo-draft");
     const head = el("div", "eo-draft-head");
     head.appendChild(el("span", "eo-draft-name", t.name || "未命名任务"));
     const n = Object.keys(t.fields || {}).length;
+    const stamp = isAdopted ? t.adoptedAt || t.createdAt : t.createdAt;
     head.appendChild(el(
       "span",
       "eo-draft-meta",
-      n + " 项　" + String(t.createdAt || "").slice(0, 19).replace("T", " ")
+      n + " 项　" + String(stamp || "").slice(0, 19).replace("T", " ")
     ));
     item.appendChild(head);
     const brief = contractFieldText(t.fields && t.fields.request || "");
@@ -14638,20 +16418,54 @@ ${rawText}`);
       repaintPage();
     });
     lookActs.appendChild(btnEdit);
-    const btnDel = el("button", "eo-btn", "删除");
-    btnDel.type = "button";
-    btnDel.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      try {
-        const r = deleteTask(t.id);
-        if (r.refs) toast("已删除；另有 " + r.refs + " 处表单仍引用它，生成前请重选", { ms: 6e3 });
-        repaintPage();
-      } catch (err) {
-        toast(String(err && err.message || err), { ms: 5e3 });
-      }
-    });
-    useActs.appendChild(btnDel);
+    if (isAdopted) {
+      const btnRevoke = el("button", "eo-btn", "撤销");
+      btnRevoke.type = "button";
+      btnRevoke.addEventListener("click", async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const ok = await askConfirm("撤销已采用任务「" + (t.name || "未命名任务") + "」？世界书条目会被删除，任务回到待选，内容保留。");
+        if (!ok) return;
+        try {
+          await revokeTask(t.id);
+          repaintPage();
+        } catch (err) {
+          error("撤销任务失败：" + (err && err.message || err));
+          toast("撤销失败：" + (err && err.message || err));
+          repaintPage();
+        }
+      });
+      useActs.appendChild(btnRevoke);
+    } else {
+      const btnDel = el("button", "eo-btn", "删除");
+      btnDel.type = "button";
+      btnDel.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        try {
+          deleteTask(t.id);
+          repaintPage();
+        } catch (err) {
+          toast(String(err && err.message || err), { ms: 5e3 });
+        }
+      });
+      useActs.appendChild(btnDel);
+      const btnUse = el("button", "eo-btn eo-primary eo-press", "采用");
+      btnUse.type = "button";
+      btnUse.addEventListener("click", async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        try {
+          await adoptTask(t.id);
+          repaintPage();
+        } catch (err) {
+          error("采用任务失败：" + (err && err.message || err));
+          toast("采用失败：" + (err && err.message || err));
+          repaintPage();
+        }
+      });
+      useActs.appendChild(btnUse);
+    }
     acts.appendChild(lookActs);
     acts.appendChild(useActs);
     item.appendChild(acts);
@@ -14669,7 +16483,7 @@ ${rawText}`);
     }
     const buf = t.__buf;
     const wrap = el("div", "eo-draft-body eo-draft-edit");
-    wrap.appendChild(el("div", "eo-hint", "所改者为这一条待选任务；保存后，之后新引用的地方取到的是新内容，已生成的不受影响。"));
+    wrap.appendChild(el("div", "eo-hint", t.status === "active" ? "所改者为这一条已采用任务；保存后会同步改写世界书条目。" : "所改者为这一条待选任务；保存后内容立即更新。"));
     wrap.appendChild(formRow("任务名", inputField({
       value: buf.name,
       onCommit: (v) => {
@@ -14690,13 +16504,13 @@ ${rawText}`);
     const row = el("div", "eo-row");
     const btnSave = el("button", "eo-btn eo-primary eo-press", "保存编辑");
     btnSave.type = "button";
-    btnSave.addEventListener("click", (e) => {
+    btnSave.addEventListener("click", async (e) => {
       e.preventDefault();
       e.stopPropagation();
       try {
-        const miss = contractMissingRequired(taskFieldsOf(buf.fields));
+        const miss = taskMissingRequired(taskFieldsOf(buf.fields));
         if (miss.length) throw new Error("尚缺必填项：" + miss.join("、"));
-        saveTask(t.id, { name: buf.name, fields: buf.fields });
+        await saveTask(t.id, { name: buf.name, fields: buf.fields });
         t.__editing = false;
         t.__buf = null;
         repaintPage();
@@ -14717,2054 +16531,6 @@ ${rawText}`);
     row.appendChild(btnCancel);
     wrap.appendChild(row);
     return wrap;
-  }
-  function renderTaskRefPicker(ref, onChange) {
-    const wrap = el("div", "eo-npref");
-    const cur = ref && ref.id ? ref : null;
-    const addRow = el("div", "eo-row");
-    const sel = document.createElement("select");
-    sel.className = "eo-sel";
-    const list = listTasks();
-    const opt0 = document.createElement("option");
-    opt0.value = "";
-    opt0.textContent = list.length ? "（不引用任务）" : "（还没有待选任务，先到「任务」模式收一条）";
-    sel.appendChild(opt0);
-    for (const t of list) {
-      const o = document.createElement("option");
-      o.value = t.id;
-      o.textContent = String(t.name || "未命名任务");
-      sel.appendChild(o);
-    }
-    if (cur && !list.some((t) => t.id === cur.id)) {
-      const o = document.createElement("option");
-      o.value = cur.id;
-      o.textContent = String(cur.name || cur.id) + "（已删除）";
-      sel.appendChild(o);
-    }
-    sel.value = cur ? cur.id : "";
-    let last = sel.value;
-    sel.addEventListener("change", () => {
-      const id = String(sel.value || "");
-      if (!id) {
-        last = "";
-        onChange(null);
-        repaintPage();
-        return;
-      }
-      const t = getTask(id);
-      last = id;
-      onChange(t ? { id: t.id, name: t.name } : { id, name: String(cur && cur.name || "") });
-      repaintPage();
-    });
-    addRow.appendChild(sel);
-    wrap.appendChild(addRow);
-    if (cur) {
-      const t = getTask(cur.id);
-      if (!t) {
-        wrap.appendChild(el(
-          "div",
-          "eo-hint",
-          "引自《" + String(cur.name || cur.id) + "》，但该任务已被删除，生成前请重选。"
-        ));
-      }
-    }
-    return wrap;
-  }
-
-  // src/core/flow.js
-  var NODE_TYPE_LABEL = {
-    物证: "物证",
-    证言: "证言",
-    环境: "环境",
-    时间线: "时间线",
-    关系: "关系",
-    evidence: "物证",
-    testimony: "证言",
-    environment: "环境",
-    timeline: "时间线",
-    relation: "关系"
-  };
-  var EVENT_TYPE_LABEL = {
-    案件: "案件",
-    谈判: "谈判",
-    探险: "探险",
-    危机: "危机",
-    社交博弈: "社交博弈",
-    其他: "其他",
-    case: "案件",
-    negotiation: "谈判",
-    exploration: "探险",
-    crisis: "危机",
-    social: "社交博弈",
-    other: "其他",
-    // 2026-11-04 补：模型常按英文写类型，原来只认上面那几个，写 investigation 就原样显示英文。
-    // 这里收的是实际见过的写法，认不得的走 keyText() 兜底，不再裸奔
-    案件推理: "案件推理",
-    investigation: "案件推理",
-    detective: "案件推理",
-    mystery: "悬疑",
-    谈判交涉: "谈判交涉",
-    persuasion: "谈判交涉",
-    探险探索: "探险探索",
-    adventure: "探险探索",
-    生存危机: "生存危机",
-    survival: "生存危机",
-    战斗冲突: "战斗冲突",
-    combat: "战斗冲突",
-    battle: "战斗冲突",
-    // M6（2026-11-06）：日常委托 → 日常杂务（定稿 1J）。
-    // 旧名「日常委托」保留为别名，存量事件的 event_type.primary 里可能还是旧写法，
-    // 认不出来会让它显示成未知类型。这只是读取时的名字归一，不是兼容性兜底。
-    日常杂务: "日常杂务",
-    daily: "日常杂务",
-    commission: "日常杂务",
-    日常委托: "日常杂务",
-    禁忌秘辛: "禁忌秘辛",
-    forbidden: "禁忌秘辛",
-    secret: "禁忌秘辛",
-    悬疑: "悬疑",
-    suspense: "悬疑",
-    恐怖: "恐怖",
-    horror: "恐怖",
-    情感: "情感",
-    romance: "情感"
-  };
-  function renderFieldBySpec(key, meta, value, opts) {
-    const out = [];
-    const o = opts || {};
-    if (isBlankValue(value)) return out;
-    const title = o.title || labelOfType(o.typeKey, key);
-    const kind = meta && meta.kind || "text";
-    const indent = o.indent || "  ";
-    const push = (t) => out.push(indent + t);
-    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-      const t = typeof value === "boolean" ? value ? "是" : "否" : String(value).trim();
-      if (t) {
-        out.push(title + "：" + t);
-      }
-      return out;
-    }
-    if (Array.isArray(value)) {
-      const allScalar = value.every((x) => x == null || typeof x !== "object");
-      if (allScalar) {
-        out.push(title + "：");
-        value.forEach((x, i) => push(`${i + 1}. ${String(x)}`));
-        return out;
-      }
-      out.push(title + "：");
-      const itemMeta = meta && (meta.item || meta.sub) || {};
-      value.forEach((el2, i) => {
-        if (el2 == null || typeof el2 !== "object") {
-          push(`${i + 1}. ${String(el2)}`);
-          return;
-        }
-        renderItem(el2, itemMeta, i, out, indent, o.typeKey);
-      });
-      return out;
-    }
-    if (typeof value === "object") {
-      out.push(title + "：");
-      const declaredKeys = meta && Array.isArray(meta.keys) ? meta.keys : [];
-      const actualKeys = Object.keys(value);
-      const orderedKeys = [
-        ...declaredKeys.filter((k) => actualKeys.includes(k)),
-        ...actualKeys.filter((k) => !declaredKeys.includes(k))
-      ];
-      for (const k of orderedKeys) {
-        const v = value[k];
-        if (v == null || v === "") continue;
-        const sub = meta && meta.sub && meta.sub[k] || meta && meta.item && meta.item[k] || null;
-        if (Array.isArray(v) || v && typeof v === "object") {
-          out.push(...renderFieldBySpec(k, sub || {}, v, { indent: indent + "  ", typeKey: o.typeKey }));
-        } else {
-          push(labelOfType(o.typeKey, k) + "：" + scalarText(v));
-        }
-      }
-      return out;
-    }
-    return out;
-  }
-  function renderItem(el2, itemMeta, index, out, indent, typeKey) {
-    const push = (t) => out.push(indent + t);
-    const declared = itemMeta && typeof itemMeta === "object" ? Object.keys(itemMeta) : [];
-    const actual = Object.keys(el2).filter((k) => el2[k] != null && el2[k] !== "");
-    const ordered = [
-      ...declared.filter((k) => actual.includes(k)),
-      ...actual.filter((k) => !declared.includes(k))
-    ];
-    const isSeqKey = (k) => {
-      const m = itemMeta && itemMeta[k];
-      if (m && (m.seq || m.ref)) return true;
-      return k === "id" || k === "round" || k === "step" || k === "index" || k === "no";
-    };
-    const titleKeys = ordered.filter((k) => !isSeqKey(k));
-    const headKey = titleKeys.length ? titleKeys[0] : ordered[0];
-    const headVal = headKey == null ? "" : String(el2[headKey]).trim();
-    const refKeys = ordered.filter((k) => {
-      const m = itemMeta && itemMeta[k];
-      return m && m.ref && !m.seq && k !== headKey && el2[k] != null && el2[k] !== "";
-    });
-    const refText = refKeys.map((k) => "（" + labelOf(k) + " " + scalarText(el2[k]) + "）").join("");
-    push(`${index + 1}. ${headVal}${refText}`);
-    for (const k of ordered) {
-      if (k === headKey) continue;
-      if (isSeqKey(k)) continue;
-      const v = el2[k];
-      const sub = itemMeta[k];
-      if (Array.isArray(v) || v && typeof v === "object") {
-        out.push(...renderFieldBySpec(k, sub || {}, v, { indent: indent + "   ", typeKey }));
-      } else {
-        out.push(indent + "   " + labelOfType(typeKey, k) + "：" + scalarText(v));
-      }
-    }
-  }
-  function renderOutlineText(outline, opts) {
-    if (!outline || typeof outline !== "object") return null;
-    const cleanZw = (v) => {
-      if (typeof v === "string") return v.replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g, "");
-      if (Array.isArray(v)) return v.map(cleanZw);
-      if (v && typeof v === "object") {
-        const o2 = {};
-        for (const k of Object.keys(v)) o2[cleanZw(k)] = cleanZw(v[k]);
-        return o2;
-      }
-      return v;
-    };
-    outline = cleanZw(outline);
-    const hideType = !!(opts && opts.hideType);
-    const lines = [];
-    const inner = (k) => innerField(outline, k);
-    if (outline.event_brief) lines.push(`一句话简介：${outline.event_brief}`);
-    const et = outline.event_type;
-    if (et && !hideType) {
-      if (typeof et === "string") {
-        lines.push(`事件类型：${EVENT_TYPE_LABEL[et] || keyText(et)}`);
-      } else {
-        const main = et.primary || et.main || et["主类型"] || "";
-        const subs = Array.isArray(et.secondary) ? et.secondary : Array.isArray(et.sub) ? et.sub : Array.isArray(et["次类型"]) ? et["次类型"] : [];
-        const mainText = EVENT_TYPE_LABEL[main] || keyText(main);
-        lines.push(`事件类型：${mainText}${subs.length ? "（兼 " + subs.map((x) => EVENT_TYPE_LABEL[x] || keyText(x)).join("、") + "）" : ""}`);
-      }
-    }
-    const endsRaw = Array.isArray(outline.endings) ? outline.endings : [];
-    if (endsRaw.length) {
-      lines.push("");
-      lines.push(`走向（共 ${endsRaw.length} 条）：`);
-      endsRaw.forEach((e, i) => {
-        if (!e || typeof e !== "object") {
-          lines.push(`  ${i + 1}. ${String(e)}`);
-          return;
-        }
-        const lk = String(e.likelihood || "").trim() || "由剧情定";
-        lines.push(`  ${i + 1}. 〔${lk}〕`);
-        const when = String(e.when || e.condition || e.trigger || "").trim();
-        const result = String(e.result || "").trim();
-        if (when) lines.push(`     触发：${when}`);
-        if (result) lines.push(`     结果：${result}`);
-      });
-    }
-    const coreTruth = inner("core_truth");
-    if (coreTruth) {
-      lines.push("");
-      lines.push("核心真相（仅你知道，不会被透露给角色）：");
-      lines.push(String(coreTruth).trim());
-    }
-    const skipStages = mainTypeOfOutline(outline) === "生存危机" || mainTypeOfOutline(outline) === "NSFW";
-    const stagesRaw = skipStages ? null : inner("phases");
-    const stages = Array.isArray(stagesRaw) ? stagesRaw : [];
-    if (stages.length) {
-      lines.push("");
-      lines.push(`阶段（共 ${stages.length} 段）：`);
-      stages.forEach((st, i) => {
-        if (!st || typeof st !== "object") {
-          lines.push(`  ${i + 1}. ${String(st)}`);
-          return;
-        }
-        const stType = st.type ? `〔${st.type}〕` : "";
-        const stGoal = String(st.goal || st.name || st["目标"] || st["名称"] || "").trim() || `第 ${i + 1} 段`;
-        const opt = st.optional === true || String(st.optional).toLowerCase() === "true" || st.optional === "是" || st.optional === "可跳过";
-        lines.push(`  ${i + 1}. ${stType}${stGoal}${opt ? "（可跳过）" : ""}`);
-        if (st.entry) lines.push(`     从：${String(st.entry).trim()}`);
-        if (st.exit) lines.push(`     到：${String(st.exit).trim()}`);
-        if (opt && st.avoid_condition) lines.push(`     跳过条件：${String(st.avoid_condition).trim()}`);
-        if (st.fields && typeof st.fields === "object") {
-          const sub = [];
-          if (Array.isArray(st.fields)) {
-            for (const v of st.fields) {
-              if (v == null || v === "") continue;
-              if (typeof v === "object") {
-                for (const [k, vv] of Object.entries(v)) {
-                  if (vv == null || vv === "") continue;
-                  const s = typeof vv === "object" ? JSON.stringify(vv) : String(vv).trim();
-                  sub.push(`${labelOf(k)}：${s}`);
-                }
-              } else {
-                sub.push(String(v).trim());
-              }
-            }
-          } else {
-            for (const [k, v] of Object.entries(st.fields)) {
-              if (v == null || v === "") continue;
-              const s = typeof v === "object" ? JSON.stringify(v) : String(v).trim();
-              sub.push(`${labelOf(k)}：${s}`);
-            }
-          }
-          if (sub.length) lines.push(`     这一段：${sub.join("；")}`);
-        }
-      });
-    }
-    const nodesRaw = inner("nodes");
-    const nodes = Array.isArray(nodesRaw) ? nodesRaw : [];
-    if (nodes.length) {
-      lines.push("");
-      lines.push(`信息节点（共 ${nodes.length} 条，按发现顺序）：`);
-      for (const n of nodes) {
-        const id = nodeId(n);
-        const type = NODE_TYPE_LABEL[n.type] || (n.type ? keyText(n.type) : "");
-        lines.push(`${id}.〔${type}〕${nodeText(n)}`);
-        if (nodeTrigger(n)) {
-          lines.push(`   触发：${nodeTrigger(n)}`);
-        }
-        if (n.consequence) lines.push(`   后果：${n.consequence}`);
-        if (n.refute_by != null) {
-          const rb = Array.isArray(n.refute_by) ? n.refute_by.join("、") : n.refute_by;
-          lines.push(`   若按此条误判，到节点 ${rb} 会被拆穿`);
-        }
-      }
-    }
-    const minNodes = inner("min_nodes_for_deduction");
-    if (minNodes) {
-      const arr = Array.isArray(minNodes) ? minNodes : [minNodes];
-      lines.push("");
-      lines.push(`推理必需节点：${arr.join("、")}（集齐这些就足以推出核心真相）`);
-    }
-    const chars = inner("characters");
-    if (chars && typeof chars === "object") {
-      lines.push("");
-      lines.push("参与角色：");
-      for (const [side, list] of Object.entries(chars)) {
-        const sideLabel = labelOf(side);
-        if (!Array.isArray(list) || !list.length) continue;
-        lines.push(`  ${sideLabel}：`);
-        for (const c of list) {
-          const cname = c.name || c["名称"] || c["角色名"] || c["姓名"] || "未命名";
-          const cRole = c.role || c.identity || c["身份"] || c["职衔"];
-          const head = [cname, cRole ? `（${cRole}）` : ""].join("");
-          lines.push(`    · ${head}`);
-          if (c.motive_detail || c.motive_type) {
-            lines.push(`      动机：${[c.motive_type, c.motive_detail].filter(Boolean).join("——")}`);
-          } else if (c.motive || c["动机"]) {
-            lines.push(`      动机：${c.motive || c["动机"]}`);
-          }
-          if (c.reason) lines.push(`      阻碍理由：${c.reason}`);
-          if (c.resolvable_by) lines.push(`      化解方式：${c.resolvable_by}`);
-          if (c.conditions) lines.push(`      条件：${c.conditions}`);
-          const cost = c.cost || c["条件或代价"] || c["代价"];
-          if (cost) lines.push(`      条件或代价：${cost}`);
-          if (c.info || c.info_known || c["掌握信息"] || c["掌握"]) {
-            lines.push(`      掌握信息：${c.info || c.info_known || c["掌握信息"] || c["掌握"]}`);
-          }
-          if (c.note) lines.push(`      备注：${c.note}`);
-        }
-      }
-    }
-    const pathsRaw = inner("paths");
-    const paths = Array.isArray(pathsRaw) ? pathsRaw : [];
-    if (paths.length) {
-      lines.push("");
-      lines.push(`推进路径（共 ${paths.length} 步）：`);
-      paths.forEach((p, i) => {
-        if (typeof p === "string") {
-          lines.push(`  ${i + 1}. ${p}`);
-          return;
-        }
-        const stepIsIndex = p.step == null || typeof p.step === "number" || /^\d+$/.test(String(p.step).trim());
-        let title = stepIsIndex ? p.name || "" : String(p.step);
-        const route = p.route || p.desc || p.detail || p.description || p["内容"] || p["路线"];
-        const nodeRaw = (p.node != null ? p.node : p["节点"] != null ? p["节点"] : "") + "";
-        const nodeRawT = nodeRaw.trim();
-        const nodeIsNum = /^\d+$/.test(nodeRawT);
-        const badge = [];
-        if (nodeIsNum) badge.push(`节点 ${nodeRawT}`);
-        const must = p.must || p.required || p.required_nodes || (nodeIsNum ? "" : nodeRawT) || "";
-        const mustText = must ? Array.isArray(must) ? must.join("、") : String(must) : "";
-        if (mustText) badge.push(mustText);
-        if (!title && route) title = String(route).split(/[，。；]/)[0];
-        lines.push(`  ${i + 1}. ${title}` + (badge.length ? `（${badge.join("，")}）` : ""));
-        if (route) lines.push(`     路线：${route}`);
-        const why = p.why || p.reason || p["存在理由"];
-        if (why) lines.push(`     存在理由：${why}`);
-        if (p.risk) lines.push(`     风险：${p.risk}`);
-        const fail = p.fail || p.failure || p.consequence || p["失败后果"];
-        if (fail) lines.push(`     失败后果：${fail}`);
-      });
-    }
-    {
-      const mainType = mainTypeOfOutline(outline);
-      const spec = specOfType(mainType);
-      const genericTypes = [
-        "战斗冲突",
-        "谈判交涉",
-        "生存危机",
-        "探险探索",
-        "社交博弈",
-        "日常杂务",
-        "禁忌秘辛",
-        "NSFW",
-        "其他",
-        // 2026-11-15 真机：三期这四类漏在白名单外，内层字段一个都没渲染，
-        // 「经营周期」的待选卡片只剩简介、时间压力、危险、禁止四项，
-        // cycle/upkeep/upgrade/cashflow/staffing 全被藏掉。
-        "追捕搜索",
-        "灾难事故",
-        "政治程序",
-        "经营周期"
-      ];
-      if (spec && genericTypes.includes(mainType)) {
-        const skip = /* @__PURE__ */ new Set([
-          "nodes",
-          "paths",
-          "min_nodes_for_deduction",
-          "core_truth",
-          "suspects",
-          "characters"
-        ]);
-        const all = {};
-        for (const g of [spec.required, spec.optional]) {
-          if (!g || typeof g !== "object") continue;
-          for (const [k, m] of Object.entries(g)) if (!(k in all)) all[k] = m;
-        }
-        const order = Array.isArray(spec.order) && spec.order.length ? [...spec.order.filter((k) => k in all), ...Object.keys(all).filter((k) => !spec.order.includes(k))] : Object.keys(all);
-        for (const key of order) {
-          if (skip.has(key)) continue;
-          const v = inner(key);
-          if (v == null || v === "") continue;
-          const rows = renderFieldBySpec(key, all[key], v, { typeKey: mainType });
-          if (rows.length) {
-            lines.push("");
-            lines.push(...rows);
-          }
-        }
-      }
-    }
-    {
-      const packsRaw = inner("packs");
-      const packTypeKey = mainTypeOfOutline(outline);
-      if (packsRaw && typeof packsRaw === "object" && !Array.isArray(packsRaw)) {
-        for (const [packName, packVal] of Object.entries(packsRaw)) {
-          if (!packVal || typeof packVal !== "object" || Array.isArray(packVal)) continue;
-          const def = OUTLINE_PACK_BY_NAME[packName];
-          const fieldDefs = def ? def.fields : null;
-          const rows = [];
-          const known = fieldDefs ? Object.keys(fieldDefs) : [];
-          const rest = Object.keys(packVal).filter((k) => !known.includes(k));
-          for (const k of [...known, ...rest]) {
-            const v = packVal[k];
-            if (isBlankValue(v)) continue;
-            const meta = fieldDefs && fieldDefs[k] ? fieldDefs[k] : { kind: "text" };
-            rows.push(...renderFieldBySpec(k, meta, v, { indent: "  ", typeKey: packTypeKey }));
-          }
-          if (!rows.length) continue;
-          lines.push("");
-          lines.push(`${packName}（结构包）：`);
-          lines.push(...rows);
-        }
-      }
-    }
-    if (outline.contract) {
-      lines.push("");
-      lines.push("委托：");
-      const c = outline.contract;
-      if (typeof c === "string") lines.push("  " + c.trim());
-      else if (typeof c === "object") {
-        for (const [k, v] of Object.entries(c)) {
-          if (v == null || v === "") continue;
-          lines.push(`  ${labelOf(k)}：${Array.isArray(v) ? v.join("、") : String(v).trim()}`);
-        }
-      }
-    }
-    const dumpGroup = (obj, title) => {
-      if (!obj || typeof obj !== "object") return;
-      const entries = Object.entries(obj).filter(([, v]) => v != null && String(v).trim());
-      if (!entries.length) return;
-      lines.push("");
-      lines.push(`${title}：`);
-      for (const [k, v] of entries) {
-        lines.push(`  ${keyText(k)}：${Array.isArray(v) ? v.join("、") : String(v).trim()}`);
-      }
-    };
-    dumpGroup(outline.time_pressure, "时间压力");
-    dumpGroup(outline.danger, "危险程度");
-    if (outline.forbidden) {
-      lines.push("");
-      const f = outline.forbidden;
-      lines.push("禁止事项：");
-      const list = Array.isArray(f) ? f : String(f).split("\n");
-      for (const x of list) if (String(x).trim()) lines.push(`  - ${String(x).trim()}`);
-    }
-    return lines.length ? lines.join("\n") : null;
-  }
-  function genEventId() {
-    const d = /* @__PURE__ */ new Date();
-    const pad = (n) => String(n).padStart(2, "0");
-    return `evt-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-  }
-  function buildEntryContent(event, round, statusOverride) {
-    const context = ctx();
-    const lines = [];
-    lines.push(buildStateCard(event, statusOverride));
-    if (round) lines.push(`盘点轮次：${round}`);
-    const o = event.outline || {};
-    {
-      const groupBlock = (obj, title) => {
-        if (!obj || typeof obj !== "object") return;
-        const rows = [];
-        for (const [k, v] of Object.entries(obj)) {
-          if (v == null || !String(v).trim()) continue;
-          rows.push(`  ${keyText(k)}：${Array.isArray(v) ? v.join("、") : String(v).trim()}`);
-        }
-        if (!rows.length) return;
-        lines.push(`${title}：`);
-        lines.push(...rows);
-      };
-      groupBlock(o.time_pressure, "时间压力");
-      groupBlock(o.danger, "危险程度");
-    }
-    {
-      const ends = Array.isArray(o.endings) ? o.endings : [];
-      const rows = [];
-      ends.forEach((e, i) => {
-        if (!e || typeof e !== "object") return;
-        const when = String(e.when || "").trim();
-        const result = String(e.result || "").trim();
-        if (!when && !result) return;
-        const lk = String(e.likelihood || "").trim() || "由剧情定";
-        rows.push(`  ${i + 1}. 〔${lk}〕当 ${when || "（情形由你判断）"} 时 → ${result || "（结果由你补）"}`);
-      });
-      if (rows.length) {
-        lines.push("走向：");
-        lines.push(...rows);
-      }
-    }
-    if (o.forbidden) {
-      const list = Array.isArray(o.forbidden) ? o.forbidden : String(o.forbidden).split("\n");
-      const items = list.map((x) => String(x == null ? "" : x).trim()).filter(Boolean);
-      if (items.length) {
-        lines.push("禁止事项：");
-        for (const it of items) lines.push(`  - ${it}`);
-      }
-    }
-    const chars = innerField(o, "characters");
-    if (chars) {
-      if (typeof chars === "string") {
-        lines.push(`角色：${chars}`);
-      } else if (typeof chars === "object") {
-        const groups = [];
-        for (const [group, list] of Object.entries(chars)) {
-          const names = (Array.isArray(list) ? list : [list]).map((x) => x && typeof x === "object" ? String(x.name || "").trim() : String(x || "").trim()).filter(Boolean);
-          if (names.length) groups.push(`${labelOf(group)}：${names.join("、")}`);
-        }
-        if (groups.length) {
-          lines.push("角色：");
-          for (const g of groups) lines.push(`  ${g}`);
-        }
-      }
-    }
-    const summary = innerSummaryText(o, [
-      "nodes",
-      "characters",
-      "core_truth",
-      "paths",
-      "min_nodes_for_deduction",
-      "phases",
-      "steps"
-    ], 600);
-    if (summary) lines.push(summary);
-    {
-      const stepsRaw = innerField(o, "steps");
-      const steps = Array.isArray(stepsRaw) ? stepsRaw : [];
-      const rows = [];
-      steps.forEach((s, i) => {
-        if (!s || typeof s !== "object") return;
-        const what = String(s.what || "").trim();
-        const where = String(s.where || "").trim();
-        const done = String(s.done_when || "").trim();
-        const tlim = String(s.time_limit || "").trim();
-        if (!what && !done) return;
-        rows.push(`  ${i + 1}.`);
-        rows.push(`    做什么：${what || "（由你判断）"}`);
-        if (where) rows.push(`    地点：${where}`);
-        if (done) rows.push(`    完成条件：${done}`);
-        if (tlim) rows.push(`    时间约束：${tlim}`);
-      });
-      if (rows.length) {
-        lines.push("步骤：");
-        lines.push(...rows);
-      }
-    }
-    return lines.filter(Boolean).join("\n");
-  }
-  function innerSummaryText(outline, skip, budget) {
-    const inner = outlineInner(outline);
-    const out = [];
-    const mainType = mainTypeOfOutline(outline);
-    const spec = specOfType(mainType);
-    const groups = spec ? [spec.required, spec.optional] : [];
-    const all = {};
-    for (const g of groups) {
-      if (!g || typeof g !== "object") continue;
-      for (const [k, meta] of Object.entries(g)) if (!(k in all)) all[k] = meta;
-    }
-    const declared = Object.keys(all);
-    const order = spec && Array.isArray(spec.order) && spec.order.length ? [...spec.order.filter((k) => k in all), ...declared.filter((k) => !spec.order.includes(k))] : declared;
-    const extras = Object.keys(inner).filter((k) => !(k in all) && skip.indexOf(k) < 0);
-    const emit = (k) => {
-      if (skip.indexOf(k) >= 0) return;
-      if (out.join("\n").length >= (budget || 600)) return;
-      const v = inner[k];
-      if (v == null || v === "") return;
-      const meta = all[k];
-      if (meta) {
-        const lines2 = renderFieldBySpec(k, meta, v, { typeKey: mainType });
-        if (lines2 && lines2.length) out.push(...lines2);
-      } else {
-        const label = labelOf(k);
-        if (isBlankValue(v)) return;
-        if (Array.isArray(v)) {
-          const items = v.map((x) => x && typeof x === "object" ? String(x.name || x["名称"] || x.title || x.what || "").trim() : String(x || "").trim()).filter(Boolean);
-          if (items.length) {
-            out.push(`${label}：`);
-            for (const it of items) out.push(`  ${it}`);
-          }
-        } else if (typeof v === "object") {
-          const subs = [];
-          for (const [sk, sv] of Object.entries(v)) {
-            if (sv == null || sv === "") continue;
-            const s = typeof sv === "object" ? JSON.stringify(sv) : String(sv).trim();
-            if (s) subs.push(`${labelOf(sk)}：${s}`);
-          }
-          if (subs.length) {
-            out.push(`${label}：`);
-            for (const s2 of subs) out.push(`  ${s2}`);
-          }
-        } else {
-          out.push(`${label}：${String(v).trim()}`);
-        }
-      }
-    };
-    order.forEach(emit);
-    extras.forEach(emit);
-    return out.join("\n");
-  }
-  function chainSessionId(chainName) {
-    try {
-      return peekSessionForRun("chain", String(chainName || "").trim());
-    } catch (e) {
-      return "";
-    }
-  }
-  async function createChainSkeleton(chainName, prefs, nodeCount, nodePrefs, pressure) {
-    const context = ctx();
-    if (!context) throw new Error("未取到酒馆上下文");
-    if (!context.chatId) throw new Error("请先打开一个对话");
-    applyTaskRefToPrefs(prefs, "__chainContractRef", "__chainContract");
-    {
-      const lack = (Array.isArray(nodePrefs) ? nodePrefs : []).map((w, i) => ({ i: i + 1, w })).filter((x) => x.w && (String(x.w.primary || "").trim() || String(x.w.brief || "").trim())).filter((x) => !String(x.w.prefs && x.w.prefs.goal || "").trim()).map((x) => x.i);
-      if (lack.length) {
-        throw new Error("节点 " + lack.join("、") + " 还没写期望结局。事件链每一节都需写明收束点，否则该节走向无法确定、链条容易中断。请补齐后重新生成。");
-      }
-    }
-    const chainFp = prefsFingerprint({
-      chainName,
-      prefs,
-      nodePrefs,
-      pressure
-    });
-    const chainRun = sessionForRun("chain", chainName, chainFp);
-    S.openCodeSession = chainRun.sid;
-    S.openCodeRedo = !!chainRun.reused;
-    const anyNsfw = (Array.isArray(nodePrefs) ? nodePrefs : []).some((w) => String(w && w.primary || "").trim() === "NSFW");
-    const systemPrompt = buildChainSystemPrompt(anyNsfw ? "NSFW" : "");
-    beginWorldBookSession();
-    setBusy(true, false, "生成中", "chain-skeleton");
-    beginAbortableFlow();
-    try {
-      step("准备提示词");
-      checkAbort("准备提示词");
-      const ctxParts = await gatherContext(null, {
-        eventName: chainName,
-        promptHint: prefs && prefs.promptHint,
-        goal: prefs && prefs.goal,
-        __chainContractOn: prefs && prefs.__chainContractOn,
-        __chainContract: prefs && prefs.__chainContract,
-        __chainContractCoverage: Array.isArray(prefs && prefs.__chainContractCoverage) ? prefs.__chainContractCoverage : [],
-        __chainPressure: pressure
-      });
-      checkAbort("读取完世界书与楼层");
-      step("组装最终 prompt");
-      const prompt = buildChainSkeletonPrompt(
-        chainName,
-        prefs,
-        ctxParts.worldBook,
-        buildOutlineContextText(ctxParts),
-        nodeCount,
-        nodePrefs,
-        pressure
-      );
-      const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL, null);
-      try {
-        settleArchivedLogs();
-      } catch (e) {
-      }
-      checkAbort("模型返回之后");
-      step("解析模型返回的骨架");
-      const chain = parseChainSkeleton(raw);
-      return buildChainSkeletonResult(chain, nodeCount, nodePrefs, prefs, chainName, raw, chainRun, chainFp);
-    } finally {
-      setBusy(false, true, null, "chain-skeleton");
-    }
-  }
-  function buildChainSkeletonResult(chain, nodeCount, nodePrefs, prefs, chainName, raw, chainRun, chainFp) {
-    const want = chainNodeCountOf(nodeCount);
-    const fit = fitChainNodeCount(chain, want, nodePrefs);
-    const fixed = fit.chain;
-    const problems = [];
-    for (const c of fit.changes || []) problems.push(c);
-    const bad = checkChainSkeleton(fixed);
-    problems.push(...bad);
-    const wanted = (Array.isArray(nodePrefs) ? nodePrefs : []).slice(0, want);
-    fixed.nodes.forEach((nd, i) => {
-      const w = wanted[i];
-      const wt = String(w && w.primary || "").trim();
-      const got = String(nd && nd.primary || "").trim();
-      if (wt && got && wt !== got) {
-        problems.push(`节点 ${i + 1} 你指定的是「${wt}」，模型给的是「${got}」`);
-      }
-    });
-    const users = Array.isArray(nodePrefs) ? nodePrefs : [];
-    const flowNodes = Array.isArray(fixed.nodes) ? fixed.nodes : [];
-    flowNodes.forEach((nd, i) => {
-      const w = users[i];
-      const mine = w && Array.isArray(w.endings) ? usableUserEndings(w) : [];
-      if (!mine.length) return;
-      const modelEnds = Array.isArray(nd.endings) ? nd.endings : [];
-      nd.endings = mine.map((e, k) => ({
-        when: String(e.when || "").trim(),
-        result: String(e.result || "").trim(),
-        to: e.to == null || String(e.to).trim() === "" ? "end" : String(e.to).trim(),
-        likelihood: String(e.likelihood || "").trim() || String(modelEnds[k] && modelEnds[k].likelihood || "").trim() || ""
-      }));
-    });
-    flowNodes.forEach((nd, i) => {
-      const w = users[i];
-      const p = w && w.prefs || {};
-      const g = String(p.goal || "").trim();
-      const gt = String(p.goalTo || "").trim();
-      const isLast = i >= flowNodes.length - 1;
-      const ends = Array.isArray(nd.endings) ? nd.endings : [];
-      const toNext = isLast ? "end" : String(i + 2);
-      const npSelf = Array.isArray(nodePrefs) && nodePrefs[i] ? nodePrefs[i] : null;
-      const npOwn = npSelf && npSelf.prefs && typeof npSelf.prefs === "object" ? npSelf.prefs : null;
-      const mined = npOwn ? chainUserEndings(npOwn) : [];
-      const autoOn = p.endingsAuto !== false;
-      const v = String(p.endingsCount || "").trim();
-      const target = Math.max(1, Math.floor(Number({ "三条": 3, "四条": 4, "五条": 5 }[v] || v) || 3));
-      const planned = mined.length + 1 + (autoOn ? Math.max(0, target - (mined.length + 1)) : 0);
-      if (planned <= 1) {
-        const only = ends[0] || {};
-        nd.endings = [{
-          when: String(only.when || "").trim() || "玩家按期望走通",
-          result: String(only.result || "").trim() || g || "这一环按期望收尾",
-          to: toNext,
-          likelihood: String(p.goalLikelihood || "").trim() || String(only.likelihood || "").trim()
-        }];
-        return;
-      }
-      if (gt) {
-        if (!ends.some((e) => String(e && e.to || "").trim() === gt)) {
-          ends.unshift({
-            when: "玩家按期望走通",
-            result: g || "这一环按期望收尾",
-            to: gt,
-            likelihood: String(p.goalLikelihood || "").trim()
-          });
-        }
-      }
-      nd.endings = ends;
-    });
-    return { "chain": fixed, raw, problems, run: { sid: chainRun.sid, reused: chainRun.reused, fp: chainFp } };
-  }
-  async function createChainNode(chain, nodeIdx, chainId, prefs, prevExit) {
-    const context = ctx();
-    if (!context) throw new Error("未取到酒馆上下文");
-    const pick = pickWriteWorldBook();
-    if (!pick.book) throw new Error(pick.reason);
-    const book = pick.book;
-    applyTaskRefToPrefs(prefs, "contractRef", "contract");
-    const pos = chainPosOf(chain, nodeIdx);
-    const nodes = Array.isArray(chain.nodes) ? chain.nodes : [];
-    const node = nodes[pos - 1] || {};
-    const chainName = String(chain && chain.chain_name || "").trim();
-    const chainFp = prefsFingerprint({ chainName, prefs });
-    let sid = peekSessionForRun("chain", chainName);
-    if (!sid) sid = sessionForRun("chain", chainName, chainFp).sid;
-    S.openCodeSession = sid;
-    S.openCodeRedo = false;
-    const systemPrompt = buildOutlineSystemPrompt(node.primary);
-    const ctxParts = await gatherContext(null, {
-      eventName: String(node && node.brief || "").slice(0, 40),
-      promptHint: prefs && prefs.promptHint,
-      goal: prefs && prefs.goal,
-      __chainContractOn: prefs && prefs.__chainContractOn,
-      __chainContract: prefs && prefs.__chainContract,
-      // 2026-12-04 审查修：界面上勾的「这份委托覆盖哪几节」到不了这里，
-      // 于是 contractCoversNode 永远把所有节都当成被覆盖，委托块段白写。
-      // 只透传，不改形状；缺省就让 chainContractViewOf 按「空清单＝全覆盖」处理。
-      __chainContractCoverage: Array.isArray(prefs && prefs.__chainContractCoverage) ? prefs.__chainContractCoverage : [],
-      __chainPressure: String(chain && chain.pressure || "")
-    });
-    const prompt = buildChainNodePrompt(
-      chain,
-      nodeIdx,
-      prefs,
-      ctxParts.worldBook,
-      buildOutlineContextText(ctxParts),
-      prevExit
-    );
-    const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL, null);
-    const { parsed, raw: rawText, quality } = parseOutline(
-      raw,
-      { stripContract: true, contractOn: !!(prefs && prefs.__chainContractOn) }
-    );
-    const failReasons = [];
-    if (!String(raw || "").trim()) {
-      failReasons.push("模型返回了空内容");
-    } else if (quality && !quality.ok) {
-      failReasons.push("大纲结构不完整：" + (quality.missing || []).join("；"));
-    }
-    const genFailed = failReasons.length > 0;
-    if (genFailed) {
-      warn("链节点 " + pos + "/" + nodes.length + " 生成失败：" + failReasons.join("；"));
-    }
-    const id = genEventId();
-    const mainType = String(node.primary || "").trim();
-    if (mainType && parsed) {
-      if (!parsed.event_type || typeof parsed.event_type !== "object") parsed.event_type = {};
-      parsed.event_type.primary = mainType;
-    }
-    const name = String(node.brief || parsed && parsed.event_name || "").trim() || `未命名节点（${(/* @__PURE__ */ new Date()).toLocaleDateString("zh-CN")}）`;
-    const event = {
-      id,
-      name,
-      autoNamed: !node.brief,
-      brief: String(parsed && parsed.event_brief || "").trim(),
-      status: "draft",
-      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
-      closedAt: null,
-      chatId: context.chatId,
-      worldBook: book,
-      entryUid: null,
-      entryVersion: 1,
-      floorBase: countFloors(),
-      floorBaseNarration: !!getSettings().memory.narrationMode,
-      prefs: (() => {
-        const o = Object.assign({}, prefs);
-        delete o._groupMode;
-        const nodeOwn = Array.isArray(prefs.__chainNodePrefs) ? (prefs.__chainNodePrefs[pos - 1] || {}).prefs || null : null;
-        if (nodeOwn && typeof nodeOwn === "object") Object.assign(o, nodeOwn);
-        delete o.__chainNodePrefs;
-        delete o.__chainNodes;
-        return o;
-      })(),
-      outline: parsed,
-      outlineRaw: rawText,
-      // 一手原文：模型输出的原样，编辑大纲只改 outlineRaw，不碰这一份（2026-11-30 需求 §4.40）
-      outlineRawModel: rawText,
-      parseQuality: quality,
-      // 2026-11-27 修：这里原来没有 tracker，链节点采用后当前事件就没有它，
-      // 盘点页读 triggeredNodes 直接崩（Cannot read properties of undefined）。
-      // 与单事件草稿保持一致，一次补齐；老卡由 healOutline 里的 ensureTracker 兜。
-      tracker: {
-        triggeredNodes: [],
-        pendingNodes: [],
-        progress: [],
-        refutedMisleads: [],
-        offPathBranches: [],
-        nodeVetoed: [],
-        autoCommitted: [],
-        manualNotes: ""
-      },
-      // 这次世界书取用的结论也留档（同单事件）
-      worldBookInfo: ctxParts && ctxParts.worldBookInfo || null,
-      // M16：在链里的位置
-      chain: {
-        id: chainId,
-        name: chain.chain_name || "",
-        idx: nodeIdx,
-        pos,
-        total: nodes.length
-      },
-      exitState: exitStateOf(parsed),
-      // 2026-11-09：生成失败就存下来，但打上标记。列表里会标出来、不能直接采用。
-      // 老事件没这个字段，读的时候按正常处理。
-      genFailed,
-      genFailReasons: failReasons
-    };
-    const meta = getMeta();
-    enforceDraftLimits(meta, id);
-    meta.events[id] = event;
-    saveMeta();
-    return event;
-  }
-  async function runChain(chain, chainId, prefs, mode, hooks) {
-    const h = hooks || {};
-    const nodes = Array.isArray(chain.nodes) ? chain.nodes : [];
-    const want = h.only && h.only.length ? h.only.map((x) => parseInt(x, 10)) : null;
-    const order = nodes.map((n, i) => n && n.idx != null ? parseInt(n.idx, 10) : i + 1).filter((idx) => !want || want.indexOf(idx) >= 0);
-    const made = [];
-    let prevExit = null;
-    beginWorldBookSession();
-    beginAbortableFlow();
-    for (let i = 0; i < order.length; i++) {
-      checkAbort(`第 ${i + 1}/${order.length} 个节点开跑之前`);
-      step(`生成第 ${i + 1}/${order.length} 个节点`);
-      const ev = await createChainNode(chain, order[i], chainId, prefs, prevExit);
-      made.push(ev);
-      prevExit = ev.exitState;
-      checkAbort(`第 ${i + 1}/${order.length} 个节点生成完之后`);
-      const done = h.onNode ? await h.onNode(ev, i, order.length) : void 0;
-      if (done === "stop") break;
-      if (mode === "manual" && i < order.length - 1 && typeof h.waitNext === "function") {
-        const go = await h.waitNext(i + 1, order.length);
-        if (go === "stop") break;
-      }
-    }
-    return made;
-  }
-  function withUserEndings(outline, prefs) {
-    const o = outline || {};
-    const userEnds = Array.isArray(prefs && prefs.endings) ? usableUserEndings(prefs) : [];
-    if (!userEnds.length) return o;
-    if (Array.isArray(o.endings) && o.endings.length) return o;
-    const out = [];
-    const goal = String(prefs && prefs.goal || "").trim();
-    if (goal) {
-      out.push({ when: "玩家按期望走通", result: goal, likelihood: String(prefs && prefs.goalLikelihood || "").trim() });
-    }
-    userEnds.forEach((e) => {
-      out.push({
-        when: String(e.when || "").trim(),
-        result: String(e.result || "").trim(),
-        likelihood: String(e.likelihood || "").trim()
-      });
-    });
-    o.endings = out;
-    return o;
-  }
-  function applyGoalLikelihood(outline, prefs) {
-    const o = outline;
-    const want = String(prefs && prefs.goalLikelihood || "").trim();
-    if (!want || !o || !Array.isArray(o.endings) || !o.endings.length) return o;
-    const first = o.endings[0];
-    if (!first || typeof first !== "object") return o;
-    o.endings[0] = Object.assign({}, first, { likelihood: want });
-    return o;
-  }
-  async function createEvent(eventName, prefs) {
-    const context = ctx();
-    if (!context) throw new Error("未取到酒馆上下文");
-    if (!context.chatId) throw new Error("请先打开一个对话");
-    const pick = pickWriteWorldBook();
-    if (!pick.book) throw new Error(pick.reason);
-    const book = pick.book;
-    const run = sessionForRun("event", eventName, prefsFingerprint({
-      eventName,
-      prefs
-    }));
-    S.openCodeSession = run.sid;
-    S.openCodeRedo = !!run.reused;
-    try {
-      pruneSessionMaps();
-    } catch (e) {
-    }
-    setBusy(true, false, "生成中", "gen");
-    beginAbortableFlow();
-    try {
-      startProgress("正在生成事件大纲");
-      step("准备提示词");
-      checkAbort("准备提示词");
-      const systemPrompt = buildOutlineSystemPrompt(prefs && prefs.eventMainType);
-      beginWorldBookSession();
-      const ctxParts = await gatherContext(null, { eventName, promptHint: prefs && prefs.promptHint, goal: prefs && prefs.goal });
-      checkAbort("读取完世界书与楼层");
-      step("组装最终 prompt");
-      const prompt = buildOutlinePrompt(eventName, prefs, ctxParts.worldBook, buildOutlineContextText(ctxParts));
-      const raw = await callModel(systemPrompt, prompt, ARMOR_PREFILL, null);
-      try {
-        settleArchivedLogs();
-      } catch (e) {
-      }
-      checkAbort("模型返回之后");
-      step("解析模型返回的大纲");
-      const { parsed, raw: rawText, quality } = parseOutline(
-        raw,
-        { stripContract: true, contractOn: !!(prefs && prefs.contractOn) }
-      );
-      const upstreamErr = String(raw || "").match(/Got response status (4\d\d|5\d\d)[^\n]*/);
-      if (!String(raw || "").trim() || upstreamErr) {
-        const why = upstreamErr ? upstreamErr[0].split(" at ")[0].trim() : "模型返回了空内容";
-        error("模型这次没有返回大纲：" + why);
-        throw new Error("模型这次没有返回大纲：" + why + "。这是上游接口的错误（多为限流、超时或余额不足），不是格式问题，稍后重试即可。");
-      }
-      if (quality && prefs) {
-        const gq = checkGainsFor(parsed, prefs);
-        const wantN = (Array.isArray(prefs.gains) ? prefs.gains : []).filter((x) => String(x || "").trim()).length;
-        debug(`节点收获：用户设 ${wantN} 条，大纲里收到 ${gainsOf(parsed).length} 处`);
-        if (gq.errors.length) {
-          warn("节点收获：" + gq.errors.join("；"));
-        }
-        if (gq.warns.length) {
-          debug("节点收获提示：" + gq.warns.join("；"));
-        }
-        const eq = checkAskedEndings(parsed, prefs);
-        if (eq.warns.length) {
-          debug("走向对照：" + eq.warns.join("；"));
-        }
-      }
-      if (quality && quality.drift && quality.drift.length) {
-        warn(`字段名没有按骨架输出：${quality.drift.join("；")}（渲染层容错，仍可正常显示）`);
-      }
-      const nodeCount = innerNodesOf(parsed).length;
-      const mtOfNode = String(parsed && parsed.event_type && parsed.event_type.primary || "").trim();
-      const nodesType = !mtOfNode || /案件|推理/.test(mtOfNode);
-      step(`解析完成：${nodeCount} 个信息节点` + (nodeCount ? "" : nodesType ? "（未识别到节点，原始输出可在日志页查看）" : "（本类型按自身字段推进度，不使用信息节点，属正常情况）"));
-      if (quality && !quality.ok) {
-        step(`⚠ 结构不完整：${quality.missing.join("；")}`);
-      }
-      const id = genEventId();
-      const meta = getMeta();
-      const givenName = String(eventName || "").trim();
-      const aiName = String(parsed && parsed.event_name || "").trim();
-      const finalName = givenName || aiName || `未命名事件（${(/* @__PURE__ */ new Date()).toLocaleDateString("zh-CN")}）`;
-      if (!givenName) {
-        if (aiName) log(`事件名留空，采用模型自动命名：「${finalName}」`);
-        else warn("事件名留空且模型未返回 event_name，已按日期兜底命名");
-      }
-      const event = {
-        id,
-        name: finalName,
-        autoNamed: !givenName,
-        brief: String(parsed && parsed.event_brief || "").trim(),
-        // 新事件先落成待选草稿：不写世界书、不设为当前事件。
-        // 用户点「采用」之后才真正生效，避免反复重生成时来回写删世界书
-        status: "draft",
-        createdAt: (/* @__PURE__ */ new Date()).toISOString(),
-        closedAt: null,
-        chatId: context.chatId,
-        worldBook: book,
-        entryUid: null,
-        entryVersion: 1,
-        // 自动盘点的计数基线：自上次盘点以来的楼层数（口径随转述模式变，见 countFloors）
-        floorBase: countFloors(),
-        // 记下基线是按哪种口径量的。模式一变，旧基线就失效，要按新口径重挂
-        floorBaseNarration: !!getSettings().memory.narrationMode,
-        // 只存真正的偏好项；界面草稿状态不进事件卡
-        prefs: (() => {
-          const o = Object.assign({}, prefs);
-          delete o._groupMode;
-          return o;
-        })(),
-        // 2026-11-23：用户手填过走向、模型却没写时，用手填的兜底
-        outline: applyGoalLikelihood(withUserEndings(parsed, prefs), prefs),
-        outlineRaw: rawText,
-        // 一手原文：链节点同单事件一致，留一份不可编辑的原样输出
-        outlineRawModel: rawText,
-        // 解析质量留档：事后在事件详情页能看到这次生成到底缺了什么
-        parseQuality: quality,
-        // 这次世界书取用的结论也留档：生成完的结果区要照着它说人话
-        worldBookInfo: ctxParts && ctxParts.worldBookInfo || null,
-        tracker: {
-          triggeredNodes: [],
-          pendingNodes: [],
-          // 2026-11-06：战斗目标与阶段用这套字符串 key（node 类型仍走 triggeredNodes）
-          progress: [],
-          refutedMisleads: [],
-          offPathBranches: [],
-          nodeVetoed: [],
-          autoCommitted: [],
-          manualNotes: ""
-        },
-        inventories: []
-      };
-      enforceDraftLimits(meta, id);
-      meta.events[id] = event;
-      saveMeta();
-      return event;
-    } catch (e) {
-      failProgress(e && e.message || String(e));
-      throw e;
-    } finally {
-      setBusy(false, true, null, "gen");
-    }
-  }
-  async function commitDraft(id, opts) {
-    const meta = getMeta();
-    const event = meta.events[id];
-    if (!event) throw new Error("找不到这个待选事件");
-    if (event.status !== "draft") throw new Error("这个事件不是待选状态");
-    const cur = getCurrentEvent();
-    if (cur) {
-      const sameChain = !!(opts && opts.allowChain && cur.chain && cur.chain.id && event.chain && event.chain.id && String(cur.chain.id) === String(event.chain.id));
-      if (!sameChain) {
-        throw new Error(`「${cur.name}」还在进行中，请先完结或废弃它，再采用新的待选事件`);
-      }
-    }
-    setBusy(true, false, "正在采用事件并写入世界书…", "adopt");
-    try {
-      const pick = pickWriteWorldBook();
-      const book = event.worldBook || pick.book;
-      if (!book) throw new Error(pick.reason);
-      const content = buildEntryContent(event, 0, "active");
-      const res = await upsertEventEntry(
-        book,
-        content,
-        `${ENTRY_PREFIX}${event.name}｜chatId=${event.chatId}`,
-        null,
-        event
-      );
-      event.entryUid = res.uid;
-      event.status = "active";
-      event.floorBase = countFloors();
-      event.floorBaseNarration = !!getSettings().memory.narrationMode;
-      meta.currentEventId = id;
-      saveMeta();
-      clearGenFormOnAdopt();
-      log(`已采用事件「${event.name}」，世界书条目 uid=${res.uid}`);
-      toast("已写入世界书。查看或手动编辑世界书前请先刷新页面（F5），否则基于旧数据修改会覆盖本次内容", { ms: 9e3 });
-      return event;
-    } catch (e) {
-      if (e && e.written && e.uid != null) {
-        event.entryUid = e.uid;
-        event.status = "active";
-        event.floorBase = countFloors();
-        event.floorBaseNarration = !!getSettings().memory.narrationMode;
-        meta.currentEventId = id;
-        try {
-          saveMeta();
-        } catch (e2) {
-        }
-        warn(`事件「${event.name}」的条目已写入（uid=${e.uid}）但校验未通过，已记账避免重复写入`);
-      }
-      failProgress(e && e.message || String(e));
-      throw e;
-    } finally {
-      setBusy(false, true, null, "adopt");
-    }
-  }
-  function draftCap(which) {
-    const sm = getSettings();
-    const raw = which === "chain" ? sm.draftCapChain !== void 0 ? sm.draftCapChain : MAX_CHAIN_DRAFTS_DEFAULT : sm.draftCapSingle !== void 0 ? sm.draftCapSingle : MAX_DRAFTS_DEFAULT;
-    let n = Math.floor(Number(raw));
-    if (!Number.isFinite(n)) n = which === "chain" ? MAX_CHAIN_DRAFTS_DEFAULT : MAX_DRAFTS_DEFAULT;
-    if (n < DRAFT_CAP_MIN) n = DRAFT_CAP_MIN;
-    if (n > DRAFT_CAP_MAX) n = DRAFT_CAP_MAX;
-    return n;
-  }
-  function buildSkeletonSampleYaml(mainType) {
-    const t = String(mainType || "").trim();
-    if (!t) return null;
-    let skel = null;
-    try {
-      skel = skeletonForType(t, {});
-    } catch (e) {
-      skel = null;
-    }
-    if (!skel || !skel.main) return null;
-    const lines = Array.isArray(skel.main) ? skel.main : String(skel.main).split("\n");
-    if (!lines.length) return null;
-    let noteCount = 0;
-    let lastNote = "";
-    const out = lines.map((raw) => {
-      if (typeof raw !== "string") return raw;
-      const hashAt = raw.lastIndexOf("#");
-      const note = hashAt >= 0 ? raw.slice(hashAt + 1).trim() : "";
-      const head = hashAt >= 0 ? raw.slice(0, hashAt) : raw;
-      if (!note) {
-        if (/^\s*-\s*""\s*$/.test(head) && lastNote) {
-          noteCount++;
-          return head.replace(/""(\s*)$/, '"' + lastNote.replace(/"/g, "'") + '"$1');
-        }
-        return head.replace(/\s+$/, "");
-      }
-      lastNote = note;
-      let line = head;
-      if (/^\s*-\s*0\s*$/.test(line) || /:\s*0\s*$/.test(line)) return line;
-      const quoted = line.replace(/:\s*""\s*$/, ': "' + note.replace(/"/g, "'") + '"');
-      if (quoted !== line) {
-        noteCount++;
-        return quoted;
-      }
-      const itemQuoted = line.replace(/^(\s*)-\s*""\s*$/, (mm, sp) => sp + '- "' + note.replace(/"/g, "'") + '"');
-      if (itemQuoted !== line) {
-        noteCount++;
-        return itemQuoted;
-      }
-      if (/:\s*$/.test(line)) return line + "   # " + note;
-      return line;
-    });
-    return { yaml: out.join("\n"), noteCount };
-  }
-  function makeMockDrafts(kind, nodeCount, opts) {
-    const meta = getMeta();
-    const chatId = (ctx() || {}).chatId || "";
-    const book = (getCurrentEvent() || {}).worldBook || (pickWriteWorldBook() || {}).book || "";
-    const n = Math.max(1, Math.min(8, Math.round(Number(nodeCount) || 1)));
-    const typeList = Array.isArray(opts && opts.types) && opts.types.length ? opts.types.map((x) => String(x || "").trim()).filter(Boolean) : ["案件推理"];
-    const typeAt = (i) => typeList[(i - 1) % typeList.length] || "案件推理";
-    const stamp = Date.now().toString(36);
-    const chainId = "chain_mock_" + stamp;
-    const hhmmss = (() => {
-      const d = /* @__PURE__ */ new Date();
-      const pad = (x) => String(x).padStart(2, "0");
-      return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-    })();
-    const chainName = `模拟事件链（${n} 节）@${hhmmss}`;
-    let cleared = 0;
-    for (const id of Object.keys(meta.events || {})) {
-      if (String(id).indexOf("evt-mock-") !== 0) continue;
-      const old = meta.events[id];
-      if (old && old.entryUid != null && old.worldBook) {
-        try {
-          const pr = deleteEventEntry(old.worldBook, old.entryUid);
-          if (pr && typeof pr.catch === "function") {
-            pr.catch((e) => warn(`清上一批模拟卡时删条目失败：${old.name}（uid=${old.entryUid}）`, e));
-          }
-        } catch (e) {
-          warn(`清上一批模拟卡时删条目失败：${old.name}（uid=${old.entryUid}）`, e);
-        }
-      }
-      delete meta.events[id];
-      if (String(meta.currentEventId || "") === String(id)) meta.currentEventId = null;
-      cleared++;
-    }
-    const made = [];
-    for (let i = 1; i <= n; i++) {
-      const isChain = kind === "chain";
-      const id = `evt-mock-${stamp}-${i}`;
-      const mainType = typeAt(i);
-      const name = isChain ? `${chainName}·第 ${i} 节·${mainType}` : `模拟事件 ${i}·${mainType}@${hhmmss}`;
-      const sample = buildSkeletonSampleYaml(mainType);
-      let outline = null;
-      if (sample) {
-        try {
-          const r = parseOutline(sample.yaml, { stripContract: false, contractOn: true });
-          outline = r && r.parsed ? r.parsed : null;
-        } catch (e) {
-          outline = null;
-          warn(`造骨架示例解析失败：${mainType}`, e);
-        }
-      }
-      if (!outline || typeof outline !== "object") {
-        outline = {
-          event_name: name,
-          event_brief: "（该类型没有骨架示例，仅造出外层空框）",
-          event_type: { primary: mainType, secondary: [] },
-          forbidden: ["不得提前说出真相"],
-          structure: {}
-        };
-      }
-      outline.event_name = name;
-      outline.event_type = { primary: mainType, secondary: [] };
-      const quality = checkOutlineQualityFor(outline, mainType);
-      const ev = {
-        id,
-        name,
-        autoNamed: false,
-        brief: String(outline.event_brief || ""),
-        status: "draft",
-        createdAt: new Date(Date.now() + i * 1e3).toISOString(),
-        closedAt: null,
-        chatId,
-        worldBook: book,
-        entryUid: null,
-        entryVersion: 1,
-        floorBase: countFloors(),
-        floorBaseNarration: false,
-        prefs: {},
-        outline,
-        outlineRaw: sample ? sample.yaml : "",
-        parseQuality: quality || checkOutlineQuality(outline)
-      };
-      if (isChain) {
-        ev.chain = { id: chainId, name: chainName, pos: i, total: n };
-      }
-      ensureTracker(ev);
-      meta.events[id] = ev;
-      made.push(id);
-    }
-    saveMeta();
-    log(`造模拟内容：${kind === "chain" ? `一条 ${n} 节的链` : `${n} 个单事件`}，清掉旧模拟卡 ${cleared} 张，新 id ${made.join("、")}`);
-    return { kind, count: n, made, cleared };
-  }
-  function enforceDraftLimits(meta, newId) {
-    if (!meta || !meta.events) return;
-    const all = Object.values(meta.events).filter((e) => e && e.id !== newId);
-    const singles = all.filter((e) => e.status === "draft" && !e.chain);
-    singles.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
-    while (singles.length >= draftCap("single")) {
-      const drop = singles.shift();
-      delete meta.events[drop.id];
-      cleanupDraftViewState(drop.id);
-      log(`待选事件已有 ${draftCap("single")} 个，挤掉最早的「${drop.name}」`);
-    }
-    const byChain = {};
-    for (const e of all) {
-      if (e.status !== "draft" || !e.chain || !e.chain.id) continue;
-      (byChain[e.chain.id] = byChain[e.chain.id] || []).push(e);
-    }
-    const born = Object.keys(byChain).map((cid) => {
-      const evs = byChain[cid].slice().sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
-      return {
-        id: cid,
-        at: String(evs[0] && evs[0].createdAt || ""),
-        evs,
-        name: evs[0] && evs[0].chain && evs[0].chain.name || ""
-      };
-    }).sort((a, b) => a.at.localeCompare(b.at));
-    const capChain = draftCap("chain");
-    const metaNew = meta.events[newId];
-    let extraNewChain = 0;
-    if (metaNew && metaNew.status === "draft" && metaNew.chain && metaNew.chain.id && !byChain[metaNew.chain.id]) {
-      extraNewChain = 1;
-    }
-    while (born.length + extraNewChain > capChain) {
-      if (!born.length) break;
-      const drop = born.shift();
-      for (const e of drop.evs) {
-        delete meta.events[e.id];
-        cleanupDraftViewState(e.id);
-      }
-      log(`待选链超过 ${capChain} 条，挤掉最早的「${drop.name || drop.id}」`);
-    }
-  }
-  function discardDraft(id) {
-    const meta = getMeta();
-    const event = meta.events[id];
-    if (!event || event.status !== "draft") return false;
-    delete meta.events[id];
-    cleanupDraftViewState(id);
-    saveMeta();
-    log(`已丢弃待选事件「${event.name}」`);
-    return true;
-  }
-  function cleanupDraftViewState(id) {
-    const key = String(id);
-    if (S.editingDraftId != null && String(S.editingDraftId) === key) {
-      discardPendingEdit();
-    }
-    if (S.previewDraftIds && S.previewDraftIds.delete && S.previewDraftIds.has(key)) {
-      S.previewDraftIds.delete(key);
-    }
-  }
-  function saveDraftEdit(id, patch) {
-    const meta = getMeta();
-    const event = meta.events[id];
-    if (!event) throw new Error("找不到这个待选事件");
-    if (event.status !== "draft") {
-      throw new Error("只能编辑还没采用的事件；已采用的大纲已经写进世界书，请废弃后重新生成");
-    }
-    const p = patch || {};
-    const rawText = String(p.raw == null ? "" : p.raw);
-    if (!rawText.trim()) throw new Error("大纲内容为空，保存会清空这个事件");
-    const r = parseOutline(rawText);
-    const fatal = [];
-    if (!r.parsed || typeof r.parsed !== "object" || !Object.keys(r.parsed).length) {
-      fatal.push("解析不出任何字段，这份内容不是合法的 YAML");
-    }
-    if (!String(r.raw || "").trim()) {
-      fatal.push("内容为空");
-    }
-    if (!fatal.length) {
-      const shape = checkOutlineShape(r.parsed);
-      const outerOk = !!(shape && shape.ok);
-      let hasProgress = false;
-      try {
-        hasProgress = progressItemsOf(r.parsed).items.length > 0;
-      } catch (e) {
-        hasProgress = false;
-      }
-      if (!outerOk && !hasProgress) {
-        fatal.push("内容结构不完整，疑似缩进或破折号被改坏");
-      }
-    }
-    if (fatal.length) {
-      warn(`大纲编辑未保存（格式错误）：${fatal.join("；")}`);
-      throw new Error("格式有问题，没有保存：" + fatal.join("；") + "。请检查缩进、冒号与破折号是否被删除。");
-    }
-    const issues = checkOutlineRefs(r.parsed);
-    if (issues.length) warn(`编辑后大纲自检：${issues.join("；")}`);
-    event.outline = r.parsed;
-    event.outlineRaw = rawText;
-    const parsedName = String(r.parsed.event_name || "").trim();
-    if (parsedName && parsedName !== event.name) {
-      event.name = parsedName;
-      event.autoNamed = false;
-    }
-    const brief = String(r.parsed.event_brief || "").trim();
-    if (brief) event.brief = brief;
-    event.parseQuality = checkOutlineShape(r.parsed);
-    event.editedAt = (/* @__PURE__ */ new Date()).toISOString();
-    event.editedCount = (event.editedCount || 0) + 1;
-    saveMeta();
-    log(`已保存待选事件「${event.name}」的大纲编辑（第 ${event.editedCount} 次，${rawText.length} 字）`);
-    return { event, quality: event.parseQuality, issues };
-  }
-  function checkOutlineShape(outline) {
-    const o = outline || {};
-    const hinted = String(o.event_type && o.event_type.primary || "").trim();
-    return checkOutlineQualityFor(o, hinted);
-  }
-  function checkOutlineRefs(outline) {
-    if (!outline || typeof outline !== "object") return [];
-    const issues = [];
-    const nodes = innerNodesOf(outline);
-    const ids = nodes.map((n) => Number(nodeId(n))).filter((n) => Number.isFinite(n));
-    for (let i = 1; i <= ids.length; i++) {
-      if (!ids.includes(i)) {
-        issues.push(`节点编号从 1 到 ${ids.length} 之间缺 ${i}`);
-        break;
-      }
-    }
-    const dup = ids.filter((n, i) => ids.indexOf(n) !== i);
-    if (dup.length) issues.push(`节点编号重复：${[...new Set(dup)].join("、")}`);
-    if (!nodes.length) issues.push("没有识别到任何信息节点");
-    const idSet = new Set(ids);
-    const pathsRaw = innerField(outline, "paths");
-    (Array.isArray(pathsRaw) ? pathsRaw : []).forEach((s, i) => {
-      if (!s || typeof s !== "object") return;
-      const ref = s.node;
-      if (ref == null) return;
-      const refs = Array.isArray(ref) ? ref : [ref];
-      refs.forEach((r) => {
-        const v = Number(r);
-        if (Number.isFinite(v) && !idSet.has(v)) {
-          issues.push(`推进路径第 ${s.step || i + 1} 步引用了不存在的节点 ${r}`);
-        }
-      });
-    });
-    for (const n of nodes) {
-      const rb = n.refute_by;
-      if (rb == null) continue;
-      (Array.isArray(rb) ? rb : [rb]).forEach((r) => {
-        const v = Number(r);
-        if (Number.isFinite(v) && !idSet.has(v)) {
-          issues.push(`节点 ${nodeId(n)} 的反向证据引用了不存在的节点 ${r}`);
-        }
-      });
-    }
-    return issues;
-  }
-  function outlineToYaml(outline) {
-    if (!outline || typeof outline !== "object") return "";
-    const q = (s) => {
-      const t = String(s).replace(/\\r/g, "");
-      if (/[\\n"'#:]/.test(t) || /^\\s|\\s$/.test(t) || /^(true|false|null|~|\\d+(\\.\\d+)?)$/.test(t)) {
-        return JSON.stringify(t);
-      }
-      return t;
-    };
-    const scalar = (v) => {
-      if (v == null) return "null";
-      if (Array.isArray(v)) return "[" + v.map((x) => q(typeof x === "object" ? JSON.stringify(x) : x)).join(", ") + "]";
-      if (typeof v === "object") return null;
-      return q(v);
-    };
-    const lines = [];
-    const pushKV = (k, v, indent) => {
-      const pad = " ".repeat(indent);
-      const s = scalar(v);
-      lines.push(`${pad}${k}: ${s}`);
-    };
-    const pushBlockOrKV = (k, v, indent) => {
-      const pad = " ".repeat(indent);
-      if (v == null) return;
-      if (typeof v === "string") {
-        if (v.includes("\\n")) {
-          lines.push(`${pad}${k}: |`);
-          v.split("\\n").forEach((l) => lines.push(`${pad}  ${l}`));
-        } else pushKV(k, v, indent);
-        return;
-      }
-      if (Array.isArray(v)) {
-        if (!v.length) {
-          lines.push(`${pad}${k}: []`);
-          return;
-        }
-        lines.push(`${pad}${k}:`);
-        for (const item of v) writeListItem(item, indent + 2, "");
-        return;
-      }
-      if (typeof v === "object") {
-        const entries = Object.entries(v).filter(([, x]) => x !== void 0);
-        if (!entries.length) {
-          lines.push(`${pad}${k}: {}`);
-          return;
-        }
-        lines.push(`${pad}${k}:`);
-        for (const [k2, v2] of entries) pushBlockOrKV(k2, v2, indent + 2);
-        return;
-      }
-      pushKV(k, v, indent);
-    };
-    const writeListItem = (item, indent) => {
-      const pad = " ".repeat(indent);
-      if (item == null || typeof item !== "object") {
-        lines.push(`${pad}- ${scalar(item)}`);
-        return;
-      }
-      if (Array.isArray(item)) {
-        lines.push(`${pad}-`);
-        item.forEach((x) => writeListItem(x, indent + 2));
-        return;
-      }
-      const entries = Object.entries(item).filter(([, x]) => x !== void 0);
-      if (!entries.length) {
-        lines.push(`${pad}- {}`);
-        return;
-      }
-      entries.forEach(([k, v], idx) => {
-        if (idx === 0) {
-          const s = scalar(v);
-          if (s != null) return lines.push(`${pad}- ${k}: ${s}`);
-          lines.push(`${pad}- ${k}:`);
-        } else if (v === null) {
-          lines.push(`${pad}  ${k}: null`);
-        } else if (typeof v === "object") {
-          pushBlockOrKV(k, v, indent + 2);
-          return;
-        } else {
-          const s = scalar(v);
-          lines.push(`${pad}  ${k}: ${s}`);
-          return;
-        }
-        if (typeof v === "object") {
-          if (Array.isArray(v)) {
-            if (!v.length) lines[lines.length - 1] += " []";
-            else v.forEach((x) => writeListItem(x, indent + 4));
-          } else {
-            const es = Object.entries(v).filter(([, x]) => x !== void 0);
-            if (!es.length) lines[lines.length - 1] += " {}";
-            else es.forEach(([k2, v2]) => pushBlockOrKV(k2, v2, indent + 4));
-          }
-        } else if (typeof v === "string" && v.includes("\\n")) {
-          lines.push(`${pad}  ${k}: ${v.split("\\n").join(`\\n${pad}    `)}`);
-        }
-      });
-    };
-    for (const [k, v] of Object.entries(outline)) {
-      if (v === void 0) continue;
-      pushBlockOrKV(k, v, 0);
-    }
-    return lines.join("\\n") + "\\n";
-  }
-  async function runInventory(owner) {
-    const event = getCurrentEvent();
-    if (!event) throw new Error("当前没有进行中的事件");
-    if (event.status !== "active") throw new Error("该事件已结束");
-    const inventoryOwner = owner || "inv";
-    setBusy(true, false, "生成中", inventoryOwner);
-    beginAbortableFlow();
-    try {
-      startProgress("正在盘点事件状态", "status-event");
-      step("准备提示词");
-      beginWorldBookSession();
-      const parts = await gatherContext(event, { eventName: event && event.name, promptHint: event && event.prefs && event.prefs.promptHint || "", goal: event && event.prefs && event.prefs.goal || "" });
-      const systemPrompt = buildInventorySystemPrompt();
-      const prompt = buildInventoryPrompt(parts, event);
-      const raw = await callModel(systemPrompt, prompt);
-      step("解析盘点结果");
-      const { structured, raw: rawText } = parseInventory(raw);
-      step(structured ? "结构化结果解析成功" : "未解析到结构化结果，仅保留文字报告");
-      const round = (event.inventories || []).length + 1;
-      const record = {
-        at: (/* @__PURE__ */ new Date()).toISOString(),
-        round,
-        raw: rawText,
-        parsed: structured,
-        committedToBook: false
-      };
-      if (structured) {
-        const t = event.tracker;
-        const mode = getSettings().tracker.mode;
-        const vetoed = new Set(t.nodeVetoed || []);
-        const triggered = new Set(t.triggeredNodes || []);
-        const pending = /* @__PURE__ */ new Set();
-        for (const n of Array.isArray(structured.triggeredNodes) ? structured.triggeredNodes : []) {
-          const num = Number(n);
-          if (!Number.isFinite(num)) continue;
-          if (vetoed.has(num)) continue;
-          if (mode === "manual") continue;
-          if (mode === "semi") {
-            if (!triggered.has(num)) pending.add(num);
-            continue;
-          }
-          if (!triggered.has(num)) {
-            triggered.add(num);
-            t.autoCommitted.push({ node: num, at: record.at, round });
-          }
-        }
-        if (mode === "semi") {
-          t.pendingNodes = Array.from(pending).sort((a, b) => a - b);
-          record.suggestedNodes = t.pendingNodes.slice();
-          log(`半自动：模型建议计入 ${t.pendingNodes.length ? t.pendingNodes.join("、") : "无"}，等待确认`);
-        }
-        if (mode === "auto") {
-          t.triggeredNodes = Array.from(triggered).sort((a, b) => a - b);
-        }
-        if (Array.isArray(structured.triggeredProgress) && structured.triggeredProgress.length) {
-          const valid = new Set(progressItemsOf(event.outline).items.map((it) => it.key));
-          if (mode !== "manual") {
-            const done = new Set(t.progress || []);
-            for (const k of structured.triggeredProgress) {
-              const key = String(k || "").trim();
-              if (!valid.has(key)) continue;
-              if (mode === "semi") {
-                if (!record.suggestedProgress) record.suggestedProgress = [];
-                if (!done.has(key)) record.suggestedProgress.push(key);
-                continue;
-              }
-              if (!done.has(key)) {
-                done.add(key);
-                t.autoCommitted.push({ progress: key, at: record.at, round });
-              }
-            }
-            if (mode === "auto") t.progress = Array.from(done).sort();
-            if (mode === "semi") {
-              log(`半自动：模型建议计入 ${record.suggestedProgress.length} 个进度条目，等待确认`);
-            }
-          }
-        }
-        if (Array.isArray(structured.refutedMisleads) && mode === "auto") {
-          const set = new Set(t.refutedMisleads || []);
-          for (const r of structured.refutedMisleads) set.add(String(r));
-          t.refutedMisleads = Array.from(set);
-        }
-        if (Array.isArray(structured.offPathBranches) && mode === "auto") {
-          t.offPathBranches = structured.offPathBranches.filter((o) => o && o.desc);
-        }
-      }
-      event.inventories = event.inventories || [];
-      event.inventories.push(record);
-      event.entryVersion = (event.entryVersion || 1) + 1;
-      const content = buildEntryContent(event, round);
-      const res = await upsertEventEntry(
-        event.worldBook,
-        content,
-        `${ENTRY_PREFIX}${event.name}｜chatId=${event.chatId}`,
-        event.entryUid,
-        event
-      );
-      if (String(event.entryUid) !== String(res.uid)) {
-        event.entryUid = res.uid;
-      }
-      if (res && res.uid != null) event.entryUid = res.uid;
-      event.floorBase = countFloors();
-      event.floorBaseNarration = !!getSettings().memory.narrationMode;
-      saveMeta();
-      toast("盘点已写回世界书。要查看或手动编辑世界书，请先刷新页面（F5），否则改的是旧数据，会把这批内容盖掉", { ms: 9e3 });
-      return { record, event };
-    } catch (e) {
-      failProgress(e && e.message || String(e));
-      throw e;
-    } finally {
-      setBusy(false, true, null, inventoryOwner);
-    }
-  }
-  function clearSiblingEntryRefs(meta, closedEvent, deletedUid) {
-    if (!meta || !meta.events || !closedEvent) return 0;
-    const hasUid = deletedUid != null;
-    const chainId = closedEvent.chain && closedEvent.chain.id ? String(closedEvent.chain.id) : "";
-    let cleared = 0;
-    for (const ev of Object.values(meta.events)) {
-      if (!ev || ev === closedEvent) continue;
-      if (ev.entryUid == null) continue;
-      if (hasUid && String(ev.entryUid) !== String(deletedUid)) continue;
-      if (String(ev.worldBook || "") !== String(closedEvent.worldBook || "")) continue;
-      if (String(ev.chatId || "") !== String(closedEvent.chatId || "")) continue;
-      const sameChain = chainId && ev.chain && ev.chain.id && String(ev.chain.id) === chainId;
-      const isHistorical = ev.status !== "draft" && ev.status !== "active";
-      if (!sameChain && !isHistorical) continue;
-      warn(`清掉事件「${ev.name}」指向 uid=${ev.entryUid} 的旧记录（${sameChain ? "同一链" : "历史卡片"}，该条目已不属于它）`);
-      ev.entryUid = null;
-      cleared++;
-    }
-    return cleared;
-  }
-  async function closeEvent(abandoned) {
-    const event = getCurrentEvent();
-    if (!event) throw new Error("当前没有事件");
-    setBusy(true, false, abandoned ? "正在废弃事件并清理世界书条目…" : "正在完结事件并清理世界书条目…", "close");
-    try {
-      let deletedUid = null;
-      if (event.entryUid != null || event.worldBook) {
-        const book = event.worldBook || pickWriteWorldBook().book;
-        if (book) {
-          const before = findEventEntryUid(await readWorldBook(book), event);
-          const res = await deleteEventEntryForEvent(book, event);
-          if (res && res.deleted) deletedUid = before != null ? before : event.entryUid;
-        }
-        event.entryUid = null;
-      }
-      event.status = abandoned ? "abandoned" : "completed";
-      event.closedAt = (/* @__PURE__ */ new Date()).toISOString();
-      const meta = getMeta();
-      meta.currentEventId = null;
-      const cleared = clearSiblingEntryRefs(meta, event, deletedUid);
-      if (cleared) log(`收尾时清掉 ${cleared} 条指向已删除条目的旧记录（同一链或同书同对话的历史卡片）`);
-      await applyRetention(meta);
-      S.openCodeSession = "";
-      saveMeta();
-      log(`事件「${event.name}」已${abandoned ? "废弃" : "完结"}，世界书条目已清理，事件卡转历史`);
-      const next = chainNextNode(meta, event);
-      try {
-        const nm = String(event.chain && event.chain.name || next && next.chain && next.chain.name || "").trim();
-        S.openCodeSession = nm ? peekSessionForRun("chain", nm) : "";
-      } catch (e) {
-        S.openCodeSession = "";
-      }
-      if (next) {
-        if (String(next.status) === "queued") {
-          try {
-            await startQueuedEvent(next, meta);
-            toast(`已接续到第 ${next.chain.pos} 节「${next.name}」`);
-          } catch (e) {
-            meta.chainResume = {
-              chainId: String(event.chain && event.chain.id || ""),
-              pos: Number(next.chain.pos) || 0,
-              name: next.name
-            };
-            saveMeta();
-            error(`接续第 ${next.chain.pos} 节「${next.name}」失败：`, e);
-            toast("下一节没写进世界书：" + (e && e.message || e) + "\n到「盘点」页点「接续下一节」可以重试", { bad: true, ms: 9e3 });
-          }
-        } else if (String(next.status) === "active" && next.entryUid == null) {
-          try {
-            await startQueuedEvent(next, meta);
-            toast(`已接续到第 ${next.chain.pos} 节「${next.name}」`);
-          } catch (e) {
-            meta.chainResume = {
-              chainId: String(event.chain && event.chain.id || ""),
-              pos: Number(next.chain.pos) || 0,
-              name: next.name
-            };
-            saveMeta();
-            error(`接续第 ${next.chain.pos} 节「${next.name}」失败：`, e);
-            toast("下一节没写进世界书：" + (e && e.message || e) + "\n到「盘点」页点「接续下一节」可以重试", { bad: true, ms: 9e3 });
-          }
-        } else if (String(next.status) === "active" && next.entryUid != null) {
-          next.floorBase = countFloors();
-          next.floorBaseNarration = !!getSettings().memory.narrationMode;
-          meta.currentEventId = next.id;
-          saveMeta();
-          log(`已接续到存量节点「${next.name}」（条目本来就在，未重写）`);
-          toast(`已接续到第 ${next.chain.pos} 节「${next.name}」`);
-        }
-      }
-      return event;
-    } finally {
-      setBusy(false, null, null, "close");
-    }
-  }
-  async function applyRetention(meta) {
-    const s = getSettings();
-    const all = Object.values(meta.events || {});
-    const pick = (status) => all.filter((e) => e.status === status).sort((a, b) => String(b.closedAt || "").localeCompare(String(a.closedAt || "")));
-    const done = pick("completed");
-    const limitDone = Math.max(1, Number(s.retention.completed) || 20);
-    const dropDone = done.slice(limitDone);
-    for (const e of dropDone) {
-      delete meta.events[e.id];
-    }
-    if (dropDone.length) log(`历史保留：完结事件超上限 ${limitDone}，清理了 ${dropDone.length} 条最旧的：${dropDone.map((e) => e.name).join("、")}`);
-    const ab = pick("abandoned");
-    const limitAb = Math.max(1, Number(s.retention.abandoned) || 3);
-    const dropAb = ab.slice(limitAb);
-    for (const e of dropAb) {
-      delete meta.events[e.id];
-    }
-    if (dropAb.length) log(`历史保留：废弃事件超上限 ${limitAb}，清理了 ${dropAb.length} 条最旧的：${dropAb.map((e) => e.name).join("、")}`);
-    const orph = all.filter((e) => e.status === "orphaned").sort((a, b) => String(b.reconciledAt || b.closedAt || "").localeCompare(String(a.reconciledAt || a.closedAt || "")));
-    const limitOrph = Math.max(1, Number(s.retention.abandoned) || 3);
-    const dropOrph = orph.slice(limitOrph);
-    for (const e of dropOrph) {
-      delete meta.events[e.id];
-    }
-    if (dropOrph.length) log(`历史保留：条目已丢失超上限 ${limitOrph}，清理了 ${dropOrph.length} 条最旧的：${dropOrph.map((e) => e.name).join("、")}`);
-  }
-  function chainHasLaterAdopted(ev, events) {
-    if (!ev || !Array.isArray(ev.inventories) || !ev.inventories.length) return false;
-    const cid = ev.chain && ev.chain.id ? String(ev.chain.id) : "";
-    if (!cid) return false;
-    const pos = Number(ev.chain && ev.chain.pos) || 0;
-    for (const other of Object.values(events || {})) {
-      if (!other || other === ev) continue;
-      if (!other.chain || String(other.chain.id || "") !== cid) continue;
-      if (!(Number(other.chain.pos) > pos)) continue;
-      const st = String(other.status || "");
-      if (st === "draft" || st === "queued") continue;
-      return true;
-    }
-    return false;
-  }
-  function chainNextNode(meta, ev) {
-    if (!meta || !meta.events || !ev || !ev.chain || !ev.chain.id) return null;
-    const want = (Number(ev.chain.pos) || 0) + 1;
-    for (const other of Object.values(meta.events)) {
-      if (!other || other === ev) continue;
-      if (!other.chain || String(other.chain.id || "") !== String(ev.chain.id)) continue;
-      if (Number(other.chain.pos) !== want) continue;
-      return other;
-    }
-    return null;
-  }
-  async function startQueuedEvent(ev, meta) {
-    const m = meta || getMeta();
-    if (!ev) throw new Error("没有要接续的节点");
-    const book = ev.worldBook || pickWriteWorldBook().book;
-    if (!book) throw new Error("没有可写的世界书");
-    const res = await upsertEventEntry(
-      book,
-      buildEntryContent(ev, 0, "active"),
-      `${ENTRY_PREFIX}${ev.name}｜chatId=${ev.chatId}`,
-      ev.entryUid,
-      ev
-    );
-    ev.entryUid = res.uid;
-    ev.status = "active";
-    ev.floorBase = countFloors();
-    ev.floorBaseNarration = !!getSettings().memory.narrationMode;
-    m.currentEventId = ev.id;
-    m.chainResume = null;
-    saveMeta();
-    log(`已接续「${ev.name}」，世界书条目 uid=${res.uid}`);
-    return ev;
-  }
-  async function resumeChainEvent() {
-    const meta = getMeta();
-    const r = meta && meta.chainResume;
-    if (!r) throw new Error("没有待接续的节点");
-    const cur = getCurrentEvent();
-    if (cur) throw new Error(`「${cur.name}」还在进行中，请先完结或废弃它再接续`);
-    const ev = Object.values(meta.events).find((e) => e && e.chain && String(e.chain.id || "") === String(r.chainId) && Number(e.chain.pos) === Number(r.pos));
-    if (!ev) throw new Error("待接续的节点找不到了");
-    return startQueuedEvent(ev, meta);
-  }
-  async function reconcileEventEntries(apply) {
-    const meta = getMeta();
-    const report = { scanned: 0, lost: [], superseded: [], drifted: [], unreadable: [], applied: 0, currentCleared: "", counts: null, book: null };
-    if (!meta || !meta.events) return report;
-    const allEv = Object.values(meta.events).filter(Boolean);
-    report.counts = {
-      total: allEv.length,
-      active: allEv.filter((e) => e.status === "active").length,
-      draftNoEntry: allEv.filter((e) => e.status === "draft" && e.entryUid == null).length,
-      draftWithEntry: allEv.filter((e) => e.status === "draft" && e.entryUid != null).length,
-      queued: allEv.filter((e) => e.status === "queued").length,
-      history: allEv.filter((e) => e.status !== "active" && e.status !== "draft" && e.status !== "queued").length,
-      noBook: allEv.filter((e) => (e.status === "active" || e.status === "draft") && !e.worldBook).length
-    };
-    clearWorldBookCache();
-    const list = Object.values(meta.events).filter((ev) => ev && ev.worldBook && (ev.status === "active" || ev.status === "draft" && ev.entryUid != null));
-    report.scanned = list.length;
-    const dataByBook = {};
-    const readBookOnce = async (bookName) => {
-      const key = String(bookName);
-      if (Object.prototype.hasOwnProperty.call(dataByBook, key)) return dataByBook[key];
-      try {
-        dataByBook[key] = await readWorldBookWithTimeout(key, 8e3);
-      } catch (e) {
-        dataByBook[key] = null;
-        if (report.unreadable.indexOf(key) < 0) report.unreadable.push(key);
-        warn(`对账：读取世界书「${key}」失败，这本书里的事件本次跳过`, e);
-      }
-      return dataByBook[key];
-    };
-    const targetBook = (getCurrentEvent() || {}).worldBook || (pickWriteWorldBook() || {}).book || "";
-    if (targetBook) {
-      const data = await readBookOnce(targetBook);
-      if (data) {
-        const entries = Object.values(data && data.entries || {});
-        report.book = {
-          name: String(targetBook),
-          total: entries.length,
-          mine: entries.filter((e) => String(e && e.comment || "").startsWith(ENTRY_PREFIX)).length
-        };
-      }
-    }
-    if (!list.length) return report;
-    for (const ev of list) await readBookOnce(ev.worldBook);
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    for (const ev of list) {
-      const data = dataByBook[String(ev.worldBook)];
-      if (!data) continue;
-      const found = findEventEntryUid(data, ev);
-      if (found == null) {
-        report.lost.push(ev);
-        if (!apply) continue;
-        ev.lostUid = ev.entryUid == null ? null : ev.entryUid;
-        ev.entryUid = null;
-        ev.status = "orphaned";
-        ev.reconciledAt = nowIso;
-        if (String(meta.currentEventId || "") === String(ev.id)) {
-          meta.currentEventId = null;
-          report.currentCleared = ev.name;
-        }
-        report.applied++;
-        continue;
-      }
-      if (String(found) !== String(ev.entryUid)) {
-        report.drifted.push(ev);
-        if (apply) {
-          ev.entryUid = found;
-          report.applied++;
-        }
-      }
-      if (chainHasLaterAdopted(ev, meta.events)) {
-        report.superseded.push(ev);
-        if (apply) {
-          ev.status = "superseded";
-          ev.reconciledAt = nowIso;
-          if (String(meta.currentEventId || "") === String(ev.id)) {
-            meta.currentEventId = null;
-            report.currentCleared = ev.name;
-          }
-          report.applied++;
-        }
-      }
-    }
-    if (apply && report.applied) {
-      await applyRetention(meta);
-      saveMeta();
-      log(`对账已落状态：条目已丢失 ${report.lost.length} 条、已被后续取代 ${report.superseded.length} 条、编号纠正 ${report.drifted.length} 条` + (report.currentCleared ? `；当前事件「${report.currentCleared}」的指针已清空` : ""));
-    }
-    return report;
-  }
-  async function clearSupersededEntries() {
-    const meta = getMeta();
-    const out = { total: 0, cleared: [], gone: [], failed: [] };
-    if (!meta || !meta.events) return out;
-    const list = Object.values(meta.events).filter((ev) => ev && ev.status === "superseded" && ev.worldBook && ev.entryUid != null);
-    out.total = list.length;
-    if (!list.length) return out;
-    clearWorldBookCache();
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    for (const ev of list) {
-      try {
-        const res = await deleteEventEntryForEvent(ev.worldBook, ev);
-        if (res && res.deleted) out.cleared.push(ev);
-        else out.gone.push(ev);
-        ev.entryUid = null;
-        ev.entryClearedAt = nowIso;
-      } catch (e) {
-        out.failed.push(ev);
-        warn(`清除异常条目：「${ev.name}」的条目删除失败`, e);
-      }
-    }
-    if (out.cleared.length || out.gone.length) saveMeta();
-    if (out.cleared.length) log(`清除异常条目：已删除 ${out.cleared.length} 条已被取代事件的条目：${out.cleared.map((e) => e.name).join("、")}`);
-    if (out.gone.length) log(`清除异常条目：${out.gone.length} 条事件的条目原本已不存在，仅清空卡片上的编号：${out.gone.map((e) => e.name).join("、")}`);
-    if (out.failed.length) error(`清除异常条目：${out.failed.length} 条删除失败，卡片编号保持不变：${out.failed.map((e) => e.name).join("、")}`);
-    return out;
-  }
-  function getProgressSet(event) {
-    return new Set(event && event.tracker && event.tracker.progress || []);
-  }
-  function toggleProgress(key) {
-    const event = getCurrentEvent();
-    if (!event) return;
-    if (!event.tracker) event.tracker = {};
-    const done = getProgressSet(event);
-    if (done.has(key)) done.delete(key);
-    else done.add(key);
-    event.tracker.progress = Array.from(done).sort();
-    log(`手动${done.has(key) ? "计入" : "撤销"}进度 ${key}（当前已完成 ${event.tracker.progress.length} 项）`);
-    saveMeta();
-  }
-  function toggleNode(nodeId2) {
-    const event = getCurrentEvent();
-    if (!event) return;
-    const triggered = new Set(event.tracker.triggeredNodes || []);
-    const vetoed = new Set(event.tracker.nodeVetoed || []);
-    const pending = new Set(event.tracker.pendingNodes || []);
-    const id = Number(nodeId2);
-    if (triggered.has(id)) {
-      triggered.delete(id);
-      vetoed.add(id);
-    } else {
-      triggered.add(id);
-      vetoed.delete(id);
-    }
-    pending.delete(id);
-    event.tracker.triggeredNodes = Array.from(triggered).sort((a, b) => a - b);
-    event.tracker.nodeVetoed = Array.from(vetoed).sort((a, b) => a - b);
-    event.tracker.pendingNodes = Array.from(pending).sort((a, b) => a - b);
-    log(`手动${triggered.has(id) ? "计入" : "撤销"}节点 ${id}（当前已触发 ${event.tracker.triggeredNodes.length} 个）`);
-    saveMeta();
-    if (!triggered.has(id)) {
-      toast(`已撤销节点 ${id}：自动盘点将不再勾选该节点。如需恢复，请到盘点页点击「恢复自动勾选」`, { bad: true });
-    }
-  }
-  function restoreVetoedNodes() {
-    const event = getCurrentEvent();
-    if (!event) return 0;
-    const t = event.tracker || {};
-    const vetoed = (t.nodeVetoed || []).slice();
-    if (!vetoed.length) return 0;
-    const auto = (t.autoCommitted || []).slice();
-    const hitAuto = auto.filter((a) => vetoed.includes(a.node)).map((a) => a.node);
-    let n = 0;
-    if (hitAuto.length) {
-      t.autoCommitted = auto.filter((a) => !hitAuto.includes(a.node));
-      log(`已撤回 ${hitAuto.length} 个自动勾选并交回模型判断（${hitAuto.join("、")}）`);
-      n += hitAuto.length;
-    }
-    const rest = vetoed.filter((id) => !hitAuto.includes(id));
-    if (rest.length) {
-      n += rest.length;
-      log(`已恢复 ${rest.length} 个被否决的节点，自动盘点会重新判断（${rest.join("、")}）`);
-    }
-    t.nodeVetoed = [];
-    saveMeta();
-    return n;
-  }
-  function confirmPending(nodeId2) {
-    const event = getCurrentEvent();
-    if (!event) return;
-    const id = Number(nodeId2);
-    const pending = new Set(event.tracker.pendingNodes || []);
-    if (!pending.has(id)) return;
-    const triggered = new Set(event.tracker.triggeredNodes || []);
-    const vetoed = new Set(event.tracker.nodeVetoed || []);
-    triggered.add(id);
-    vetoed.delete(id);
-    pending.delete(id);
-    event.tracker.triggeredNodes = Array.from(triggered).sort((a, b) => a - b);
-    event.tracker.nodeVetoed = Array.from(vetoed).sort((a, b) => a - b);
-    event.tracker.pendingNodes = Array.from(pending).sort((a, b) => a - b);
-    event.tracker.autoCommitted.push({ node: id, at: (/* @__PURE__ */ new Date()).toISOString(), round: (event.inventories || []).length, confirmed: true });
-    log(`确认建议：节点 ${id} 已计入（剩余待确认 ${pending.size} 个）`);
-    saveMeta();
-  }
-  function dismissPending(nodeId2) {
-    const event = getCurrentEvent();
-    if (!event) return;
-    const id = Number(nodeId2);
-    const pending = new Set(event.tracker.pendingNodes || []);
-    if (!pending.has(id)) return;
-    pending.delete(id);
-    event.tracker.pendingNodes = Array.from(pending).sort((a, b) => a - b);
-    log(`忽略建议：节点 ${id}（剩余待确认 ${pending.size} 个）`);
-    saveMeta();
   }
 
   // src/ui.js
@@ -17310,65 +17076,6 @@ ${rawText}`);
       d.generated = d.generated.map((x) => x && x.id && m.events[x.id] ? m.events[x.id] : null).filter(Boolean);
     }
     S.chainDraft = d;
-  }
-  function renderChainContract(prefs) {
-    if (!prefs.__chainContract || typeof prefs.__chainContract !== "object") prefs.__chainContract = {};
-    if (!Array.isArray(prefs.__chainContractCoverage)) prefs.__chainContractCoverage = [];
-    const save = () => persistGenForm();
-    const box = el("details", "eo-nodetrig");
-    const sum = el("summary", "eo-nodetrig-sum");
-    sum.appendChild(el("span", null, "委托"));
-    box.appendChild(sum);
-    box.appendChild(el("div", "eo-hint", "引用待选任务："));
-    box.appendChild(renderTaskRefPicker(prefs.__chainContractRef, (ref) => {
-      prefs.__chainContractRef = ref || null;
-      save();
-    }));
-    if (prefs.__chainContractRef && prefs.__chainContractRef.id) {
-      const t = getTask(prefs.__chainContractRef.id);
-      if (t) box.appendChild(el("div", "eo-outline-text", buildTaskEntryContent(t.fields, t.name)));
-    }
-    const listBox = el("div");
-    const paint = () => {
-      listBox.textContent = "";
-      if (!(prefs.__chainContractRef && prefs.__chainContractRef.id)) return;
-      const nodeCount = chainNodeCountOf(prefs.__chainNodes);
-      if (nodeCount > 0) {
-        listBox.appendChild(el("div", "eo-hint", "委托覆盖事件范围"));
-        for (let i = 0; i < nodeCount; i++) {
-          const pos = i + 1;
-          const n = (Array.isArray(prefs.__chainNodePrefs) ? prefs.__chainNodePrefs[i] : null) || {};
-          const row = el("div", "eo-row");
-          row.style.display = "flex";
-          row.style.alignItems = "center";
-          row.style.gap = "6px";
-          const chk = document.createElement("input");
-          chk.type = "checkbox";
-          chk.style.width = "15px";
-          chk.style.height = "15px";
-          chk.style.margin = "0";
-          chk.style.marginLeft = "auto";
-          chk.checked = prefs.__chainContractCoverage.map((x) => parseInt(x, 10)).indexOf(pos) >= 0;
-          chk.addEventListener("change", () => {
-            const set = new Set(prefs.__chainContractCoverage.map((x) => parseInt(x, 10)).filter((n2) => n2 > 0));
-            if (chk.checked) set.add(pos);
-            else set.delete(pos);
-            prefs.__chainContractCoverage = Array.from(set).sort((a, b) => a - b);
-            save();
-          });
-          row.appendChild(el(
-            "span",
-            null,
-            "第 " + pos + " 环：" + String(n && n.primary || "（未定类型）")
-          ));
-          row.appendChild(chk);
-          listBox.appendChild(row);
-        }
-      }
-    };
-    paint();
-    box.appendChild(listBox);
-    return box;
   }
   function renderChainPreview(page) {
     const d = S.chainDraft;
@@ -18892,14 +18599,12 @@ ${rawText}`);
     page.appendChild(el("div", "eo-sec eo-sec-inline", "场景"));
     page.appendChild(formRow("场景名", inputField({
       value: sf.name,
-      placeholder: "留空则依任务诉求取名",
+      placeholder: "留空则用默认名",
       onCommit: (v) => {
         sf.name = v;
         save();
       }
     })));
-    page.appendChild(el("div", "eo-sec eo-sec-inline", "任务"));
-    renderSceneTask(page, sf, save);
     page.appendChild(el("div", "eo-sec eo-sec-inline", "场景要素"));
     renderSceneElements(page, sf, save);
     const genRow = el("div", "eo-row");
@@ -18926,13 +18631,7 @@ ${rawText}`);
           const k = "rules." + f.key;
           if (sf.picked[k] !== void 0) picked[k] = sf.picked[k];
         }
-        let taskForRun = sf.task;
-        const taskRefId = sf.taskRef && sf.taskRef.id ? String(sf.taskRef.id) : "";
-        if (sf.taskRef && sf.taskRef.id) {
-          const snap = snapshotTaskRef(sf.taskRef);
-          taskForRun = Object.assign({}, snap.fields, { taskName: snap.name });
-        }
-        await createScene({ name: sf.name, task: taskForRun, picked, taskRefId });
+        await createScene({ name: sf.name, picked });
         repaintPage();
       } catch (err) {
         failProgress(err && err.message || String(err));
@@ -18945,19 +18644,6 @@ ${rawText}`);
     ph.id = "eo_progress_host";
     page.appendChild(ph);
     if (S.progress.steps.length && (!S.progress.ownerTab || S.progress.ownerTab === S.activeTab)) renderProgress();
-  }
-  function renderSceneTask(page, sf, save) {
-    page.appendChild(el("div", "eo-hint", "引用待选任务："));
-    const wrap = el("div", "eo-npref-wrap");
-    wrap.appendChild(renderTaskRefPicker(sf.taskRef, (ref) => {
-      sf.taskRef = ref || null;
-      save();
-    }));
-    page.appendChild(wrap);
-    if (sf.taskRef && sf.taskRef.id) {
-      const t = getTask(sf.taskRef.id);
-      if (t) page.appendChild(el("div", "eo-outline-text", buildTaskEntryContent(t.fields, t.name)));
-    }
   }
   function renderSceneObjectList(frame, elDef, sf, save) {
     if (!Array.isArray(sf.picked[elDef.key])) sf.picked[elDef.key] = [];
@@ -19309,15 +18995,6 @@ ${rawText}`);
         })));
       }
     }
-    wrap.appendChild(el("div", "eo-sec eo-sec-inline", "任务"));
-    for (const f of TASK_FIELDS) {
-      wrap.appendChild(formRow(f.label, inputField({
-        value: buf.task[f.key] || "",
-        onCommit: (v) => {
-          buf.task[f.key] = v;
-        }
-      }), { required: !!f.required }));
-    }
     const row = el("div", "eo-row");
     const btnSave = el("button", "eo-btn eo-primary eo-press", "保存编辑");
     btnSave.type = "button";
@@ -19589,7 +19266,6 @@ ${rawText}`);
     return wrap;
   }
   function renderSceneDrafts(page) {
-    if (reconcileLegacySceneTaskRefs()) saveMetaNow();
     const drafts = listSceneDrafts();
     if (drafts.length) {
       page.appendChild(el("div", "eo-sec eo-sec-inline", "待选场景（" + drafts.length + "）"));
@@ -19623,25 +19299,7 @@ ${rawText}`);
     const acts = el("div", "eo-draft-acts");
     const lookActs = el("div", "eo-draft-acts-look");
     const useActs = el("div", "eo-draft-acts-use");
-    const hasTask = !taskIsBlank(d.task);
-    const taskOpen = hasTask && !!d.__showTask;
-    if (hasTask) {
-      const btnTask = el("button", "eo-btn eo-btn-toggle" + (taskOpen ? " eo-on" : ""), "任务预览");
-      btnTask.type = "button";
-      btnTask.title = "展开/收起本场景的任务（委托内容）";
-      btnTask.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        d.__showTask = !taskOpen;
-        repaintPage();
-      });
-      lookActs.appendChild(btnTask);
-    }
-    const btnLook = el(
-      "button",
-      "eo-btn eo-btn-toggle" + (d.__showBody ? " eo-on" : ""),
-      hasTask ? "场景预览" : "预览"
-    );
+    const btnLook = el("button", "eo-btn eo-btn-toggle" + (d.__showBody ? " eo-on" : ""), "预览");
     btnLook.type = "button";
     btnLook.addEventListener("click", (e) => {
       e.preventDefault();
@@ -19652,7 +19310,7 @@ ${rawText}`);
     lookActs.appendChild(btnLook);
     if (isDraft) {
       const editing = S.editingDraftId === d.id;
-      const editLabel = hasTask ? "场景编辑" : "编辑";
+      const editLabel = "编辑";
       const btnEdit = el(
         "button",
         "eo-btn eo-btn-toggle" + (editing ? " eo-on" : ""),
@@ -19716,7 +19374,7 @@ ${rawText}`);
       btnRevoke.addEventListener("click", async (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const ok = await askConfirm("撤销「" + d.name + "」？世界书里的场景条目（若链中无其他场景在用，任务条目亦一并删除）将被删去，且不可还原。");
+        const ok = await askConfirm("撤销「" + d.name + "」？世界书里的场景条目将被删去，且不可还原。");
         if (!ok) return;
         try {
           await revokeSceneDraft(d.id);
@@ -19731,22 +19389,11 @@ ${rawText}`);
     acts.appendChild(lookActs);
     acts.appendChild(useActs);
     item.appendChild(acts);
-    if (hasTask && d.__showTask) {
-      const tb = el("div", "eo-draft-body");
-      tb.appendChild(el("div", "eo-draft-sub", "任务（在待选任务中可编辑任务内容）"));
-      const pre = el("div", "eo-outline-text");
-      const taskName = String(d.scene && d.scene.taskName || (d.name || "") + "·任务");
-      const text = buildTaskEntryContent(d.task, taskName);
-      pre.textContent = text || "（本次没有填写任务内容）";
-      tb.appendChild(pre);
-      item.appendChild(tb);
-    }
     if (d.__showBody) {
       const body = el("div", "eo-draft-body");
       body.appendChild(el("div", "eo-draft-sub", "场景正文"));
       const txt = el("div", "eo-outline-text");
-      const full = buildSceneEntryContent(d.task, d.scene, d.name);
-      txt.textContent = String(full).split("\n").filter((l) => !/^这里的任务：/.test(l) && !/^任务本身的条目见「/.test(l)).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+      txt.textContent = String(buildSceneEntryContent(d.scene, d.name) || "").trim();
       body.appendChild(txt);
       item.appendChild(body);
     }
@@ -19827,7 +19474,6 @@ ${rawText}`);
     });
     pressureRow.appendChild(pi);
     page.appendChild(pressureRow);
-    page.appendChild(renderChainContract(prefs));
     page.appendChild(el("div", "eo-sec eo-sec-inline", "各节点"));
     page.appendChild(el(
       "div",
@@ -19848,15 +19494,6 @@ ${rawText}`);
     }
     btnGo.addEventListener("click", async () => {
       if (S.busy) return;
-      if (prefs.__chainContractRef && prefs.__chainContractRef.id) {
-        const t = getTask(prefs.__chainContractRef.id);
-        const missReq = t ? contractMissingRequired(t.fields) : ["引用的待选任务已不存在"];
-        if (missReq.length) {
-          opOut.className = "eo-bad";
-          opOut.textContent = "引用的任务缺少必填项：" + missReq.join("、") + "。请到「任务」模式补齐。";
-          return;
-        }
-      }
       btnGo.disabled = true;
       btnGo.textContent = "正在生成链骨架…";
       opOut.className = "eo-hint";
@@ -19909,26 +19546,6 @@ ${rawText}`);
     page.appendChild(ph);
     if (S.progress.steps.length && (!S.progress.ownerTab || S.progress.ownerTab === S.activeTab)) renderProgress();
     if (S.chainDraft) renderChainPreview(page);
-  }
-  function renderGenContract(prefs) {
-    if (!prefs.contract || typeof prefs.contract !== "object") prefs.contract = {};
-    if (!Array.isArray(prefs.contractClientRefs)) prefs.contractClientRefs = [];
-    const box = el("details", "eo-nodetrig");
-    const sum = el("summary", "eo-nodetrig-sum");
-    sum.appendChild(el("span", null, "委托"));
-    box.appendChild(sum);
-    box.appendChild(el("div", "eo-hint", "引用待选任务："));
-    box.appendChild(renderTaskRefPicker(prefs.contractRef, (ref) => {
-      prefs.contractRef = ref || null;
-      persistGenForm();
-    }));
-    if (prefs.contractRef && prefs.contractRef.id) {
-      const t = getTask(prefs.contractRef.id);
-      if (t) {
-        box.appendChild(el("div", "eo-outline-text", buildTaskEntryContent(t.fields, t.name)));
-      }
-    }
-    return box;
   }
   function renderNsfwInspiration() {
     const box = el("details", "eo-nodetrig");
@@ -20604,7 +20221,6 @@ ${rawText}`);
       page.appendChild(goalLkRow);
     }
     page.appendChild(renderGenEndings(prefs));
-    page.appendChild(renderGenContract(prefs));
     page.appendChild(renderGenGains(prefs));
     const hintNodes = buildHintSection(prefs, {
       rows: 5,
@@ -20676,15 +20292,6 @@ ${rawText}`);
         opOut.className = "eo-bad";
         opOut.textContent = "请先选择主类型：不同类型的事件有不同结构，不选无法生成。";
         return;
-      }
-      if (prefs.contractRef && prefs.contractRef.id) {
-        const t = getTask(prefs.contractRef.id);
-        const missReq = t ? contractMissingRequired(t.fields) : ["引用的待选任务已不存在"];
-        if (missReq.length) {
-          opOut.className = "eo-bad";
-          opOut.textContent = "引用的任务缺少必填项：" + missReq.join("、") + "。请到「任务」模式补齐。";
-          return;
-        }
       }
       prefs.eventMainType = chosenMain;
       const name = String(nameInput.value || "").trim();
@@ -23574,7 +23181,8 @@ ${rawText}`);
           const ok = await askConfirm(
             (delList.length ? `将删除 ${delList.length} 条：
 ` + delList.join("\n") + "\n\n" : "") + (wrList.length ? `将重写 ${wrList.length} 条（按事件卡重建正文）：
-` + wrList.join("\n") + "\n\n" : "") + "本次仅改动当前对话的 ▸事件｜ 条目，其余条目与其它对话的条目不作改动。\n执行后请关闭其它标签页与设备，重新载入页面再核对一次。",
+` + wrList.join("\n") + "\n\n" : "") + `本次仅改动当前对话的 ${ENTRY_PREFIX} 条目，其余条目与其它对话的条目不作改动。
+执行后请关闭其它标签页与设备，重新载入页面再核对一次。`,
             { okText: "修复" }
           );
           if (!ok) return;
@@ -24947,8 +24555,6 @@ select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-s
       buildSystemPrompt: buildSceneSystemPrompt,
       parse: parseScene,
       entryContent: buildSceneEntryContent,
-      taskContent: buildTaskEntryContent,
-      taskMissing: taskMissingRequired,
       create: createScene,
       list: listSceneDrafts,
       listAdopted: listAdoptedScenes,

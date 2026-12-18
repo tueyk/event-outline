@@ -9,11 +9,9 @@
     //   硬套会把两套语义搅在一起。底层通道（callModel、gatherContext、parseSimpleYaml、
     //   世界书读写）照旧复用，只是在上层各走各的。
 
-    /** 场景默认名称（用户没填时用任务诉求截一段） */
-    function sceneDefaultName(task) {
-        const req = String(taskFieldText(task && task.request) || '').trim();
-        if (!req) return '未命名场景';
-        return req.length > 20 ? req.slice(0, 20) + '…' : req;
+    /** 场景默认名称 */
+    function sceneDefaultName() {
+        return '未命名场景';
     }
 
     /**
@@ -163,7 +161,6 @@
      *
      * @param {object} opts
      *   - name      场景名
-     *   - task      任务块（八个字段），可为空
      *   - picked    勾选与文本
      *   - worldBook 世界书上下文
      *   - ctxText   楼层与纪要等上下文
@@ -175,19 +172,6 @@
         lines.push('【要做的事】');
         lines.push('写一处场景：' + String(o.name || '未命名场景'));
         lines.push('');
-
-        // 任务块：用户填的，原样给模型看。它是「这一场为何而来」，不是主角的行动指南。
-        if (o.task && !taskIsBlank(o.task)) {
-            lines.push('【任务（用户填写，原样采用）】');
-            for (const f of TASK_FIELDS) {
-                const v = taskFieldText(o.task[f.key]);
-                if (v) lines.push('- ' + f.label + '：' + v);
-            }
-            lines.push('');
-            lines.push('任务所记为「此事须办成什么」，非主角之行动步骤。'
-                + '撰写场景时仅据此判断此处应有哪些事物，不得将其改写为主角当行之流程。');
-            lines.push('');
-        }
 
         // 要素：普通项按勾选的小条给；列表型（NPC、怪物）单独按条目给。
         const grouped = scenePickedByElement(o.picked);
@@ -546,21 +530,11 @@
      * 正文第一行要说清「这是一处场景」，因为条目名不进提示词（2026-12-11 实测），
      * 模型读到的只有正文，不写这句它就不知道这是什么。
      */
-    function buildSceneEntryContent(task, scene, sceneName) {
+    function buildSceneEntryContent(scene, sceneName) {
         const lines = [];
         lines.push('【场景】' + String(sceneName || scene.name || '未命名场景'));
         if (scene.brief) lines.push(scene.brief);
         lines.push('');
-
-        // 任务只列要点，不复述整块——任务有自己的一条。
-        if (task && !taskIsBlank(task)) {
-            const req = taskFieldText(task.request);
-            const ch = taskFieldText(task.channel);
-            if (req) lines.push('这里的任务：' + req + (ch ? '（' + ch + '）' : ''));
-            const tn = String(scene.taskName || '').trim();
-            if (tn) lines.push('任务本身的条目见「' + tn + '」。');
-            lines.push('');
-        }
 
         for (const el of SCENE_ELEMENTS) {
             const block = scene.elements && scene.elements[el.key];
@@ -607,28 +581,16 @@
         return lines.join('\n').trim();
     }
 
-    /** 把任务块渲染成世界书条目正文（用户填的，不改写） */
-    function buildTaskEntryContent(task, taskName) {
-        const lines = [];
-        lines.push('【任务】' + String(taskName || '未命名任务'));
-        lines.push('');
-        for (const f of TASK_FIELDS) {
-            const v = taskFieldText(task && task[f.key]);
-            if (v) lines.push('- ' + f.label + '：' + v);
-        }
-        return lines.join('\n').trim();
-    }
-
     /** 场景待选 id */
     function genSceneId() {
         return 'scn-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
     }
 
     /**
-     * 写一条场景/任务条目。
+     * 写一条场景条目。
      *
-     * 为什么不复用 `upsertEventEntry`：那个函数硬绑 `▸事件｜` 前缀，
-     * 还会顺手把书里所有事件条目的顺序改成统一值。场景与任务用各自前缀，
+     * 为什么不复用 `upsertEventEntry`：那个函数硬绑事件前缀，
+     * 还会顺手把书里所有事件条目的顺序改成统一值。场景用自己的前缀，
      * 走它会被它当成「不是本扩展的」，或者反过来去动事件条目。
      * 这里只做场景侧该做的事：定位自己的前缀 → 写 → 回读核字数。
      *
@@ -645,8 +607,7 @@
      * 生成一个单场景（最小链路：单场景，不做链）。
      *
      * @param {object} opts
-     *   - name    场景名，可空（空则按任务诉求取名）
-     *   - task    任务块
+     *   - name    场景名，可空
      *   - picked  勾选与文本
      */
     async function createScene(opts) {
@@ -657,12 +618,6 @@
         const pick = pickWriteWorldBook();
         if (!pick.book) throw new Error(pick.reason);
 
-        // 任务必填校验：诉求与发布渠道缺一不让生成（需求 §2.2 第 9 条）
-        if (o.task && !taskIsBlank(o.task)) {
-            const miss = taskMissingRequired(o.task);
-            if (miss.length) throw new Error('任务尚缺必填项：' + miss.join('、'));
-        }
-
         // 勾了却空着的可选项，当场拦住不让生成（2026-12-11 危晓定）。
         // 目前只有物件的「特别之处」是这种：勾了就是必填，空着不放行。
         {
@@ -670,12 +625,7 @@
             if (blanks.length) throw new Error('已勾选但未填写：' + blanks.join('、'));
         }
 
-        const sceneName = String(o.name || '').trim() || sceneDefaultName(o.task);
-        // 2026-12-14 危晓：任务名要跟着**被引用的那条待选任务**走，不再一律用「场景名·任务」。
-        // 真机：待选任务叫「采石场火鬃师讨伐」，条目里却写成「击杀废弃采石场的火鬃狮·任务」，
-        // 两边对不上号，也没法按任务名去世界书里找。
-        // 取法：调用方按引用取快照时会把任务名放在 task.taskName；没有就退回场景名拼。
-        const taskName = String((o.task && o.task.taskName) || '').trim() || (sceneName + '·任务');
+        const sceneName = String(o.name || '').trim() || sceneDefaultName();
 
         // 2026-12-14：先解析引用。引用断了就拦在这里，不发请求、不进忙碌态——
         // 场景里少一个人物，模型会自己编一个补上，比报错糟得多。
@@ -695,7 +645,6 @@
             step('组装最终 prompt');
             const prompt = buildScenePrompt({
                 name: sceneName,
-                task: o.task,
                 picked: o.picked,
                 worldBook: ctxParts.worldBook,
                 ctxText: buildOutlineContextText(ctxParts),
@@ -723,7 +672,6 @@
             }
             const scene = res.scene;
             if (!scene.name) scene.name = sceneName;
-            scene.taskName = taskName;
             // 漏写清单跟着记录走，卡片上要显示；空数组表示一条不缺
             const missing = (res.missingItems || []).map(m => m.elLabel + '·' + m.item);
 
@@ -734,14 +682,10 @@
                 id,
                 kind: 'single',
                 name: scene.name,
-                taskName,
                 chatId: context.chatId,
                 worldBook: pick.book,
                 createdAt: new Date().toISOString(),
                 status: 'draft',
-                // 2026-12-15：记住任务来源，待选任务编辑保存后同步本稿的 task 快照与名称。
-                taskRefId: String(o.taskRefId || ''),
-                task: o.task || {},
                 picked: o.picked || {},
                 scene,
                 rawText: String(raw || ''),
@@ -781,14 +725,14 @@
     }
 
     /**
-     * 废弃并删除一条场景条目（任务或场景）。
+     * 废弃并删除一条场景条目。
      *
      * 与 `deleteEventEntryLocked` 同一套做法：定位与删除在同一把写锁内，
      * 删前复核这一条确实是自己的（前缀 + 名字 + 对话都对得上），
      * 删后回读确认真的没了，并核对其它条目一个字节没动。
      *
-     * 不复用那个函数的原因：它把 `ENTRY_PREFIX`（▸事件｜）写死在几处校验里，
-     * 场景与任务用各自的前缀，走它会一律被拒。
+     * 不复用那个函数的原因：它把 `ENTRY_PREFIX`（事件前缀）写死在几处校验里，
+     * 场景用自己的前缀，走它会一律被拒。
      */
 
     /** 废弃一个待选场景 */
@@ -805,11 +749,7 @@
     }
 
     /**
-     * 撤销一个已采用的场景：删掉它的两条世界书条目，记录一并移除。
-     *
-     * 需求 §2.7：采用、废弃、完结一起走。这里就是「已采用的还能撤掉」那一步。
-     * 先删场景条目再删任务条目——反过来的话，删任务成功、删场景失败时，
-     * 书里会剩一条失去对手指认的场景，更难收尾。
+     * 撤销一个已采用的场景：删掉它的世界书条目，记录一并移除。
      */
     async function revokeSceneDraft(id) {
         const meta = getMeta();
@@ -823,24 +763,11 @@
             const book = draft.worldBook || pickWriteWorldBook().book;
             const problems = [];
 
-            // 先删场景条目，再决定任务条目删不删。
+            // 场景条目删除后，场景撤销即完成。
             if (draft.sceneUid != null) {
                 try {
                     await deleteSceneEntry(book, draft.sceneUid, draft.sceneComment);
                 } catch (e) { problems.push('场景条目：' + (e && e.message || e)); }
-            }
-
-            // 链里还有别的场景已采用 → 任务条目还要留着给它们用，这次不删。
-            const others = sceneChainSiblings(draft);
-            const ownsTask = sceneOwnsTaskEntry(draft, others);
-            let deletedTask = false;
-            if (ownsTask && draft.taskUid != null) {
-                try {
-                    await deleteSceneEntry(book, draft.taskUid, draft.taskComment);
-                    deletedTask = true;
-                } catch (e) { problems.push('任务条目：' + (e && e.message || e)); }
-            } else if (!ownsTask) {
-                debug('场景链「' + draft.chainId + '」还有别的场景在用，任务条目保留');
             }
 
             if (problems.length) {
@@ -851,39 +778,14 @@
             const nm = draft.name;
             delete d[id];
             saveMetaNow();
-            log('已撤销场景「' + nm + '」，' + (deletedTask ? '场景与任务条目均已删除' : '已删除场景条目，任务条目保留'));
+            log('已撤销场景「' + nm + '」');
             toast('已从世界书删除。刷新页面（F5）后世界书面板才会同步', { ms: 9000 });
         } finally {
             setBusy(false, true, null, 'adopt');
         }
     }
 
-    /**
-     * 采用一个待选场景：任务条目 + 场景条目一起写进世界书。
-     *
-     * 两个条目互写对方名字（需求 §2.2 第 7 条），靠正文里的那句指向。
-     */
-    /**
-     * 同一条场景链下还有几个场景处于已采用状态（不含自己）。
-     *
-     * 需求 §2.7 第 26 条：任务条目跟随采用的第一个场景进书，跟随最后一个场景废弃时一起废弃。
-     * 所以：
-     *   · 采用时，链里已有别的场景已采用 → 任务条目**已经**在书里，这次只写场景条目，不动任务；
-     *   · 撤销时，链里还有别的场景已采用 → 任务条目**还要留着**，这次只删场景条目。
-     * 单场景（draft.chainId 为空）不参与这套：任务与场景同进同出。
-     */
-    function sceneChainSiblings(draft) {
-        const cid = draft && draft.chainId;
-        if (!cid) return [];
-        const d = ensureSceneDrafts(getMeta());
-        return Object.values(d).filter(x => x && x !== draft && x.chainId === cid);
-    }
-
-    /** 这条场景是否还要管任务条目（链里第一个进、最后一个出） */
-    function sceneOwnsTaskEntry(draft, others) {
-        if (!draft.chainId) return true;              // 单场景：一直管
-        return !(others || []).some(x => x.status === 'active');
-    }
+    /** 采用一个待选场景：只写入场景条目。 */
 
     async function adoptSceneDraft(id) {
         const meta = getMeta();
@@ -896,38 +798,20 @@
             const book = draft.worldBook || pickWriteWorldBook().book;
             if (!book) throw new Error('无可写入的世界书');
 
-            const taskComment = TASK_PREFIX + draft.taskName + '｜chatId=' + draft.chatId;
             const sceneComment = SCENE_PREFIX + draft.name + '｜chatId=' + draft.chatId;
 
-            // 链里已有场景在先时，任务条目已经在书里了，这次不重写它——
-            // 重写会把「对应场景」那行改成后来这一个，前面的场景就指空了。
-            const others = sceneChainSiblings(draft);
-            const ownsTask = sceneOwnsTaskEntry(draft, others);
-            let taskRes = null;
-            if (ownsTask) {
-                const taskContent = buildTaskEntryContent(draft.task, draft.taskName)
-                    + '\n\n对应场景：' + draft.name;
-                taskRes = await upsertSceneEntry(book, taskContent, taskComment, draft.taskUid);
-            } else {
-                debug('场景链「' + draft.chainId + '」已有场景在先，本次不重写任务条目');
-            }
-
             // 场景条目
-            const sceneContent = buildSceneEntryContent(draft.task, draft.scene, draft.name)
-                + '\n\n对应任务：' + draft.taskName;
+            const sceneContent = buildSceneEntryContent(draft.scene, draft.name);
             const sceneRes = await upsertSceneEntry(book, sceneContent, sceneComment, draft.sceneUid);
 
-            if (taskRes) draft.taskUid = taskRes.uid;
             draft.sceneUid = sceneRes.uid;
             // 记下实际写入时用的注释：撤销时按它复核「删的确实是这一条」
-            draft.taskComment = taskComment;
             draft.sceneComment = sceneComment;
             draft.status = 'active';
             draft.adoptedAt = new Date().toISOString();
             draft.floorBase = countFloors();
             saveMetaNow();
-            log('已采用场景「' + draft.name + '」，条目 uid=' + sceneRes.uid
-                + (taskRes ? '（任务条目 uid=' + taskRes.uid + '）' : '（任务条目已在书里，未重写）'));
+            log('已采用场景「' + draft.name + '」，条目 uid=' + sceneRes.uid);
             toast('已写入世界书。查看或手动编辑世界书前请先刷新页面（F5）', { ms: 9000 });
             return draft;
         } finally {
@@ -951,11 +835,6 @@
                 timePace: String((draft.scene && draft.scene.rules && draft.scene.rules.timePace) || ''),
                 worsen: String((draft.scene && draft.scene.rules && draft.scene.rules.worsen) || ''),
             },
-            task: (() => {
-                const t = {};
-                for (const f of TASK_FIELDS) t[f.key] = String(taskFieldText(draft.task && draft.task[f.key]) || '');
-                return t;
-            })(),
         };
     }
 
@@ -1010,19 +889,7 @@
             if (Object.keys(block).length) els[elDef.key] = block;
         }
 
-        const task = {};
-        for (const f of TASK_FIELDS) {
-            const v = String((b.task && b.task[f.key]) || '').trim();
-            if (v) task[f.key] = v;
-        }
-        // 任务必填照旧校验：诉求与发布渠道缺一不让保存
-        if (!taskIsBlank(task)) {
-            const miss = taskMissingRequired(task);
-            if (miss.length) throw new Error('任务尚缺必填项：' + miss.join('、'));
-        }
-
         draft.name = name;
-        draft.taskName = draft.taskName || (name + '·任务');
         draft.scene = {
             name,
             brief: String(b.brief || '').trim(),
@@ -1031,9 +898,7 @@
                 timePace: String((b.rules && b.rules.timePace) || '').trim(),
                 worsen: String((b.rules && b.rules.worsen) || '').trim(),
             },
-            taskName: draft.taskName,
         };
-        draft.task = task;
         saveMetaNow();
         log('待选场景「' + name + '」已保存修改');
         return draft;
@@ -1046,18 +911,12 @@ import {
   SCENE_ELEMENTS,
   SCENE_PREFIX,
   SCENE_RULE_FIELDS,
-  TASK_FIELDS,
-  TASK_PREFIX,
   ctx,
-  debug,
   error,
   getMeta,
   log,
   parseSimpleYaml,
   saveMetaNow,
-  taskFieldText,
-  taskIsBlank,
-  taskMissingRequired,
   warn,
 } from '../core/base.js';
 import {
@@ -1090,7 +949,6 @@ export {
   buildSceneEntryContent,
   buildScenePrompt,
   buildSceneSystemPrompt,
-  buildTaskEntryContent,
   createScene,
   discardSceneDraft,
   ensureSceneDrafts,
@@ -1102,13 +960,11 @@ export {
   parseScene,
   revokeSceneDraft,
   saveSceneEdit,
-  sceneChainSiblings,
   sceneDefaultName,
   sceneListOf,
   sceneObjectList,
   sceneObjectTitle,
   sceneOptionalBlank,
-  sceneOwnsTaskEntry,
   scenePickedByElement,
   scenePickedList,
   scenePickedRules,

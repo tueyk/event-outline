@@ -5,7 +5,7 @@
 
     const MODULE = 'event_outline';
     const VERSION = '0.2.5';
-    const ENTRY_PREFIX = '▸事件｜';
+    const ENTRY_PREFIX = 'event-outline｜事件｜';
     // 待选事件最多留几个：生成不再直接写世界书，草稿得有个上限。
     // 2026-11-10 危晓定：改成可配置，默认 5。上限放在设置页「待选上限」里。
     // 这里只留默认值与合法区间，实际取值走 draftCap()。
@@ -799,7 +799,6 @@
         'event_name',      // 事件名
         'event_brief',     // 一两句话说清目标与处境
         'event_type',      // primary 一个，secondary 最多三个
-        'contract',        // 可选：委托关系，不占结构包名额
         'time_pressure',   // 事件级统一时间压力
         'danger',          // 事件级风险基调
         'forbidden',       // 模型不得提前透露的内容
@@ -995,7 +994,7 @@
 
 
 
-    // 外层里真正必填的键（contract 是可选，不在此列）。
+    // 外层里真正必填的键。
     // 定稿 §9：「外层硬校验。缺了判失败并重试」。
     /**
      * 走向（endings）的常量，2026-11-23 危晓定：
@@ -1346,7 +1345,7 @@
      */
     const KNOWN_OUTLINE_BLOCKS = [
         'event_name', 'event_brief', 'event_type', 'time_pressure', 'danger',
-        'forbidden', 'structure', 'contract', 'endings',
+        'forbidden', 'structure', 'endings',
         'reinforcements', 'retreat', 'casualty', 'countdown', 'duration',
     ];
     function misplacedBlockOf(problem) {
@@ -1892,7 +1891,6 @@
             rules: [
                 'steps 一到三步，超过三步说明这件事已经不是杂务了',
                 'complications 要有生活气息，不能是致命威胁',
-                '委托关系写在外层 contract，不要塞进 structure',
                 '不得把这类事件升级成生死危机；不得牵扯进主线阴谋',
             ],
         },
@@ -3456,7 +3454,7 @@
      * 表里没有的键（自定义类型、模型多写的字段）排在最后，保持各自原有相对顺序。
      */
     const EDIT_OUTER_ORDER = ['event_name', 'event_brief', 'event_type', 'endings',
-        'structure', 'contract', 'time_pressure', 'danger', 'forbidden'];
+        'structure', 'time_pressure', 'danger', 'forbidden'];
 
     /** 渲染器在 structure 里先于 spec.order 渲染的通用内层键，顺序即渲染顺序 */
     const EDIT_INNER_HEAD = ['core_truth', 'phases', 'nodes', 'min_nodes_for_deduction',
@@ -3587,7 +3585,7 @@
         if (spec.progress && spec.progress.field) set.add(spec.progress.field);
         // 外层键也是合法的引用目标（rules 里可能写 time_pressure.timeout_result 这类）
         for (const k of ['event_name', 'event_brief', 'event_type', 'time_pressure', 'danger',
-            'forbidden', 'structure', 'contract']) {
+            'forbidden', 'structure']) {
             set.add(k);
         }
         // time_pressure / danger 的子键也认，否则「time_pressure.timeout_result」会被误报
@@ -3912,11 +3910,9 @@
     const FAB_EXPANDED = 44;      // 展开时边长
     const CHRONICLE_NAME = '纪要表';
 
-    // ---------------- 委托参数块（需求 4.32，2026-11-26 危晓定） ----------------
+    // ---------------- 任务字段表（八项） ----------------
     //
-    // 七项：委托人 / 诉求 / 报酬 / 验收 / 违约 + 凭据形式 + 发布渠道。
-    // 前五项沿用已有 CONTRACT_FIELDS 的键（09-assemble），后两项是这次新增的。
-    // 界面（单事件页、链级）、提示词、世界书条目三处都读这一张表，别各写一份。
+    // 任务模式表单、任务条目和世界书任务条目共用这一张表。
     const CONTRACT_FORM_FIELDS = [
         // 2026-12-14 危晓：「委托人」改成「委托方」——组织、行会也是委托方，不只是一个人
         { key: 'client', label: '委托方', hint: '谁发的活：个人、行会还是村庄' },
@@ -3931,21 +3927,15 @@
         { key: 'other', label: '其他', hint: '还想让模型知道的委托细节，可留空' },
     ];
 
-    // ---------------- 待选任务（2026-12-14 危晓定） ----------------
+    // ---------------- 任务（2026-12-14 危晓定，2026-12-18 独立进世界书） ----------------
     //
-    // 「任务」是第五个生成模式，与单事件、事件链、场景、NPC 并列。
-    // 它是**纯手填**的：点「生成」不调模型，直接把填好的八项存成一条待选任务。
-    // 待选任务不写世界书，也没有「采用」这一步——它唯一的用途是被事件、事件链、场景**引用**。
-    //
-    // 引用即快照，但快照时点是**点击生成的时候**：引用只是记下「用的是哪一条」，
-    // 生成时才按当时的任务内容取一份写进本次记录。所以生成之后再改任务，不影响已有的待选结果。
-    //
-    // 待选任务跟着对话走，存在 chat_metadata.event_outline.taskDrafts 下，与 sceneDrafts、npcDrafts 同级。
+    // 任务是第五个生成模式，纯手填、不调模型；新建为待选，采用后写世界书蓝灯条目，撤销后回待选。
+    // 任务跟着对话走，存在 chat_metadata.event_outline.taskDrafts 下，与 sceneDrafts、npcDrafts 同级。
 
-    /** 待选任务的八项，与委托块同一张表（2026-12-14 起不再各写一份） */
+    /** 任务的八项字段表 */
     const TASK_FIELDS = CONTRACT_FORM_FIELDS;
 
-    /** 把委托某一项压成一行可读文本（对象/数组也认，别把 [object Object] 写进条目） */
+    /** 把任务某一项压成一行可读文本（对象/数组也认，别把 [object Object] 写进条目） */
     function contractFieldText(v) {
         if (v == null) return '';
         if (typeof v === 'string') return v.replace(/\s+/g, ' ').trim();
@@ -3960,93 +3950,7 @@
         return '';
     }
 
-    /**
-     * 委托开关开着时，哪些必填项还没填。
-     * 2026-11-26 晚 危晓：诉求、发布渠道是必填，缺任意一项就不让生成。
-     * @returns {string[]} 缺的项的中文名
-     */
-    function contractMissingRequired(c) {
-        const miss = [];
-        for (const f of CONTRACT_FORM_FIELDS) {
-            if (f.required !== true) continue;
-            if (!contractFieldText(c && c[f.key])) miss.push(f.label);
-        }
-        return miss;
-    }
-
-    /** 七项全空＝等于没开（P5①：开但全空不产出 contract） */
-    function contractIsBlank(c) {
-        if (!c || typeof c !== 'object') return true;
-        for (const f of CONTRACT_FORM_FIELDS) {
-            if (contractFieldText(c[f.key])) return false;
-        }
-        return true;
-    }
-
-
-
-    /** 这份委托是否覆盖某一环（链级用；清单为空＝全部节点） */
-    function contractCoversNode(cd, pos) {
-        if (!cd || cd.contractOn !== true) return false;
-        const list = Array.isArray(cd.contractCoverage) ? cd.contractCoverage : [];
-        const p = parseInt(pos, 10);
-        if (!list.length) return true;
-        return list.map(function (x) { return parseInt(x, 10); }).indexOf(p) >= 0;
-    }
-
-    /** 当前这次生成委托块开着没有（单事件看草稿参数，链节点看链草稿） */
-    function contractOnNow() {
-        const p = (typeof S !== 'undefined' && S && S.draftPrefs) ? S.draftPrefs : null;
-        return !!((p && p.contractOn === true) || (p && p.__chainContractOn === true));
-    }
-
-    /**
-     * 关着时把 contract 从大纲里剥掉（验收第 3 条：关着时产物与改动前逐字一致）。
-     * 模型会自己写，不管它写在外层还是 structure 里，两处都要清。
-     */
-    function stripContractOf(outline) {
-        if (!outline || typeof outline !== 'object') return outline;
-        if (Object.prototype.hasOwnProperty.call(outline, 'contract')) delete outline.contract;
-        const st = outline.structure;
-        if (st && typeof st === 'object' && !Array.isArray(st)
-            && Object.prototype.hasOwnProperty.call(st, 'contract')) {
-            delete st.contract;
-        }
-        return outline;
-    }
-
-    /**
-     * 提示词里的委托段（单事件与链节点共用一份）。
-     * 只在用户开了委托块、且填了至少一项时才产出；七项全空返回空数组。
-     */
-    function contractPromptLines(c) {
-        if (contractIsBlank(c)) return [];
-        const lines = ['', '【委托（用户定好的委托纸，必须原样落进外层 contract）】'];
-        lines.push('这一环带一笔委托。把下面的事实写进外层 contract 的对应子键：'
-            + '金额、期限、报酬这些数字与条件原样沿用，不得换算、不得加码、不得替它编解释。'
-            + '正文里 NPC 提到这笔委托时，说法要与这里一致。');
-        lines.push('contract 是外层键，与 event_name 同级，不要写进 structure。');
-        for (const f of CONTRACT_FORM_FIELDS) {
-            const v = contractFieldText(c && c[f.key]);
-            if (v) lines.push('  · ' + f.label + '（' + f.key + '）：' + v);
-        }
-        lines.push('用户没填的项就省略，不要自己编一个补齐。');
-        // 2026-12-07（真机三次踩到）：委托凭据的时序必须写死，靠模型从属性反推推不出来。
-        // 实况：模型让村长在「问明详情」那一步就签了名，而凭据其实发生在验收之后。
-        // 三条只讲顺序，不涉及具体情节。
-        lines.push('');
-        lines.push('委托的分寸：');
-        lines.push('  · 凭据在验收之后产生。委托做到「验收」所写的那一步，凭据才成立；'
-            + ' steps 里任何一步都只写到办成验收条件为止。');
-        lines.push('  · 接委托那一步写领到委托与委托纸本身，凭据形式留给收尾。');
-        lines.push('  · 凭据写进收尾那一步的完成条件，或写进 exit_state；执行中的步骤只写做了什么。');
-        return lines;
-    }
-
-    // 2026-12-08 危晓：contractEntryLine 整个删掉。
-    // 它只在 buildEntryContent 里给世界书条目拼「约定条件：」段，而状态卡已经在写同一份
-    // outline.contract，条目里因此出现两段逐字相同的委托内容。调用点删掉后它没有引用，
-    // 连同 200 字截断上限一起去掉（失效的不只上限，是整段世界书渲染）。
+    // 2026-12-18：任务独立进世界书后，事件/事件链不再有委托块与 contract 字段。
 
     /**
      * 2026-12-07 危晓：expect 字段整个撤掉。
@@ -4143,7 +4047,7 @@
     // 它不复用 OUTLINE_SPEC_BY_TYPE：那套按十三种事件类型组织、每类有一个「进度字段」，
     // 而场景不推进，进度轴一个都用不上。这里只留横切件——地形、人、痕迹、敌、危险、物件、环境。
 
-    /** 场景条目的世界书前缀。与 `▸事件｜` 分开，免得事件那条路径把场景条目当成自己的 */
+    /** 场景条目的世界书前缀。与事件前缀分开，免得事件那条路径把场景条目当成自己的 */
     const SCENE_PREFIX = 'event-outline｜场景｜';
     /** 任务条目的世界书前缀。任务由用户直接填写、不经模型，与场景是两个条目 */
     const TASK_PREFIX = 'event-outline｜任务｜';
@@ -4339,12 +4243,6 @@
         if (!task || typeof task !== 'object') return true;
         return !TASK_FIELDS.some(f => taskFieldText(task[f.key]));
     }
-
-    /** 场景两种形态 */
-    const SCENE_MODES = [
-        { key: 'single', label: '单场景', hint: '一个任务对应一个场景' },
-        { key: 'chain', label: '场景链', hint: '一个任务对应多个场景，每个都是完成该任务必须经过的部分' },
-    ];
 
     /** 场景链节数上限与既存事件链一致（2–5 节，需求 §2.1 第 5 条） */
     const SCENE_CHAIN_COUNT_CHOICES = CHAIN_NODE_CHOICES.slice();
@@ -5110,9 +5008,9 @@
      * 参数指纹：把用户真正填过的东西按固定键序排成一行，再算一个短哈希。
      *
      * 三条口径（2026-12-04 危晓定）：
-     *   1. 用户能改的参数全算——事件名、类型、期望结局、走向、委托、收获、各类型专属参数；
+     *   1. 用户能改的参数全算——事件名、类型、期望结局、走向、收获、各类型专属参数；
      *   2. 空值先剔掉，参数表后来增删一个默认空值的键，不会把已有数据的指纹改掉；
-     *   3. 空对象按空处理，链的 __chainContract 这类占位不会被当成填写。
+     *   3. 空对象按空处理，参数里的空占位不会被当成填写。
      * 键序固定（对象按键名排序）是为了同样的内容永远得到同样的指纹。
      */
     function prefsFingerprint(obj) {
@@ -5737,7 +5635,7 @@
         }
         return v;
     }
-    function parseOutline(raw, opts) {
+    function parseOutline(raw) {
         const block = extractCodeBlock(raw, 'yaml') || extractCodeBlock(raw) || raw;
         // 2026-11-06 真机：模型有时把「推进路径/最少信息节点/参与角色」写在 YAML 块外面。
         // 那部分占全文近两成，只取 fence 内等于把它们全丢了。这里留一份尾巴给补丁解析。
@@ -5758,7 +5656,7 @@
         // 方案要求的是「要么合并，要么解析时就报错提示」，所以这里必须接上。
         const rawParsed = parseSimpleYaml(block);
         const dupKeys = (parseSimpleYaml.duplicatesOf ? parseSimpleYaml.duplicatesOf(rawParsed) : []);
-        const parsed = patchFromOutsideFence(normalizeOutline(rawParsed, opts), tailText);
+        const parsed = patchFromOutsideFence(normalizeOutline(rawParsed), tailText);
         // 撞名的键稍后并进 quality.warnings（quality 在下面几行才算出来）
         const hasYaml = !!extractCodeBlock(raw, 'yaml');
         // 2026-11-05 M2 评审：nodes 在 structure 里，按顶层读会恒为 0，
@@ -6264,7 +6162,7 @@
         const m = src.match(/```\s*([\s\S]*?)```/);
         return m ? m[1].trim() : null;
     }
-    function normalizeOutline(parsed, opts) {
+    function normalizeOutline(parsed) {
         if (!parsed || typeof parsed !== 'object') return parsed;
         // 2026-11-15：先清零宽字符，再做键名规范化——否则类型字符串带着看不见的字符
         parsed = stripZeroWidth(parsed);
@@ -6275,17 +6173,15 @@
                 + (r.lost.length ? `，同名冲突合并 ${r.lost.length} 个（${r.lost.join('、')}）` : ''));
         }
         const hoisted = hoistOuterFromStructure(r.obj);
-        // 2026-11-26 需求 4.32（验收第 3 条）：委托开关关着时，产物与改动前逐字一致。
-        // 模型偶尔会自己写 contract——它写在外层会被上面的 hoist 留下，写进 structure 会被搬上来，
-        // 两种都在这里一并剥掉。开着时不动。
-        // 只在「刚生成完」这条路径上剥（调用方显式传 stripContract: true）。
-        // 2026-11-26 自审修：normalizeOutline 还被三处复用——读旧事件 heal、编辑原文保存、编辑预览，
-        // 那三处若也跟着剥，用户把一个带委托的旧事件重新解析一次、而此刻开关恰好关着，
-        // 已存的 contract 就被静默删掉了。
-        // 该不该剥由调用方按场景给：单事件看 contractOn、链节点看 __chainContractOn。
-        // 不传就退回 contractOnNow()（两个开关任一开着都算开），只给没有场景信息的入口兜底。
-        const onNow = (opts && typeof opts.contractOn === 'boolean') ? opts.contractOn : contractOnNow();
-        if (opts && opts.stripContract === true && !onNow) stripContractOf(hoisted);
+        // 2026-12-18：委托字段已撤掉；模型若仍写 contract，不保留进大纲。
+        if (hoisted && typeof hoisted === 'object') {
+            if (Object.prototype.hasOwnProperty.call(hoisted, 'contract')) delete hoisted.contract;
+            const st = hoisted.structure;
+            if (st && typeof st === 'object' && !Array.isArray(st)
+                && Object.prototype.hasOwnProperty.call(st, 'contract')) {
+                delete st.contract;
+            }
+        }
         return hoisted;
     }
     function patchFromOutsideFence(outline, tailText) {
@@ -6783,7 +6679,7 @@
         const st = o.structure;
         if (!st || typeof st !== 'object' || Array.isArray(st)) return outline;
         // 只搬这几个：语义上明确属于外层、又最容易跟内层混淆的
-        const MOVABLE = ['forbidden', 'time_pressure', 'danger', 'contract'];
+        const MOVABLE = ['forbidden', 'time_pressure', 'danger'];
         const moved = [];
         for (const k of MOVABLE) {
             if (o[k] !== undefined && o[k] !== null && o[k] !== '') continue;   // 外层已有，不动
@@ -6943,7 +6839,6 @@ export {
   SCENE_ELEMENTS,
   SCENE_ITEM_COUNT,
   SCENE_ITEM_INDEX,
-  SCENE_MODES,
   SCENE_PREFIX,
   SCENE_RULE_FIELDS,
   SHUJUKU_EXPORT_PREFIX,
@@ -6984,12 +6879,7 @@ export {
   clearArchivedLogs,
   clearChainDraft,
   compatiblePacksOf,
-  contractCoversNode,
   contractFieldText,
-  contractIsBlank,
-  contractMissingRequired,
-  contractOnNow,
-  contractPromptLines,
   crossLayerKeyWarnings,
   ctx,
   debug,
@@ -7084,7 +6974,6 @@ export {
   specKeySet,
   specOfType,
   statusLabel,
-  stripContractOf,
   stripZeroWidth,
   subFieldNames,
   subKeyHintOf,

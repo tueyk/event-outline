@@ -123,51 +123,6 @@
             lines.push(`类型：${mainType}${subs.length ? '（次类型：' + subs.join('、') + '）' : ''}`);
         }
 
-        // 委托关系（2026-11-05 M1 新增，定稿 §4 contract）：可选，有才写
-        // 2026-11-09 M14.5 真机：这段原来只认 client/request/reward/acceptance/breach/subcontract
-        // 六个子键。NSFW 骨架里 contract 写的是 scope（范围）/ authority（支配关系），
-        // 两个都不在名单里，整块被静默丢掉——界面上看不出「漏了」，因为连标题都没有。
-        // 现在按下表统一取，表外的子键也兜住（用 keyText 出中文名），不再静默吞。
-        const CONTRACT_FIELDS = [
-            // 2026-12-14：与表单标签统一叫「委托方」（组织、行会也是委托方）
-            ['client', '委托方'],
-            ['request', '诉求'],
-            ['reward', '报酬'],
-            ['acceptance', '验收'],
-            ['breach', '违约'],
-            // 2026-11-26 需求 4.32：委托表新增的两项
-            ['proof_form', '凭据形式'],
-            ['channel', '发布渠道'],
-            ['other', '其他'],
-            ['subcontract', '转包'],
-            ['scope', '范围'],
-            ['authority', '支配关系'],
-            ['reveal', '揭示条件'],
-        ];
-        const contract = outlineOf.contract;
-        if (contract && typeof contract === 'object') {
-            const parts = [];
-            const taken = new Set();
-            for (const [k, label] of CONTRACT_FIELDS) {
-                taken.add(k);
-                const v = contract[k];
-                if (isBlankValue(v)) continue;
-                parts.push(`${label}：${scalarText(v)}`);
-            }
-            // 表里没有的键也别吞掉，出个中文名放后面
-            for (const [k, v] of Object.entries(contract)) {
-                if (taken.has(k) || isBlankValue(v)) continue;
-                parts.push(`${keyText(k)}：${scalarText(v)}`);
-            }
-            if (parts.length) {
-                // 2026-12-09 危晓：子项各占一行并缩进。原来八项用「；」串成一行（真机 124 字）。
-                // 状态卡有多个消费方（条目首段、生成上下文 stateCard），都按纯文本多行处理，
-                // 没有按行数或单行格式解析的地方。
-                lines.push('委托：');
-                for (const p of parts) lines.push(`  ${p}`);
-            }
-        }
-
         const coreTruth = inner('core_truth');
         if (coreTruth) {
             lines.push(`核心真相：〔禁止透露〕${coreTruth}`);
@@ -314,21 +269,6 @@
             .filter(Boolean).join(' ');
         const userGains = (Array.isArray(prefs && prefs.gains) ? prefs.gains : [])
             .map(x => String(x || '').trim()).filter(Boolean).join(' ');
-        // 2026-12-01（需求 2.11）：委托与链级时间压力进语料。
-        // 委托人、地点、标的、期限是用户亲手写的、专名密度最高的一段；
-        // 不进语料就永远匹配不到对应世界书条目与纪要。
-        const contractText = (() => {
-            const c = (prefs && (prefs.__chainContract || prefs.contract)) || null;
-            const on = !!(prefs && (prefs.__chainContractOn === true || prefs.contractOn === true));
-            if (!on || !c || typeof c !== 'object') return '';
-            if (typeof contractFieldText !== 'function' || typeof CONTRACT_FORM_FIELDS === 'undefined') return '';
-            const parts = [];
-            for (const f of CONTRACT_FORM_FIELDS) {
-                const v = contractFieldText(c[f.key]);
-                if (v) parts.push(v);
-            }
-            return parts.join(' ');
-        })();
         const chainPressureText = String((prefs && prefs.__chainPressure) || '').trim();
         const corpusParts = {
             recent: '',
@@ -337,7 +277,6 @@
             goal: String((prefs && prefs.goal) || '').trim(),
             endings: userEndings,
             gains: userGains,
-            contract: contractText,
             pressure: chainPressureText,
         };
 
@@ -354,7 +293,7 @@
             corpusParts.recent = matchChat;
             const corpus = [corpusParts.recent, corpusParts.eventName, corpusParts.hint,
                 corpusParts.goal, corpusParts.endings, corpusParts.gains,
-                corpusParts.contract, corpusParts.pressure]
+                corpusParts.pressure]
                 .filter(x => x).join('\n\n');
             // 读完楼层再查一次：这一步在前面，用户多半在这儿点的放弃
             if (typeof checkAbort === 'function') checkAbort('读完最近楼层，准备读世界书');
@@ -498,8 +437,6 @@
     }
 
 import {
-  CONTRACT_FORM_FIELDS,
-  contractFieldText,
   ctx,
   debug,
   error,

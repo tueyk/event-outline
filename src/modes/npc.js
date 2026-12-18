@@ -1844,7 +1844,7 @@
     // ==================== 16. 引用 NPC：生成前的校验与提示词拼装（2026-12-14 危晓定） ====================
     //
     // 本片段只做两件事：
-    //   1. `collectNpcRefsOfPrefs` 从生成页参数里收集所有引用（委托人 + 场景 NPC 两条）；
+    //   1. `collectNpcRefs` 从生成页参数里收集场景要素里的 NPC 引用；
     //   2. `resolveNpcRefsOrThrow` 在发请求之前把它们逐条解析成文本，任何一条断了就抛错拦下。
     //
     // 为什么不静默降级成纯文本：委托人没了这一单就不成立，场景里少一个人物模型会自己编一个，
@@ -1854,14 +1854,9 @@
     // 模板读的是当前剧情状态，存下来的那份一推进剧情就过期。
 
     /**
-     * 收齐一处生成要用到的全部引用项。
-     *
-     * 两处入口（2026-12-14 危晓定）：
-     *   · 场景任务块的委托人（`task.taskClientRefs`）——场景页；
-     *   · 场景要素里每个 NPC 条目（`picked.npc[i].__refs`）——场景页。
-     * 单事件页的委托块**不做引用**，组织、行会仍按自由文本填。
-     *
-     * 入口对象按页面不同：场景页传 `picked`，其余按原样传 prefs。
+     * 收齐一处生成要用到的引用项。
+     * 场景要素里每个 NPC 条目（`picked.npc[i].__refs`）是这里唯一来源。
+     * 场景任务块与单事件/链委托块已移除，不再收集它们的引用。
      */
     function collectNpcRefs(source) {
         const o = source || {};
@@ -1870,9 +1865,6 @@
             if (!Array.isArray(arr)) return;
             for (const r of arr) if (r && r.name) out.push(r);
         };
-        // 场景任务块的委托人
-        push(o.taskClientRefs);
-        if (o.task && typeof o.task === 'object') push(o.task.taskClientRefs);
         // 场景要素里的 NPC 条目
         const list = Array.isArray(o.npc) ? o.npc : [];
         for (const obj of list) if (obj && Array.isArray(obj.__refs)) push(obj.__refs);

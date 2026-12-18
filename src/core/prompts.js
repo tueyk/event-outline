@@ -559,14 +559,7 @@
         // 以后再加「不在参数表里的 per-type 设置」，必须一起加进这张表。
         for (const k of ['eventMainType', 'eventSubTypes', 'extra', 'goal', 'promptHint',
             PREF_LEVEL_ITEM.key,
-            'endings', 'endingsCount', 'endingsAuto', 'gains', 'goalTo',
-            // 2026-11-26 需求 4.32：委托块不在参数表里，同样必须进这张白名单，否则刷新就丢。
-            // 链级那三项也是生成页参数（链级设置里填），一起进。
-            'contractOn', 'contract',
-            '__chainContractOn', '__chainContract', '__chainContractCoverage',
-            // 2026-12-14：任务改由引用提供后，这两个引用记录同样是页面级参数，
-            // 不在白名单里就会在切换类型时被丢掉（表现为「刚引用的任务不见了」）。
-            'contractRef', '__chainContractRef']) {
+            'endings', 'endingsCount', 'endingsAuto', 'gains', 'goalTo']) {
             if (prefs && prefs[k] !== undefined) keep[k] = prefs[k];
         }
         byType[type] = keep;
@@ -617,13 +610,6 @@
         // 只存填了内容的那些——留空的不会生成，模型也不补。
         p.gains = [];
         p.endingsAuto = true;
-        // 2026-11-26 需求 4.32（1B-2 危晓定）：委托块默认关，用时手动开。
-        // 关着时提示词里一个字都不出现，产物与改动前一致。
-        p.contractOn = false;
-        p.contract = {};
-        p.__chainContractOn = false;
-        p.__chainContract = {};
-        p.__chainContractCoverage = [];
         return p;
     }
 
@@ -1489,7 +1475,7 @@
         lines.push('8. 这一步只输出这 4 类字段：chain_name、pressure、tone、nodes（含 endings）。'
             + '不要写 triggers——它由程序按 endings 派生，模型再写一遍只会和走向对不上。'
             + '不要在骨架里写事件正文——不要写 structure，不要写任何结构包，'
-            + '不要写 forbidden、time_pressure、danger、contract 这些事件外层键，'
+            + '不要写 forbidden、time_pressure、danger 这些事件外层键，'
             + '也不要写具体的地点、敌人、线索细节。'
             + '那些内容属于下一步逐节点生成的范围，此处写入将被视为多余字段丢弃。');
         lines.push('');
@@ -1581,21 +1567,6 @@
             }
             if (toneTxt) {
                 lines.push('基调（用户已确认）：' + toneTxt);
-            }
-        }
-
-        // 2026-11-26 需求 4.32（1C / 1C-2 / 1C-3）：链上的委托只在链级填一次，
-        // 节点没有自己的委托；这里按链级草稿里的覆盖清单判断「这一环吃不吃这份委托」。
-        // 清单为空＝全部节点（附录 A 的默认口径）。
-        {
-            const view = {
-                contractOn: prefs && prefs.__chainContractOn === true,
-                contractCoverage: Array.isArray(prefs && prefs.__chainContractCoverage)
-                    ? prefs.__chainContractCoverage : [],
-            };
-            if (contractCoversNode(view, pos)) {
-                const cl = contractPromptLines(prefs && prefs.__chainContract);
-                if (cl.length) { lines.push(''); lines.push(...cl); }
             }
         }
 
@@ -2071,7 +2042,7 @@
             // 否则模型会以为 endings 也是必写。
             '输出格式：只输出一个 YAML 代码块。所有类型都要有的外层键为 '
                 + OUTLINE_OUTER_REQUIRED.join(' / ') + '（这些必填）；'
-                + '另有 contract、endings 两个可选键。',
+                + '另有 endings 一个可选键。',
             // 2026-12-02（危晓）：原先那段限制读音标注的话整段删除——它在否定句里给了示范，
             // 模型照着例子写，产出里反而冒了出来。提示词里一字不提，让模型用自己的常用写法。
             // 这一句只说「内层键是什么」，不再给「需要哪些字段就列哪些」那种指引——
@@ -2181,9 +2152,6 @@
                 }
                 return lines;
             })(),
-            // 2026-11-26 需求 4.32：委托参数块。默认关，关着时这一段一个字都不进提示词；
-            // 七项全空同样不进（开了没填＝没开）。
-            ...contractPromptLines(prefs && prefs.contractOn === true ? prefs.contract : null),
             // 2026-11-23 需求 `20261123-2004`：节点收获。
             // 必须放在走向那段之外——它原来嵌在走向的 IIFE 里，而那个 IIFE 在没有走向规格时会
             // 直接 `return []`，于是「用户设了收获、模型却看不见」这套静默失效就出现了。
@@ -2211,7 +2179,7 @@
             // 外层那句「不许出现外层键」淹没在几百行里没管用。
             // 这几个键最容易放错——它们都是「内容约束」，跟 structure 里的东西长得像，
             // 所以单独点名，并说明放错的后果（读不到等于没写）。
-            '特别注意：forbidden、time_pressure、danger、contract 这几个一律写在外层，',
+            '特别注意：forbidden、time_pressure、danger 这几个一律写在外层，',
             '不得写入 structure。它们并非该类型特有结构，而是所有类型共用的，写入后将无法读取。',
             '',
             // 2026-11-06 M4.1：「下面有一条完整示例，结构照抄」这句原来放在这里，
@@ -2609,7 +2577,7 @@
             parts.push('【地名与专名】');
             parts.push('上面剧情里出现过的地名、村名、人名，只有用户在本次要求里明确说要用、'
                 + '或本次剧情确实就发生在那里时方可沿用；需新地点时，请自行命名，'
-                + '不得借用上述其他委托或任务中出现过的地名。');
+                + '不得借用上述其他事件或任务中出现过的地名。');
             parts.push('同一条事件链的各个节点，同一个地点必须用同一种叫法，'
                 + '不要一处叫「废村」、另一处又给它安一个村名。');
         }
@@ -3001,8 +2969,6 @@ import {
   chainNextOf,
   chainNodeCountOf,
   chainPosOf,
-  contractCoversNode,
-  contractPromptLines,
   dropYamlBlock,
   enumNotesOf,
   gainPromptLines,

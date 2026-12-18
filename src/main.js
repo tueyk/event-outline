@@ -195,8 +195,6 @@
             buildSystemPrompt: buildSceneSystemPrompt,
             parse: parseScene,
             entryContent: buildSceneEntryContent,
-            taskContent: buildTaskEntryContent,
-            taskMissing: taskMissingRequired,
             create: createScene,
             list: listSceneDrafts,
             listAdopted: listAdoptedScenes,
@@ -288,7 +286,6 @@ import {
   log,
   npcAlignNeighbors,
   selfCheckSpecMeta,
-  taskMissingRequired,
   warn,
 } from './core/base.js';
 import {
@@ -362,7 +359,6 @@ import {
   buildSceneEntryContent,
   buildScenePrompt,
   buildSceneSystemPrompt,
-  buildTaskEntryContent,
   createScene,
   discardSceneDraft,
   getSceneDraft,

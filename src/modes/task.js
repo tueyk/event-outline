@@ -5,10 +5,8 @@
     // 与其它四个模式的根本差别：**不调模型**。用户把八项填好、点「生成」，
     // 扩展直接把这份内容存成一条待选任务——所谓「生成」只是「收下并入库」。
     //
-    // 待选任务的用途只有一个：被事件、事件链、场景**引用**。它不写世界书，也没有采用这一步。
-    //
-    // 快照时点（危晓定）：**点击生成事件/场景/事件链的那一刻**才按引用取一份内容写进本次记录。
-    // 也就是说，引用只记「用的是哪一条」；生成之后再去改这条任务，不影响已有的待选结果。
+    // 待选任务采用后写入世界书蓝灯条目；撤销删除条目并回到待选。
+    // 同一对话最多一个已采用任务；任务不再被事件、事件链、场景引用。
     //
     // 存储跟着对话走，与 sceneDrafts、npcDrafts 同级，挂在 chat_metadata.event_outline.taskDrafts 下。
 
@@ -24,13 +22,21 @@
         return 'task-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 5);
     }
 
-    /** 本对话的全部待选任务，最近建的在最前（2026-12-14：不做排序） */
+    /** 本对话的全部任务，最近建的在最前 */
     function listTasks() {
         const d = ensureTaskDrafts();
         if (!d) return [];
         return Object.values(d)
             .filter(x => x && typeof x === 'object')
             .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    }
+
+    function listDraftTasks() {
+        return listTasks().filter(t => t.status === 'draft');
+    }
+
+    function listAdoptedTasks() {
+        return listTasks().filter(t => t.status === 'active');
     }
 
     function getTask(id) {
@@ -61,6 +67,8 @@
         // 校验放这里而不是只放界面：从别处调进来也拦得住。
         const name = String(o.name || '').trim();
         if (!name) throw new Error('任务名必填：起一个能认出它的短名');
+        const missing = taskMissingRequired(fields);
+        if (missing.length) throw new Error('任务尚缺必填项：' + missing.join('、'));
         const meta = getMeta();
         const d = ensureTaskDrafts(meta);
         if (!d) throw new Error('未取到聊天存档，无法保存待选任务');
@@ -74,91 +82,88 @@
             clientRefs: Array.isArray(o.clientRefs) ? o.clientRefs.slice() : [],
             createdAt: new Date().toISOString(),
             chatId: (ctx() && ctx().chatId) || '',
+            status: 'draft',
         };
         saveMetaNow();
         log('已收下待选任务「' + name + '」：' + Object.keys(fields).length + ' 项');
         return d[id];
     }
 
-    /** 编辑保存一条待选任务（危晓定：想改只能走编辑保存，与待选场景一致） */
-    function saveTask(id, patch) {
-        // 旧存档里的待选场景可能还没记 taskRefId，先按字段唯一匹配补上，再同步本次修改。
-        reconcileLegacySceneTaskRefs();
+    /** 编辑保存任务；已采用任务同步改写世界书条目 */
+    async function saveTask(id, patch) {
         const d = ensureTaskDrafts();
         const t = d && d[id];
         if (!t) throw new Error('未找到该待选任务');
         const p = patch || {};
-        // 2026-12-14 危晓：任务名必填，编辑时也一样，不许清空
-        if (p.name != null) {
-            const nm = String(p.name).trim();
-            if (!nm) throw new Error('任务名不得为空');
-            t.name = nm;
+        const nextName = p.name != null ? String(p.name).trim() : String(t.name || '').trim();
+        if (!nextName) throw new Error('任务名不得为空');
+        const nextFields = (p.fields && typeof p.fields === 'object')
+            ? taskFieldsOf(p.fields) : taskFieldsOf(t.fields || {});
+        const missing = taskMissingRequired(nextFields);
+        if (missing.length) throw new Error('任务尚缺必填项：' + missing.join('、'));
+
+        if (t.status === 'active') {
+            if (S.busy) throw new Error('当前有操作正在进行，请稍后再试');
+            setBusy(true, false, '正在保存任务…', 'adopt');
+            try {
+            const book = t.worldBook || pickWriteWorldBook().book;
+            if (!book) throw new Error('无可写入的世界书');
+            const chatId = String(t.chatId || (ctx() && ctx().chatId) || '');
+            const comment = TASK_PREFIX + nextName + '｜chatId=' + chatId;
+            const content = buildTaskEntryContent(nextFields, nextName);
+            let res;
+            try {
+                res = await upsertSceneEntry(book, content, comment, t.entryUid, {
+                    expectedComment: t.entryComment || '',
+                });
+            } catch (e) {
+                if (e && e.written && e.uid != null) {
+                    t.entryUid = e.uid;
+                    t.entryComment = comment;
+                    t.worldBook = book;
+                    t.name = nextName;
+                    t.fields = nextFields;
+                    t.updatedAt = new Date().toISOString();
+                    saveMetaNow();
+                    error('已采用任务「' + nextName + '」的条目已写入（uid=' + e.uid + '）但校验未通过，已记账避免重复写入');
+                }
+                throw e;
+            }
+            t.entryUid = res.uid;
+            t.entryComment = comment;
+            t.worldBook = book;
+            t.name = nextName;
+            t.fields = nextFields;
+            t.updatedAt = new Date().toISOString();
+            saveMetaNow();
+            log('已保存已采用任务「' + t.name + '」，同步更新世界书条目');
+            if (!res.wasUpdate) {
+                toast('原任务条目已不存在或编号已变化，已按新增写回并更新记录，请核对世界书。', { ms: 9000 });
+            }
+            return t;
+            } finally {
+                setBusy(false, true, null, 'adopt');
+            }
         }
-        if (p.fields && typeof p.fields === 'object') t.fields = taskFieldsOf(p.fields);
+
+        t.name = nextName;
+        t.fields = nextFields;
         t.updatedAt = new Date().toISOString();
-        const synced = syncTaskToPendingScenes(id);
         saveMetaNow();
-        log('已保存待选任务「' + t.name + '」' + (synced ? '，同步 ' + synced + ' 个待选场景的任务快照' : ''));
+        log('已保存待选任务「' + t.name + '」');
         return t;
     }
 
-    /** 把待选任务转成场景草稿里 task 快照的形状（八项字段 + taskName） */
-    function taskSnapshotForScene(t) {
-        if (!t) return {};
-        return Object.assign({}, taskFieldsOf(t.fields || {}), { taskName: t.name });
-    }
-
-    /**
-     * 兼容旧存档：早期生成的待选场景没有 taskRefId，无法直接知道出自哪条待选任务。
-     * 只在能凭八项字段唯一确认（至少两项相同且没有并列）时补上引用，并同步到当前任务内容。
-     * 已有 taskRefId 的记录不动；匹配不到或有并列的记录保持原快照，不做猜测。
-     */
-    function reconcileLegacySceneTaskRefs() {
-        const meta = getMeta();
-        const drafts = meta && meta.sceneDrafts;
-        const tasks = listTasks();
-        if (!drafts || !tasks.length) return 0;
-        let linked = 0;
-        for (const d of Object.values(drafts)) {
-            if (!d || d.status !== 'draft' || d.taskRefId || taskIsBlank(d.task)) continue;
-            const snap = d.task || {};
-            const scored = tasks.map((t) => {
-                let same = 0;
-                for (const f of TASK_FIELDS) {
-                    const a = String(taskFieldText(snap[f.key])).trim();
-                    const b = String(taskFieldText(t.fields && t.fields[f.key])).trim();
-                    if (a && b && a === b) same++;
-                }
-                return { t, same };
-            }).sort((a, b) => b.same - a.same);
-            const best = scored[0];
-            const second = scored[1];
-            if (!best || best.same < 2) continue;
-            if (second && second.same === best.same) continue;
-            d.taskRefId = best.t.id;
-            d.task = taskSnapshotForScene(best.t);
-            d.taskName = best.t.name;
-            if (d.scene && typeof d.scene === 'object') d.scene.taskName = best.t.name;
-            linked++;
+    /** 把任务块渲染成世界书条目正文（用户填的，不改写） */
+    function buildTaskEntryContent(task, taskName) {
+        const lines = [];
+        lines.push('【任务】' + String(taskName || '未命名任务'));
+        lines.push('');
+        for (const f of TASK_FIELDS) {
+            const v = taskFieldText(task && task[f.key]);
+            if (v) lines.push('- ' + f.label + '：' + v);
         }
-        return linked;
-    }
-
-    /** 待选任务保存后，把修改同步到仍处于待选且引用了它的场景草稿；已采用场景不动 */
-    function syncTaskToPendingScenes(id) {
-        const t = getTask(id);
-        const meta = getMeta();
-        const drafts = meta && meta.sceneDrafts;
-        if (!t || !drafts) return 0;
-        let synced = 0;
-        for (const d of Object.values(drafts)) {
-            if (!d || d.status !== 'draft' || d.taskRefId !== id) continue;
-            d.task = taskSnapshotForScene(t);
-            d.taskName = t.name;
-            if (d.scene && typeof d.scene === 'object') d.scene.taskName = t.name;
-            synced++;
-        }
-        return synced;
+        return lines.join('\n').trim();
     }
 
     /** 改名入口（内部仍走 saveTask；待选卡不单设改名按钮，名称在编辑保存里改） */
@@ -166,83 +171,102 @@
         return saveTask(id, { name });
     }
 
-    /**
-     * 删除一条待选任务。
-     *
-     * 已经被引用的地方不拦：引用只在生成时取内容，已生成的待选不受影响；
-     * 尚未生成的地方引用了它，生成时会因为取不到内容而报错——这与 NPC 引用断链同一口径。
-     * 这里只把「有几处还引用着」报出来，让用户自己决定。
-     */
+    /** 删除一条待选任务；已采用任务要先撤销 */
     function deleteTask(id) {
         const d = ensureTaskDrafts();
         const t = d && d[id];
         if (!t) throw new Error('未找到该待选任务');
-        const users = countTaskRefs(id);
+        if (t.status === 'active') throw new Error('已采用任务请使用撤销，不能直接删除');
         delete d[id];
         saveMetaNow();
-        log('已删除待选任务「' + (t.name || id) + '」' + (users ? '（另有 ' + users + ' 处仍引用它）' : ''));
-        return { deleted: true, refs: users };
+        log('已删除待选任务「' + (t.name || id) + '」');
+        return { deleted: true };
     }
 
-    /**
-     * 统计本对话里还有几处表单正引用着这条任务。
-     * 单事件、链级、场景三处各查一遍；只数「引用还在」的，不数已生成的历史记录。
-     */
-    function countTaskRefs(id) {
-        const want = String(id || '');
-        if (!want) return 0;
-        let n = 0;
-        const walk = (prefs) => {
-            if (!prefs || typeof prefs !== 'object') return;
-            const refs = [prefs.contractRef, prefs.__chainContractRef];
-            const sf = prefs.__sceneForm;
-            if (sf && sf.taskRef) refs.push(sf.taskRef);
-            for (const r of refs) if (r && String(r.id || '') === want) n++;
-        };
-        walk(S.draftPrefs);
-        return n;
-    }
-
-    /**
-     * 按引用取一份任务内容（快照）。
-     *
-     * 取不到就抛错：引用断了不静默降级——生成一半没有任务，比停下来说清楚更糟。
-     * 返回的就是八项字段的副本，调用方直接写进 contract / task，不留 id。
-     */
-    function snapshotTaskRef(ref) {
-        const r = ref || {};
-        const id = String(r.id || '');
-        if (!id) return null;
-        const t = getTask(id);
-        if (!t) {
-            throw new Error('引用的待选任务已不存在：' + String(r.name || id) + '。请到「任务」模式重新选一条');
+    /** 采用一条待选任务：写蓝灯任务条目，并记录条目归属 */
+    async function adoptTask(id) {
+        const d = ensureTaskDrafts();
+        const t = d && d[id];
+        if (!t) throw new Error('未找到该待选任务');
+        if (S.busy) throw new Error('当前有操作正在进行，请稍后再试');
+        if (t.status !== 'draft') throw new Error('该任务不是待选状态');
+        const active = listAdoptedTasks();
+        if (active.length) {
+            throw new Error('当前已有已采用任务「' + (active[0].name || active[0].id) + '」，请先撤销它再采用新任务');
         }
-        return {
-            name: t.name,
-            fields: Object.assign({}, t.fields),
-        };
+        const name = String(t.name || '').trim();
+        if (!name) throw new Error('任务名不得为空');
+        const missing = taskMissingRequired(t.fields || {});
+        if (missing.length) throw new Error('任务尚缺必填项：' + missing.join('、'));
+        const pick = pickWriteWorldBook();
+        const book = t.worldBook || pick.book;
+        if (!book) throw new Error(pick.reason);
+
+        setBusy(true, false, '正在写入世界书…', 'adopt');
+        try {
+            const chatId = String(t.chatId || (ctx() && ctx().chatId) || '');
+            const comment = TASK_PREFIX + name + '｜chatId=' + chatId;
+            const content = buildTaskEntryContent(t.fields || {}, name);
+            let res;
+            try {
+                res = await upsertSceneEntry(book, content, comment, t.entryUid);
+            } catch (e) {
+                if (e && e.written && e.uid != null) {
+                    t.entryUid = e.uid;
+                    t.entryComment = comment;
+                    t.worldBook = book;
+                    t.status = 'active';
+                    t.adoptedAt = new Date().toISOString();
+                    saveMetaNow();
+                    error('采用任务「' + name + '」时条目已写入（uid=' + e.uid + '）但校验未通过，已记账避免重复写入');
+                }
+                throw e;
+            }
+            t.entryUid = res.uid;
+            t.entryComment = comment;
+            t.worldBook = book;
+            t.status = 'active';
+            t.adoptedAt = new Date().toISOString();
+            saveMetaNow();
+            log('已采用任务「' + name + '」，条目 uid=' + t.entryUid);
+            toast('已写入世界书。查看或手动编辑世界书前请先刷新页面（F5），否则基于旧数据修改会覆盖本次内容', { ms: 9000 });
+            return t;
+        } finally {
+            setBusy(false, true, null, 'adopt');
+        }
     }
 
-    /**
-     * 生成前把「引用」落实成「内容」，写进本次运行用的 prefs 字段。
-     *
-     * 三个模式各有一个存放任务内容的键：
-     *   单事件   contractRef   → prefs.contract
-     *   事件链   __chainContractRef → prefs.__chainContract
-     *   场景     sf.taskRef    → 由调用处直接取快照（场景的 task 还带 taskName）
-     *
-     * 只在**点生成那一刻**调。写进去的是快照的副本，改待选任务不会回头影响它。
-     * 没引用就什么都不做——任务是可选项，不提示、不拦截。
-     */
-    function applyTaskRefToPrefs(prefs, refKey, targetKey) {
-        if (!prefs || typeof prefs !== 'object') return;
-        const ref = prefs[refKey];
-        if (!ref || !ref.id) return;
-        const snap = snapshotTaskRef(ref);
-        prefs[targetKey] = Object.assign({}, snap.fields);
-        // 旧开关也一并置真：提示词与写条目那边判断「有没有委托」读的是它
-        if (targetKey === 'contract') prefs.contractOn = true;
-        if (targetKey === '__chainContract') prefs.__chainContractOn = true;
+    /** 撤销已采用任务：删任务条目，任务回到待选 */
+    async function revokeTask(id) {
+        const d = ensureTaskDrafts();
+        const t = d && d[id];
+        if (!t) throw new Error('未找到该任务');
+        if (S.busy) throw new Error('当前有操作正在进行，请稍后再试');
+        if (t.status !== 'active') throw new Error('该任务不是已采用状态');
+        setBusy(true, false, '正在撤销…', 'adopt');
+        try {
+            const book = t.worldBook || pickWriteWorldBook().book;
+            if (t.entryUid != null) {
+                if (!book) throw new Error('无可写入的世界书');
+                try {
+                    await deleteSceneEntry(book, t.entryUid, t.entryComment);
+                } catch (e) {
+                    error('撤销任务「' + (t.name || id) + '」失败：' + (e && e.message || e));
+                    throw e;
+                }
+            }
+            t.status = 'draft';
+            delete t.entryUid;
+            delete t.entryComment;
+            delete t.worldBook;
+            delete t.adoptedAt;
+            saveMetaNow();
+            log('已撤销任务「' + (t.name || id) + '」，回到待选');
+            toast('已从世界书删除。刷新页面（F5）后世界书面板才会同步', { ms: 9000 });
+            return t;
+        } finally {
+            setBusy(false, true, null, 'adopt');
+        }
     }
 
     // ---------- 界面：任务模式（生成页）----------
@@ -250,8 +274,8 @@
     /**
      * 任务模式的生成页：八项手填 + 任务名 + 「收进待选」。
      *
-     * 与其它模式不同的两处摆在明面上：按钮叫「收进待选」，不叫「生成」，
-     * 因为这一步不调模型；页面上也不出现「采用」。
+     * 与其它模式不同的地方：按钮叫「收进待选」，不叫「生成」，因为这一步不调模型；
+     * 采用在待选任务卡片上操作。
      */
     function renderGenTask(page, prefs) {
         if (!prefs.__taskForm || typeof prefs.__taskForm !== 'object') {
@@ -319,7 +343,7 @@
             e.preventDefault();
             e.stopPropagation();
             try {
-                const miss = contractMissingRequired(taskFieldsOf(tf.fields));
+                const miss = taskMissingRequired(taskFieldsOf(tf.fields));
                 if (!String(tf.name || '').trim()) miss.unshift('任务名');
                 if (miss.length) throw new Error('尚缺必填项：' + miss.join('、'));
                 createTask({ name: tf.name, fields: tf.fields, clientRefs: tf.clientRefs });
@@ -335,25 +359,32 @@
         page.appendChild(actRow);
     }
 
-    /** 待选任务列表：预览、编辑保存、删除 */
+    /** 待选任务与已采用任务列表 */
     function renderTaskDrafts(page) {
-        const list = listTasks();
-        page.appendChild(el('div', 'eo-sec eo-sec-inline', '待选任务（' + list.length + '）'));
-        if (!list.length) {
-            return;
+        const pending = listDraftTasks();
+        page.appendChild(el('div', 'eo-sec eo-sec-inline', '待选任务（' + pending.length + '）'));
+        if (pending.length) {
+            const box = el('div', 'eo-nplist-wrap');
+            for (const t of pending) box.appendChild(renderTaskCard(t, false));
+            page.appendChild(box);
         }
-        const box = el('div', 'eo-nplist-wrap');
-        for (const t of list) box.appendChild(renderTaskCard(t));
-        page.appendChild(box);
+        const adopted = listAdoptedTasks();
+        page.appendChild(el('div', 'eo-sec eo-sec-inline', '已采用任务（' + adopted.length + '）'));
+        if (adopted.length) {
+            const box = el('div', 'eo-nplist-wrap');
+            for (const t of adopted) box.appendChild(renderTaskCard(t, true));
+            page.appendChild(box);
+        }
     }
 
-    function renderTaskCard(t) {
+    function renderTaskCard(t, isAdopted) {
         const item = el('div', 'eo-draft');
         const head = el('div', 'eo-draft-head');
         head.appendChild(el('span', 'eo-draft-name', t.name || '未命名任务'));
         const n = Object.keys(t.fields || {}).length;
+        const stamp = isAdopted ? (t.adoptedAt || t.createdAt) : t.createdAt;
         head.appendChild(el('span', 'eo-draft-meta',
-            n + ' 项　' + String(t.createdAt || '').slice(0, 19).replace('T', ' ')));
+            n + ' 项　' + String(stamp || '').slice(0, 19).replace('T', ' ')));
         item.appendChild(head);
 
         const brief = contractFieldText((t.fields && t.fields.request) || '');
@@ -384,18 +415,54 @@
         });
         lookActs.appendChild(btnEdit);
 
-        const btnDel = el('button', 'eo-btn', '删除');
-        btnDel.type = 'button';
-        btnDel.addEventListener('click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            try {
-                const r = deleteTask(t.id);
-                if (r.refs) toast('已删除；另有 ' + r.refs + ' 处表单仍引用它，生成前请重选', { ms: 6000 });
-                repaintPage();
-            } catch (err) { toast(String((err && err.message) || err), { ms: 5000 }); }
-        });
-        useActs.appendChild(btnDel);
+        if (isAdopted) {
+            const btnRevoke = el('button', 'eo-btn', '撤销');
+            btnRevoke.type = 'button';
+            btnRevoke.addEventListener('click', async (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const ok = await askConfirm('撤销已采用任务「' + (t.name || '未命名任务')
+                    + '」？世界书条目会被删除，任务回到待选，内容保留。');
+                if (!ok) return;
+                try {
+                    await revokeTask(t.id);
+                    repaintPage();
+                } catch (err) {
+                    error('撤销任务失败：' + (err && err.message || err));
+                    toast('撤销失败：' + (err && err.message || err));
+                    repaintPage();
+                }
+            });
+            useActs.appendChild(btnRevoke);
+        } else {
+            const btnDel = el('button', 'eo-btn', '删除');
+            btnDel.type = 'button';
+            btnDel.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                try {
+                    deleteTask(t.id);
+                    repaintPage();
+                } catch (err) { toast(String((err && err.message) || err), { ms: 5000 }); }
+            });
+            useActs.appendChild(btnDel);
+
+            const btnUse = el('button', 'eo-btn eo-primary eo-press', '采用');
+            btnUse.type = 'button';
+            btnUse.addEventListener('click', async (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                try {
+                    await adoptTask(t.id);
+                    repaintPage();
+                } catch (err) {
+                    error('采用任务失败：' + (err && err.message || err));
+                    toast('采用失败：' + (err && err.message || err));
+                    repaintPage();
+                }
+            });
+            useActs.appendChild(btnUse);
+        }
 
         acts.appendChild(lookActs);
         acts.appendChild(useActs);
@@ -418,7 +485,9 @@
         }
         const buf = t.__buf;
         const wrap = el('div', 'eo-draft-body eo-draft-edit');
-        wrap.appendChild(el('div', 'eo-hint', '所改者为这一条待选任务；保存后，之后新引用的地方取到的是新内容，已生成的不受影响。'));
+        wrap.appendChild(el('div', 'eo-hint', t.status === 'active'
+            ? '所改者为这一条已采用任务；保存后会同步改写世界书条目。'
+            : '所改者为这一条待选任务；保存后内容立即更新。'));
 
         wrap.appendChild(formRow('任务名', inputField({
             value: buf.name,
@@ -437,13 +506,13 @@
         const row = el('div', 'eo-row');
         const btnSave = el('button', 'eo-btn eo-primary eo-press', '保存编辑');
         btnSave.type = 'button';
-        btnSave.addEventListener('click', (e) => {
+        btnSave.addEventListener('click', async (e) => {
             e.preventDefault();
             e.stopPropagation();
             try {
-                const miss = contractMissingRequired(taskFieldsOf(buf.fields));
+                const miss = taskMissingRequired(taskFieldsOf(buf.fields));
                 if (miss.length) throw new Error('尚缺必填项：' + miss.join('、'));
-                saveTask(t.id, { name: buf.name, fields: buf.fields });
+                await saveTask(t.id, { name: buf.name, fields: buf.fields });
                 t.__editing = false;
                 t.__buf = null;
                 repaintPage();
@@ -467,111 +536,57 @@
         return wrap;
     }
 
-    /**
-     * 「引用待选任务」选择器：三处表单共用。
-     *
-     * 与原 NPC 引用选择器同一套外观与手感：下拉里选一条，选中后整块只读、显示引自哪一条。
-     * 不同点：任务引用**不提供手填**（2026-12-14 危晓：三处的任务块去掉，任务只能来自这里）。
-     *
-     * @param ref   当前引用 { id, name } 或 null
-     * @param onChange 选中/取消时回调，传入 { id, name } 或 null
-     */
-    function renderTaskRefPicker(ref, onChange) {
-        const wrap = el('div', 'eo-npref');
-        const cur = ref && ref.id ? ref : null;
-        const addRow = el('div', 'eo-row');
-        const sel = document.createElement('select');
-        sel.className = 'eo-sel';
-
-        const list = listTasks();
-        const opt0 = document.createElement('option');
-        opt0.value = '';
-        opt0.textContent = list.length ? '（不引用任务）' : '（还没有待选任务，先到「任务」模式收一条）';
-        sel.appendChild(opt0);
-        for (const t of list) {
-            const o = document.createElement('option');
-            o.value = t.id;
-            o.textContent = String(t.name || '未命名任务');
-            sel.appendChild(o);
-        }
-        // 引用指向的那条已经不在了：照样显示出来，让人看得见、改得掉
-        if (cur && !list.some(t => t.id === cur.id)) {
-            const o = document.createElement('option');
-            o.value = cur.id;
-            o.textContent = String(cur.name || cur.id) + '（已删除）';
-            sel.appendChild(o);
-        }
-        sel.value = cur ? cur.id : '';
-
-        let last = sel.value;
-        sel.addEventListener('change', () => {
-            const id = String(sel.value || '');
-            if (!id) { last = ''; onChange(null); repaintPage(); return; }
-            const t = getTask(id);
-            last = id;
-            onChange(t ? { id: t.id, name: t.name } : { id, name: String((cur && cur.name) || '') });
-            repaintPage();
-        });
-        addRow.appendChild(sel);
-        wrap.appendChild(addRow);
-
-        if (cur) {
-            const t = getTask(cur.id);
-            if (!t) {
-                wrap.appendChild(el('div', 'eo-hint',
-                    '引自《' + String(cur.name || cur.id) + '》，但该任务已被删除，生成前请重选。'));
-            }
-        }
-        return wrap;
-    }
 import {
   CONTRACT_FORM_FIELDS,
   S,
+  TASK_PREFIX,
   TASK_FIELDS,
   contractFieldText,
-  contractMissingRequired,
   ctx,
+  error,
   getMeta,
   log,
   saveMetaNow,
   taskFieldText,
-  taskIsBlank,
+  taskMissingRequired,
 } from '../core/base.js';
 import {
   persistGenForm,
 } from '../core/prompts.js';
 import {
+  askConfirm,
   el,
   formRow,
   inputField,
   repaintPage,
+  setBusy,
   toast,
 } from '../core/utils.js';
 import {
   renderNpcRefPicker,
 } from './npc-page.js';
 import {
-  buildTaskEntryContent,
-} from './scene.js';
+  deleteSceneEntry,
+  pickWriteWorldBook,
+  upsertSceneEntry,
+} from '../data/worldbook.js';
 export {
-  applyTaskRefToPrefs,
-  countTaskRefs,
+  adoptTask,
+  buildTaskEntryContent,
   createTask,
   deleteTask,
   ensureTaskDrafts,
   genTaskId,
   getTask,
+  listAdoptedTasks,
+  listDraftTasks,
   listTasks,
-  reconcileLegacySceneTaskRefs,
   renameTask,
   renderGenTask,
   renderTaskCard,
   renderTaskDrafts,
   renderTaskEditBox,
-  renderTaskRefPicker,
+  revokeTask,
   saveTask,
-  snapshotTaskRef,
-  syncTaskToPendingScenes,
   taskFieldsOf,
-  taskSnapshotForScene,
 };

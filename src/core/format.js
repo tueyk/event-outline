@@ -117,21 +117,6 @@
         time_limit: '时间约束',
         accept: '验收标准',
         how: '处置办法',
-        // contract 的子键（外层，二期 M13 用到）
-        giver: '委托人',
-        reward: '报酬',
-        // 2026-11-26 需求 4.32：委托表的七项，缺一个展示大纲就露英文键名。
-        // 2026-11-26 真机实测：client / request / acceptance / breach 四个当时没补，
-        // 展示出来就是「client：桦木沟村村长」，而 报酬 / 凭据形式 是中文——同一段里两套写法。
-        client: '委托人',
-        request: '诉求',
-        acceptance: '验收',
-        breach: '违约',
-        subcontract: '转包',
-        status: '状态',
-        proof_form: '凭据形式',
-        channel: '发布渠道',
-        other: '其他',
         // ---- 二期 M14（2026-11-09）：禁忌秘辛 ----
         taboo: '禁忌',
         knowers: '知情者',

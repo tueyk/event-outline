@@ -111,7 +111,7 @@
     /**
      * 快照我们需要保护的外部条目。
      * 排除两类：
-     *   1. 本扩展自己的 ▸事件｜ 条目
+     *   1. 本扩展自己的事件条目（ENTRY_PREFIX）
      *   2. shujuku 动态维护的 TavernDB-ACU-CustomExport- 条目
      * 剩下的是用户手写的设定，这些必须逐字节不变。
      */
@@ -200,7 +200,7 @@
 
     /**
      * 写入或更新事件条目。返回 {uid}
-     * 只在 entries 里新增/更新 ▸事件｜ 前缀条目，其余严格不动。
+     * 只在 entries 里新增/更新事件前缀条目，其余严格不动。
      *
      * 2026-11-02 去掉了「写前快照」：那份快照写进 sessionStorage 之后全文没有任何读取路径，
      * 整本世界书（实测这一本 2.7MB 量级）每写一次就多占一份配额，key 还永不清理，
@@ -587,7 +587,7 @@
 
     /**
      * 从条目注释里取出事件名。
-     * 格式是 `▸事件｜<名字>｜chatId=<对话>`；最早的条目只写了 `▸事件｜<名字>`，
+     * 格式是 `<事件前缀><名字>｜chatId=<对话>`；最早的条目只写了 `<事件前缀><名字>`，
      * 没有第二个分隔符，所以遇到「｜」取第一段，遇不到就整段当名字。
      */
     function commentNameOf(comment) {
@@ -793,7 +793,7 @@
      *   - TavernDB-ACU-*：shujuku 自动导出的表格副本与包裹标记，
      *     扩展已通过 collectSheetsFromChat 单独读表，拼进来是重复
      *   - [mvu_update]* / 变量列表：变量更新格式说明，只服务于主对话的 MVU，不产生剧情设定
-     *   - ▸事件｜*：本扩展自己写的事件条目，拼进去会自我循环
+     *   - ENTRY_PREFIX*：本扩展自己写的事件条目，拼进去会自我循环
      * 外加入口带 EJS 条件模板的「状态渲染」条目：它们是按当前变量动态展开的，
      * 原文里所有分支都在，直接拼会让模型看到没生效的分支。
      */
@@ -1427,7 +1427,7 @@
      * 执行修复（2026-11-28 需求 §4.38）：先删僵尸与孤儿条目，再把当前事件重写进世界书。
      *
      * 删除一律走 deleteEventEntryLocked：有事件卡的按名字 + chatId 复核，
-     * 孤儿条目按 uid 删、内部仍校验 ▸事件｜ 前缀。别人写的条目会被拒绝，不会误删。
+     * 孤儿条目按 uid 删、内部仍校验事件前缀。别人写的条目会被拒绝，不会误删。
      * 单条失败只记进结果、不中断其余步骤——但必须报出来，不许当成成功。
      */
     function readWorldBookWithTimeout(name, ms) {
@@ -1470,9 +1470,12 @@
             let uid = existingUid;
             if (uid != null) {
                 const e = data.entries[uid];
-                if (!e || !String(e.comment || '').startsWith(prefix)) {
+                const expected = entryOpts.expectedComment !== undefined
+                    ? String(entryOpts.expectedComment) : null;
+                if (!e || !String(e.comment || '').startsWith(prefix)
+                    || (expected !== null && String(e.comment || '') !== expected)) {
                     // 记录的位置上已经不是自己那条了，当新增处理
-                    if (e) warn('场景条目记录的位置 uid=' + uid + ' 已被别的条目占用，本次按新增写入');
+                    if (e) warn('世界书条目记录的位置 uid=' + uid + ' 不是自己的条目，本次按新增写入');
                     uid = null;
                 }
             }
@@ -1505,7 +1508,7 @@
                 err.written = true;
                 throw err;
             }
-            return { uid };
+            return { uid, wasUpdate };
         });
     }
     async function deleteSceneEntry(bookName, uid, expectComment) {
