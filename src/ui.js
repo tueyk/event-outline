@@ -1,11 +1,5 @@
     // ==================== 11. 界面 ====================
     /** 建一个元素：标签、类名、文字。全文件都在用 */
-    function el(tag, cls, text) {
-        const d = document.createElement(tag);
-        if (cls) d.className = cls;
-        if (text !== undefined) d.textContent = text;
-        return d;
-    }
 
     /**
      * 多行自适应输入框（2026-11-09 危晓：手机上一眼看完文字，不要只看得到开头几个字）。
@@ -18,39 +12,6 @@
      * 再写死成 px。输入时重算一次。这个设置在手机浏览器上都支持，
      * 万一某处 height:auto 没生效，也还有 rows 兜底，不会变成一条细缝。
      */
-        function autoGrow(ta) {
-        const fit = () => {
-            try {
-                ta.style.height = 'auto';
-                // 2026-11-24 危晓报「只有一行内容也能滑动、右沿有滚动条」：
-                // scrollHeight 不含 border，而 .eo-auto / .eo-textarea 都是 border-box，
-                // 直接拿 scrollHeight 当 height，内容区就少了上下边框那 2px，
-                // 差这一点点浏览器立刻给一条竖向滚动条。把边框高度补回去。
-                const borderH = Math.max(0, ta.offsetHeight - ta.clientHeight);
-                const h = ta.scrollHeight + borderH;
-                if (h) ta.style.height = h + 'px';
-                return h;
-            } catch (e) {
-                // 取不到高度就保持默认，不影响输入
-                return 0;
-            }
-        };
-        // 2026-11-10：原来只算一帧。但元素刚创建时还没插进 DOM、或落在收起的折叠块里，
-        // 这时 scrollHeight 是 0，高度永远停在默认值，手机上照样只看得到开头几个字。
-        // 所以算不出高度就往后补算，最多 10 帧，算到非零为止就收手。
-        let tries = 0;
-        const fitWhenReady = () => {
-            if (fit() > 0) return;
-            if (tries++ < 10 && typeof requestAnimationFrame === 'function') {
-                requestAnimationFrame(fitWhenReady);
-            }
-        };
-        ta.addEventListener('input', fit);
-        // 面板刚插进 DOM 时宽度还没定，算出来的高度不准，等一帧再算
-        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(fitWhenReady);
-        else setTimeout(fitWhenReady, 0);
-        return ta;
-    }
 
     /** 造一个会自适应高度的多行输入框 */
     function elAuto(cls, value, placeholder) {
@@ -697,57 +658,13 @@
     // ---------- 问号说明气泡（生成页与设置页共用） ----------
 
     /** 关掉当前打开的所有说明气泡，同时摘掉全局监听 */
-    function closeAllTips() {
-        for (const tip of document.querySelectorAll('.eo-tip')) tip.remove();
-        for (const on of document.querySelectorAll('.eo-help-on')) on.classList.remove('eo-help-on');
-        document.removeEventListener('click', onDocClickClose, true);
-        document.removeEventListener('keydown', onEscClose, true);
-    }
 
-    function onDocClickClose(ev) {
-        // 点问号本身不在这里处理，交给它自己的 click，
-        // 否则同一个点击会先关再开，看起来像没反应
-        if (ev.target && ev.target.closest && ev.target.closest('.eo-help')) return;
-        closeAllTips();
-    }
 
-    function onEscClose(ev) {
-        if (ev.key === 'Escape') closeAllTips();
-    }
 
     /**
      * 小问号：点一下展开说明，点别处或按 Esc 收起。
      * 说明文字存在 title 里，方便直接读取。
      */
-    function attachHelp(host, text, inline) {
-        const h = el('span', inline ? 'eo-help eo-help-inline' : 'eo-help', '?');
-        h.title = text;
-        // 2026-11-19 修：气泡挂回去一次——点了别的问号之后 closeAllTips 会把旧的摘掉，
-        // 这里按当前是否亮着取状态，重开时再把监听挂回去
-        h.addEventListener('click', (e) => {
-            // 动手之前先拦：说明气泡挂在 <summary> 里时，这一次点击会顺带
-            // 切换折叠块的 open，点个问号整段自己收起（2026-11-19 危晓报的）；
-            // 另外先看状态再关——closeAllTips 会摘掉 eo-help-on，
-            // 原来的顺序让「再点一次收起」永远不生效。
-            e.preventDefault();
-            e.stopPropagation();
-            const wasOn = h.classList.contains('eo-help-on');
-            closeAllTips();
-            if (wasOn) return;
-            h.classList.add('eo-help-on');
-            const tip = el('div', 'eo-tip');
-            tip.textContent = text;
-            h.appendChild(tip);
-            // 延到下一轮再加监听，否则本次点击会立刻把它自己关掉。
-            // 捕获阶段挂，点面板任意位置都能收到
-            setTimeout(() => {
-                document.addEventListener('click', onDocClickClose, true);
-                document.addEventListener('keydown', onEscClose, true);
-            }, 0);
-        });
-        host.appendChild(h);
-        return h;
-    }
 
     /**
      * 节标题 + 问号（2026-11-14 危晓）。
@@ -783,12 +700,6 @@
        免得保存按钮躲在屏幕外面看不见。这个状态是模块级的：renderPanel 重建 DOM 也不会丢。 */
     let pendingDraftEditDirty = S.pendingDraftEditDirty; // 引用指向 S，值统一存 S
 
-    function discardPendingEdit() {
-        S.editingDraftId = null;
-        S.draftEditBuf = null;
-        S.draftEditIssues = null;
-        S.pendingDraftEditDirty = false;
-    }
 
     /** 编辑框开着、但还没改动：直接关，不用问 */
     async function closeDraftEditor() {
@@ -805,7 +716,7 @@
      * 以前一律调 renderPanel()，等于把状态卡、待选列表、表单全部重建一遍，
      * 滚动和焦点也跟着丢。这里换掉的内容区不动，滚动位置天然保留。
      */
-    function repaintPage() {
+    function repaintPageImpl() {
         const page = S.panelEl && S.panelEl.querySelector('#eo_body .eo-page');
         if (!page || !page.isConnected) { renderPanel(); return; }
         closeAllTips();
@@ -7863,7 +7774,7 @@
     // 这份快照够重算新结论，loadPick(true) 用完就清。见 invalidateSettingsEntries。
     let settingsEntryStale = null;
     /** 作废设置页的条目缓存：下一次取数重新读书，正在飞的那次读也不再回写。 */
-    function invalidateSettingsEntries() {
+    function invalidateSettingsEntriesImpl() {
         settingsEntrySeq++;
         // 2026-11-20 修（危晓：点了屏蔽还是重新读取）：条目本身没变，变的只是屏蔽列表。
         // 作废时把旧快照挪进 settingsEntryStale 交给 loadPick(true) 重算，
@@ -9063,3 +8974,1569 @@
         box.appendChild(lvOut);
 
     }
+    // ==================== 12. 设置面板入口 ====================
+
+    function addMenuButton() {
+        const menu = document.getElementById('extensionsMenu');
+        if (!menu || document.getElementById('eo_menu_item')) return;
+        const item = document.createElement('div');
+        item.id = 'eo_menu_item';
+        item.className = 'extension_container interactable';
+        item.tabIndex = 0;
+        item.innerHTML = '<div class="list-group-item flex-container flexGap5 interactable" tabindex="0">'
+            + '<div class="fa-solid fa-list-check extensionsMenuExtensionButton"></div>'
+            + '<span>事件大纲</span></div>';
+        item.addEventListener('click', () => togglePanel(true));
+        menu.appendChild(item);
+    }
+
+    function ownerOfEventEntry(events, name, uid) {
+        const list = Array.isArray(events) ? events : [];
+        if (uid != null) {
+            const byUid = list.find(ev => ev && ev.entryUid != null && String(ev.entryUid) === String(uid));
+            if (byUid) return byUid;
+        }
+        const byActive = list.find(ev => ev && String(ev.name || '') === name && ev.status === 'active');
+        if (byActive) return byActive;
+        return list.find(ev => ev && String(ev.name || '') === name) || null;
+    }
+    async function scanEventEntryRepair() {
+        const plan = { chatId: '', zombies: [], orphans: [], missing: [], drifted: [], activeOthers: [], unreadable: [] };
+        const meta = getMeta();
+        const chatId = String((ctx() || {}).chatId || '');
+        plan.chatId = chatId;
+        if (!meta || !meta.events || !chatId) return plan;
+
+        const events = Object.values(meta.events).filter(ev => ev && String(ev.chatId || '') === chatId);
+        if (!events.length) return plan;
+        const books = Array.from(new Set(events.map(ev => ev.worldBook).filter(Boolean)));
+
+        // 读之前先作废缓存：这一步要判「盘上现在是什么」，读到旧快照等于自己骗自己。
+        clearWorldBookCache();
+        const dataByBook = {};
+        for (const book of books) {
+            try {
+                dataByBook[String(book)] = await readWorldBookWithTimeout(String(book), 8000);
+            } catch (e) {
+                plan.unreadable.push(String(book));
+                warn(`条目修复：读取世界书「${book}」失败，这本本次跳过`, e);
+            }
+        }
+
+        for (const [book, data] of Object.entries(dataByBook)) {
+            if (!data || !data.entries) continue;
+            for (const [uid, entry] of Object.entries(data.entries)) {
+                const comment = String((entry && entry.comment) || '');
+                if (!comment.startsWith(ENTRY_PREFIX)) continue;
+                if (!comment.includes(`chatId=${chatId}`)) continue;
+                const name = commentNameOf(comment);
+                const owner = ownerOfEventEntry(events, name, uid);
+                if (!owner) {
+                    // 卡片已经不存在：历史遗留、调试残留，或卡片被清掉之后留下的
+                    plan.orphans.push({ book, uid: String(uid), name });
+                    continue;
+                }
+                if (owner.status === 'completed' || owner.status === 'abandoned') {
+                    plan.zombies.push({ book, uid: String(uid), name, id: owner.id, status: owner.status });
+                }
+            }
+        }
+
+        // 当前事件：条目找不到（missing）或登记的编号对不上（drifted）
+        const cur = meta.currentEventId ? ((meta.events || {})[meta.currentEventId] || null) : null;
+        if (cur && cur.status === 'active' && cur.worldBook) {
+            const data = dataByBook[String(cur.worldBook)];
+            if (data) {
+                const found = findEventEntryUid(data, cur);
+                if (found == null) {
+                    plan.missing.push({ id: cur.id, name: cur.name, book: String(cur.worldBook), entryUid: cur.entryUid });
+                } else if (cur.entryUid == null || String(cur.entryUid) !== String(found)) {
+                    plan.drifted.push({
+                        id: cur.id, name: cur.name, book: String(cur.worldBook),
+                        from: cur.entryUid == null ? null : String(cur.entryUid), to: String(found),
+                    });
+                }
+            }
+        }
+        // 只提醒、不动手：同一时刻常驻多张进行中条目会互相顶（需求 §4.34 的教训）
+        plan.activeOthers = events
+            .filter(ev => ev.status === 'active' && ev.id !== (meta.currentEventId || ''))
+            .map(ev => String(ev.name || ''));
+
+        return plan;
+    }
+    function repairPlanTodo(plan) {
+        if (!plan) return 0;
+        return (plan.zombies || []).length + (plan.orphans || []).length
+            + (plan.missing || []).length + (plan.drifted || []).length;
+    }
+    async function repairEventEntries(plan) {
+        const res = { deleted: [], gone: [], written: null, failed: [] };
+        const meta = getMeta() || {};
+        const todo = plan || await scanEventEntryRepair();
+
+        for (const item of [...(todo.zombies || []), ...(todo.orphans || [])]) {
+            const owner = item.id ? ((meta.events || {})[item.id] || null) : null;
+            const label = owner ? (owner.status === 'abandoned' ? '已废弃事件' : '已完结事件') : '孤儿条目';
+            try {
+                const r = await deleteEventEntryLocked(item.book, owner || item.uid);
+                if (r && r.deleted) {
+                    res.deleted.push(item.name);
+                    log(`条目修复：已删除「${item.name}」的条目 uid=${item.uid}（${label}）`);
+                } else {
+                    res.gone.push(item.name);
+                    warn(`条目修复：「${item.name}」的条目 uid=${item.uid} 已不存在，跳过（${label}）`);
+                }
+                if (owner && owner.entryUid != null) owner.entryUid = null;
+            } catch (e) {
+                res.failed.push({ name: item.name, reason: (e && e.message) || String(e) });
+                error(`条目修复：删除「${item.name}」的条目失败（${label}）`, e);
+            }
+        }
+
+        const cur = meta.currentEventId ? ((meta.events || {})[meta.currentEventId] || null) : null;
+        const needWrite = (todo.missing || []).length > 0 || (todo.drifted || []).length > 0;
+        if (cur && cur.status === 'active' && cur.worldBook && needWrite) {
+            try {
+                cur.entryVersion = (cur.entryVersion || 1) + 1;
+                const r = await upsertEventEntry(
+                    cur.worldBook,
+                    buildEntryContent(cur),
+                    `${ENTRY_PREFIX}${cur.name}｜chatId=${cur.chatId}`,
+                    cur.entryUid,
+                    cur,
+                );
+                cur.entryUid = r.uid;
+                res.written = { name: cur.name, uid: String(r.uid) };
+                log(`条目修复：当前事件「${cur.name}」已写入「${cur.worldBook}」，条目 uid=${r.uid}`);
+            } catch (e) {
+                res.failed.push({ name: cur.name, reason: (e && e.message) || String(e) });
+                error(`条目修复：写入当前事件「${cur.name}」的条目失败`, e);
+            }
+        }
+
+        saveMeta();
+        return res;
+    }
+    let panelEl = S.panelEl; // 引用指向 S，值统一存 S
+    let fabEl = S.fabEl; // 引用指向 S，值统一存 S
+    let backdropEl = S.backdropEl; // 引用指向 S，值统一存 S
+
+    /**
+     * 主题色板（2026-12-08 抽出独立函数，原先是 injectStyle 里的一段 :root）。
+     *
+     * 为什么要单独一个函数：改配色只该看这一处。以前它埋在几十行 CSS 中间，
+     * 要改一个颜色得先找到 injectStyle、再往下翻。现在配色就是一个返回值。
+     * 别处一律用主题变量（形如 var(--eo-名称)），不要在规则里写死色值——
+     * 2026-12-08 之前有 119 处写死的色值，进度条的冷灰就是其中之一，
+     * 与整体的暖棕调完全脱节。
+     *
+     * 色板结构（档位 → 用途）：
+     *   背景四档   --eo-bg / -soft / -warm / -busy   由白到暖
+     *   主色四档   --eo-accent / -soft / -deep / -2 边框、图标、强调
+     *   强调底两档 --eo-hl-1 / --eo-hl-2            按钮悬停、选中底（新补）
+     *   线条三档   --eo-line / -strong / -soft
+     *   文字七档   --eo-text … --eo-text-7          由深到浅
+     *   深色两档   --eo-dark / -2
+     *   遮罩四档   --eo-mask-1 / -2 / -3 / -warm    阴影与弹层（新补）
+     *   白色三档   --eo-white / -1 / -2             浮层按钮底（新补）
+     *   状态色     ok / ok-2 / bad / danger 系列
+     *
+     * @returns {string} CSS 变量声明块，拼进 <style> 用
+     */
+    function buildThemeStyle() {
+        return `:root{
+  /* 主题色板：改配色只改这里，别处一律用 var() */
+  --eo-bg:#fffdf7;--eo-bg-soft:#fffaf0;--eo-bg-warm:#fff6e0;--eo-bg-busy:#fff3d6;
+  --eo-accent:#b8860b;--eo-accent-soft:#f5d080;--eo-accent-deep:#8a5b00;--eo-accent-2:#c9961a;
+  /* 2026-12-08：hover 底、选中底、副标题底色原来各有各的写死值（#fdeec4 / #f5e0a8 / #fff8e2 …），
+     语义是同一类「比页面底色更亮的强调底」，收成两档。 */
+  --eo-hl-1:#fdeec4;--eo-hl-2:#f5e0a8;
+  --eo-line:rgba(184,134,11,.35);--eo-line-strong:rgba(184,134,11,.55);
+  /* 2026-12-08：细线原来散着 .18~.6 十一档透明度，肉眼分辨不出，归进 line 两档；
+     只剩最淡的分隔线另给一档。 */
+  --eo-line-soft:rgba(184,134,11,.22);
+  --eo-text:#3c2f14;--eo-text-1:#4a3a1a;--eo-text-2:#6b5424;--eo-text-3:#8a7333;--eo-text-4:#9b8a5e;
+  --eo-text-5:#7a6438;--eo-text-6:#a3946a;--eo-text-7:#a35c00;
+  --eo-dark:#4a3200;--eo-dark-2:#5a3e0b;
+  /* 2026-12-08：阴影与弹层遮罩。原来直接写 rgba(0,0,0,.16~.35) 与 rgba(30,22,8,.55)，
+     色板里没有任何半透明黑；硬塞进棕色线条会让阴影发棕，所以单开一组。 */
+  --eo-mask-1:rgba(0,0,0,.16);--eo-mask-2:rgba(0,0,0,.28);--eo-mask-3:rgba(0,0,0,.35);
+  --eo-mask-warm:rgba(30,22,8,.55);
+  /* 浮层上的按钮底（关闭、放弃等待），原来写 rgba(255,255,255,.55/.6/.85) 三档 */
+  --eo-white:#fff;--eo-white-1:rgba(255,255,255,.6);--eo-white-2:rgba(255,255,255,.85);
+  --eo-ok:#2c6e2c;--eo-ok-2:#3d8f3d;
+  --eo-bad:#a11;--eo-bad-bg:#fdecea;--eo-bad-line:#e7a9a3;--eo-bad-text:#8b0000;
+  --eo-danger:#c0392b;--eo-danger-deep:#a0301f;
+}`;
+    }
+
+    /** 把主题色板与全部样式注入页面（2026-12-08：色板改由 buildThemeStyle 提供） */
+    function injectStyle() {
+        if (document.getElementById('eo_style')) return;
+        const style = document.createElement('style');
+        style.id = 'eo_style';
+        style.textContent = buildThemeStyle() + `
+#eo_fab{position:fixed;z-index:30001;display:flex;align-items:center;justify-content:center;
+  width:44px;height:44px;border-radius:12px;cursor:grab;box-sizing:border-box;
+  user-select:none;-webkit-user-select:none;touch-action:none;
+  -webkit-tap-highlight-color:transparent;outline:none;
+  background:linear-gradient(160deg,var(--eo-bg-busy),var(--eo-accent-soft));border:1px solid var(--eo-line-strong);
+  box-shadow:0 2px 10px var(--eo-mask-2);color:var(--eo-dark-2);font-size:15px;font-weight:700;
+  transition:width .16s ease,height .16s ease,left .16s ease,top .16s ease,filter .16s ease;}
+#eo_fab:hover{filter:brightness(1.06);}
+#eo_fab:active{cursor:grabbing;}
+#eo_fab.eo-dragging{transition:none!important;cursor:grabbing;filter:brightness(1.08);
+  box-shadow:0 6px 20px var(--eo-mask-3);}
+.eo-fab-label{line-height:1;pointer-events:none;}
+
+/* 吸附竖条：尺寸由 JS 通过内联 width/height 控制，这里只管外观 */
+#eo_fab.eo-collapsed{border-radius:0;padding:0;overflow:hidden;cursor:pointer;
+  background:transparent;border:0;box-shadow:none;}
+#eo_fab.eo-collapsed .eo-fab-label{display:none;}
+#eo_fab.eo-collapsed::after{content:"";position:absolute;top:50%;transform:translateY(-50%);
+  width:10px;height:100%;background:linear-gradient(160deg,var(--eo-bg-busy),var(--eo-accent-soft));
+  border:1px solid var(--eo-line-strong);box-sizing:border-box;}
+#eo_fab.eo-collapsed.eo-dock-left::after{left:0;border-radius:0 6px 6px 0;border-left:0;}
+#eo_fab.eo-collapsed.eo-dock-right::after{right:0;border-radius:6px 0 0 6px;border-right:0;}
+
+/* 悬停时把竖条撑开成完整图标 */
+#eo_fab.eo-collapsed.eo-hover{background:linear-gradient(160deg,var(--eo-bg-busy),var(--eo-accent-soft));
+  border:1px solid var(--eo-line-strong);box-shadow:0 2px 10px var(--eo-mask-2);}
+#eo_fab.eo-collapsed.eo-hover .eo-fab-label{display:inline;}
+#eo_fab.eo-collapsed.eo-hover::after{display:none;}
+#eo_fab.eo-collapsed.eo-hover.eo-dock-left{border-radius:0 12px 12px 0;border-left:0;}
+#eo_fab.eo-collapsed.eo-hover.eo-dock-right{border-radius:12px 0 0 12px;border-right:0;}
+.eo-fab-label{line-height:1;}
+#eo_backdrop{position:fixed;inset:0;z-index:30000;display:none;
+  background:var(--eo-mask-warm);backdrop-filter:blur(2px);}
+#eo_backdrop.eo-open{display:block;}
+#eo_panel.eo-open{display:flex;}
+/* 面板铺满整个视口，正文区自己滚（2026-11-02 第二次修）。
+   第一版把面板写成 height:auto 让高度随内容长，但它是 position:fixed——
+   fixed 元素不占文档流，页面不会因它变长，而 body 滚动又被锁了，
+   结果面板再长也没有任何地方能滚，手机滑动和 PC 滚轮全部失效。
+   现在高度钉死在视口，正文区吃掉剩余空间自己滚，内部不出第二条页面滚动条。 */
+#eo_panel{position:fixed;left:0;top:0;right:0;bottom:0;z-index:30001;display:none;flex-direction:column;
+  width:100%;height:100vh;height:100dvh;overflow:hidden;
+  background:var(--eo-bg);border:0;border-radius:0;box-shadow:none;
+  font-size:14px;color:var(--eo-text);}
+/* 正文区：吃掉剩余高度（min-height:0 是关键，否则会被内容撑破），自己滚 */
+/* 上边距为 0：标签栏要贴着头栏，中间不留缝（2026-11-02 危晓指出） */
+#eo_panel .eo-body{flex:1 1 auto;min-height:0;max-width:1100px;width:100%;margin:0 auto;
+  padding:0 20px 48px;overflow-y:auto;overflow-x:hidden;
+  -webkit-overflow-scrolling:touch;overscroll-behavior:contain;}
+/* 原先是重置 .eo-box 的高度上限，2026-11-14 起内容框改自带限高自滚，这条不再需要，删掉免得与后面的定义互相矛盾 */
+/* 请求体三段（2026-11-02）：三块文本域上下排，别挤成一坨 */
+.eo-yaml-field{margin:8px 0 4px;}
+.eo-yaml-field>textarea{font-family:ui-monospace,Consolas,monospace;font-size:12px;line-height:1.5;
+  resize:vertical;min-height:56px;}
+@media (max-width:640px){
+  #eo_panel .eo-body{padding:0 12px 40px;}
+  .eo-head{padding:10px 12px;}
+  .eo-tabs{margin-left:-12px;margin-right:-12px;padding-left:12px;padding-right:12px;}
+  /* 手机窄屏（2026-11-02）：输入类控件字号提到 16px。
+     iOS Safari 对字号小于 16px 的输入控件聚焦时会把整页放大，放完不回缩。
+     只提输入类，桌面不动；下拉框弹出列表会跟着大一号，这是预期的。 */
+  #eo_panel .eo-input,
+  #eo_panel select.eo-sel,
+  #eo_panel .eo-textarea,
+  #eo_panel .eo-yaml-field>textarea{font-size:16px;}
+}
+.eo-busy{display:none;padding:8px 12px;background:var(--eo-bg-busy);border-bottom:1px solid var(--eo-line);
+  color:var(--eo-accent-deep);font-size:12px;text-align:center;}
+.eo-giveup{margin-left:10px;padding:1px 8px;border:1px solid var(--eo-line-strong);border-radius:6px;
+  background:var(--eo-white-1);cursor:pointer;font-size:12px;white-space:nowrap;}
+.eo-giveup:hover{background:var(--eo-white);}
+.eo-progress{display:none;padding:8px 12px;background:var(--eo-bg-soft);border-bottom:1px solid var(--eo-line);
+  font-size:12px;transition:opacity .6s;}
+/* 2026-12-08 危晓：进度条的文字原先是冷灰（#333 / #666 那两档），与整体的暖棕色系不搭，统一改用主题变量 */
+.eo-progress-head{color:var(--eo-text);font-weight:600;margin-bottom:4px;}
+.eo-progress-timer{color:var(--eo-text-4);font-weight:400;}
+.eo-progress-row{color:var(--eo-text-3);line-height:1.7;padding-left:2px;}
+.eo-progress-mark{display:inline-block;width:14px;color:var(--eo-accent);}
+.eo-progress-done{color:var(--eo-text-2);}
+.eo-progress-done .eo-progress-mark{color:var(--eo-ok-2);}
+.eo-head{display:flex;align-items:center;gap:8px;padding:12px 20px;user-select:none;
+  /* 页面交给浏览器窗口滚，标题栏和标签栏跟着吸在窗口顶上，往下翻也能关面板、切页签 */
+  position:sticky;top:0;z-index:50;
+  background:linear-gradient(160deg,var(--eo-bg-busy),var(--eo-accent-soft));border-bottom:1px solid var(--eo-line-strong);}
+.eo-title{font-weight:700;flex:1;}
+.eo-close{cursor:pointer;padding:4px 12px;border-radius:8px;background:var(--eo-white-1);font-size:15px;}
+.eo-close:hover{background:var(--eo-white-2);}
+.eo-body{padding:12px;overflow:visible;flex:1;}
+.eo-row{display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap;}
+.eo-row>label{min-width:78px;color:var(--eo-text-2);}
+.eo-btn{padding:5px 12px;border-radius:8px;border:1px solid var(--eo-line-strong);
+  background:var(--eo-bg-warm);cursor:pointer;color:var(--eo-dark-2);font-size:13px;}
+.eo-btn:hover{background:var(--eo-hl-1);}
+.eo-btn:disabled{opacity:.5;cursor:not-allowed;}
+.eo-btn.eo-primary{background:var(--eo-accent-2);border-color:var(--eo-accent);font-weight:600;}
+/* 2026-11-10 危晓：土黄实心块在面板里显得突兀，改成跟悬浮球、激活标签同一套渐变。
+   保留「主要操作」的分量（加粗、深一点的边框），但颜色归到面板色系里。 */
+.eo-btn.eo-grad{background:linear-gradient(160deg,var(--eo-bg-busy),var(--eo-accent-soft));
+  border-color:var(--eo-line-strong);color:var(--eo-dark-2);font-weight:600;
+  box-shadow:0 1px 3px var(--eo-line-soft);}
+.eo-btn.eo-grad:hover{filter:brightness(1.04);background:linear-gradient(160deg,var(--eo-bg-busy),var(--eo-accent-soft));}
+/* 待选事件的操作按钮（采用/丢弃）：默认不高亮，只有按住的那一下亮，松开就灭。
+   采用不再用 eo-primary 常亮——列表里好几个草稿时，常亮的按钮容易让人以为是当前选中 */
+.eo-btn.eo-press:active{background:var(--eo-accent-2);border-color:var(--eo-accent);font-weight:600;}
+/* 看大纲/编辑：开关类按钮，开着高亮、关掉回原样。
+   2026-11-14 危晓改口径：以前定的是「整页只由窗口滚动，内容框一律不另设滚动条」，
+   那条现在废弃——一条几百行的日志或大纲会把整页拉得极长，找按钮要翻半天。
+   改成各框自己限高、自己滚，整页长度因此可控。52dvh 而不是 52vh：手机地址栏收放时 vh 不变，
+   用 vh 会让框比可视区高、底部被挡住。 */
+.eo-box{border:1px solid var(--eo-line);border-radius:9px;padding:9px 10px;
+  background:var(--eo-bg-soft);margin-bottom:9px;white-space:pre-wrap;word-break:break-word;
+  max-height:52dvh;overflow-y:auto;overflow-x:auto;
+  overscroll-behavior:contain;-webkit-overflow-scrolling:touch;line-height:1.55;}
+.eo-hint{color:var(--eo-text-3);font-size:12px;line-height:1.5;}
+/* 骨架映射表（M7 2026-11-07）：一行一条「自定义名 → 内置名」，右侧带删除 */
+.eo-map-list{margin:4px 0 6px;}
+.eo-map-from{font-weight:600;}
+.eo-map-to{color:var(--eo-text-2);}
+.eo-err{color:var(--eo-danger);font-size:12px;line-height:1.5;}
+/* 行内提醒（2026-11-04）：跟着输入框走，不带边框和背景，只把字染色，免得撑开行高 */
+.eo-hint-note{color:var(--eo-text-7);font-weight:600;}
+/* 大纲正文：保留换行与缩进，不加高度上限（大纲本来就有几百行，截断反而看不到全貌） */
+.eo-outline-text{white-space:pre-wrap;word-break:break-word;line-height:1.7;
+  font-size:13px;color:var(--eo-text);background:var(--eo-bg);border:1px solid var(--eo-line);
+  border-radius:9px;padding:10px 12px;margin-bottom:10px;}
+/* 子项语义说明：紧跟在对应下拉框下面，小一号、更淡 */
+.eo-subdesc{font-size:11px;color:var(--eo-text-4);margin:-2px 0 6px 8px;}
+.eo-warn{color:var(--eo-text-7);background:var(--eo-bg-busy);border:1px solid var(--eo-line-strong);
+  border-radius:8px;padding:7px 9px;margin-bottom:9px;font-size:12px;}
+.eo-ok{color:var(--eo-ok);}
+/* 面板内确认条（2026-11-02：替代原生 confirm，原生框在手机上阻塞且与本面板样式脱节） */
+.eo-confirmbar{display:none;align-items:center;gap:10px;padding:10px 20px;
+  background:var(--eo-bg-busy);border-bottom:1px solid var(--eo-line-strong);font-size:13px;color:var(--eo-text);}
+.eo-confirmbar.eo-confirmbar-open{display:flex;}
+.eo-confirmbar .eo-confirm-text{flex:1;line-height:1.5;}
+.eo-confirmbar .eo-btn{flex:none;}
+.eo-btn-danger{background:var(--eo-danger);border-color:var(--eo-danger-deep);color:var(--eo-white);}
+.eo-btn-danger:hover{background:var(--eo-danger-deep);}
+/* 右下角轻提示（替代 alert）：3 秒自走，失败的留 6 秒 */
+.eo-toasts{position:fixed;right:16px;bottom:16px;z-index:30005;display:flex;
+  flex-direction:column;align-items:flex-end;gap:8px;pointer-events:none;}
+.eo-toast{max-width:min(420px,80vw);padding:9px 14px;border-radius:8px;font-size:13px;line-height:1.5;
+  background:var(--eo-bg);border:1px solid var(--eo-line-strong);color:var(--eo-text);
+  box-shadow:0 4px 14px var(--eo-mask-1);pointer-events:auto;opacity:0;transform:translateY(6px);
+  transition:opacity .18s,transform .18s;}
+.eo-toast.eo-toast-in{opacity:1;transform:none;}
+.eo-toast.eo-toast-bad{background:var(--eo-bad-bg);border-color:var(--eo-bad-line);color:var(--eo-bad-text);}
+.eo-bad{color:var(--eo-bad);font-size:12px;}
+.eo-bad-box{color:var(--eo-bad-text);background:var(--eo-bad-bg);border:1px solid var(--eo-bad-line);
+  border-radius:8px;padding:8px 10px;margin-bottom:9px;font-size:12px;line-height:1.6;}
+/* 2026-11-09：生成失败的待选事件在列表里就要标出来，不能混在正常事件里 */
+.eo-bad-flag{color:var(--eo-bad-text);background:var(--eo-bad-bg);border:1px solid var(--eo-bad-line);
+  border-radius:6px;padding:1px 7px;font-size:11px;white-space:nowrap;cursor:help;}
+
+select.eo-sel{padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line-strong);
+  background:var(--eo-bg);color:var(--eo-text);font-size:13px;}
+/* 待选事件：列表式排布，每一项带采用/丢弃/展示大纲/编辑
+   按钮样式（2026-11-02 危晓定）：采用、丢弃平时不高亮，按住那一下才亮；
+   展示大纲、编辑是开关，开着常亮、点一次收起就灭 */
+.eo-drafts{display:flex;flex-direction:column;gap:8px;margin:6px 0 10px;}
+/* M16 待选里的链分组 */
+.eo-chaindraft{border:1px dashed var(--eo-line-strong);border-radius:8px;padding:6px;display:block;}
+/* 2026-11-10 危晓：待选链改成可折叠。details 默认是 block，
+   原来这里是 flex 排版，改成 block 之后节点卡片靠 gap 已经不够，
+   用 margin 补回来，同时给 summary 一个可点的样子。 */
+.eo-chaindraft>.eo-chaindraft-head-row{cursor:pointer;list-style:none;}
+.eo-chaindraft>.eo-chaindraft-head-row::-webkit-details-marker{display:none;}
+.eo-chaindraft>.eo-chaindraft-head-row::before{content:'▸';display:inline-block;margin-right:4px;
+  color:var(--eo-accent);transition:transform .15s;}
+.eo-chaindraft[open]>.eo-chaindraft-head-row::before{transform:rotate(90deg);}
+.eo-chaindraft>div{margin-top:6px;}
+
+/* 2026-11-09：链预览里的衔接条件行——两个下拉 + 输入框 + 删除按钮 */
+.eo-trig-row{display:flex;flex-direction:column;gap:4px;margin-bottom:8px;}
+.eo-trig-line{display:flex;gap:6px;align-items:flex-start;}
+.eo-trig-line>span.eo-hint{flex:0 0 auto;padding-top:7px;white-space:nowrap;}
+.eo-trig-line .eo-auto{flex:1 1 auto;min-width:0;}
+.eo-trig-line select.eo-sel{flex:0 0 auto;min-width:88px;}
+.eo-trig-preview{display:block;font-size:12px;color:var(--eo-text-2);opacity:.85;
+  padding-left:2px;word-break:break-all;}
+
+.eo-btn-del{padding:2px 8px;flex:0 0 auto;}
+
+.eo-draft{background:var(--eo-bg);border:1px solid var(--eo-line);border-radius:8px;
+  padding:8px 10px;}
+.eo-draft-head{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;}
+/* 待选卡片的操作区（2026-11-02）：左边是「只是看看」的开关，右边是真正生效的采用/丢弃。
+   开关态靠左侧竖条与文案表达，不靠底色——底色会和主按钮混在一起，分不清哪个会生效。 */
+.eo-draft-acts{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:6px;}
+.eo-draft-acts-look{display:flex;gap:6px;align-items:center;flex-wrap:wrap;}
+.eo-draft-acts-use{display:flex;gap:6px;align-items:center;margin-left:auto;}
+/* 设置页顶部原本有一排锚点按钮（模型、记忆与判定、界面与世界书、难度挡位），
+   2026-11-02 危晓要求删掉：页面上不需要这排快捷跳转，直接按段落顺读即可。
+   各段的锚点占位 div 一并去掉，空 div 不再需要定位。 */
+.eo-keybox{display:flex;gap:6px;align-items:center;flex-wrap:wrap;}
+.eo-keymask{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--eo-text-4);}
+.eo-btn-toggle{border-left:3px solid transparent;}
+.eo-btn-toggle.eo-on{border-left-color:var(--eo-accent);font-weight:700;}
+/* 进度条：失败那一步要看得出来是哪一步（2026-11-02） */
+.eo-progress-row.eo-progress-failed{color:var(--eo-danger);font-weight:600;}
+.eo-progress-row.eo-progress-failed .eo-progress-mark{color:var(--eo-danger);font-weight:700;}
+/* 2026-12-14 NPC 页：可折叠进度条。
+   摘要行常显标题、已用时与当前步骤，折起来也知道进度到哪；展开后限高自滚，
+   避免分批检索时几十行步骤把下面的结果顶出首屏。 */
+.eo-progress-box{font-size:12px;}
+.eo-progress-sum{cursor:pointer;color:var(--eo-text);font-weight:600;list-style:none;}
+.eo-progress-sum::-webkit-details-marker{display:none;}
+.eo-progress-sum::before{content:'▸';display:inline-block;width:14px;color:var(--eo-text-4);}
+.eo-progress-box[open]>.eo-progress-sum::before{content:'▾';}
+.eo-progress-inner{max-height:32dvh;overflow-y:auto;margin-top:6px;
+  overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}
+
+/* 2026-12-14 NPC 页的列表：单行紧凑条目。
+   原先是「名字一行 + 按钮一行」的卡片，一页几十条时页面被拉得很长。 */
+/* 2026-12-14 改用生成页参数块那套折叠写法（.eo-nodetrig），本页只补摘要行与正文的排布。
+   整行就是 summary，点一下展开——不再单独给「看正文」按钮。 */
+.eo-npitem{margin:4px 0;}
+.eo-nplist-wrap{margin-bottom:10px;}
+.eo-npitem>summary.eo-npsum{display:flex;align-items:center;gap:8px;min-height:22px;}
+.eo-nprow-name{flex:1 1 auto;min-width:0;font-size:13px;color:var(--eo-text);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.eo-nprow-acts{flex:none;display:flex;gap:6px;align-items:center;}
+.eo-nprow-btn{padding:1px 8px;font-size:12px;line-height:1.5;}
+.eo-nprow-body{margin:0;padding:8px 10px 10px;border-top:1px dashed var(--eo-line);
+  white-space:pre-wrap;word-break:break-word;line-height:1.65;font-size:12.5px;
+  color:var(--eo-text-2);background:var(--eo-bg-soft);max-height:40dvh;overflow-y:auto;
+  overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}
+/* 2026-12-14：模板原文折叠块。只在调试模式下出现，样式压得比正文更淡，
+   提醒它是排查用的技术细节，不是给人读的正文。 */
+.eo-nprow-rawbox{border-top:1px dashed var(--eo-line);}
+.eo-nprow-rawbox>summary{padding:4px 10px;cursor:pointer;list-style:none;}
+.eo-nprow-rawbox>summary::-webkit-details-marker{display:none;}
+.eo-nprow-rawbox>summary::before{content:'▸';display:inline-block;width:12px;color:var(--eo-text-4);}
+.eo-nprow-rawbox[open]>summary::before{content:'▾';}
+.eo-nprow-body.eo-nprow-raw{color:var(--eo-text-4);font-size:12px;max-height:32dvh;}
+.eo-nppager{gap:10px;}
+.eo-draft-name{font-weight:700;color:var(--eo-text-2);font-size:13px;}
+.eo-draft-meta{font-size:11px;color:var(--eo-text-4);}
+.eo-draft-brief{font-size:12px;color:var(--eo-text-6);line-height:1.6;margin:4px 0 6px;}
+/* 2026-12-14：待选场景卡片里「任务」与「场景正文」两个折叠块的小标题 */
+.eo-draft-sub{font-size:12px;font-weight:700;color:var(--eo-text-3);margin:2px 0 6px;}
+.eo-draft-sub::before{content:'▾ ';color:var(--eo-accent);}
+.eo-draft-body{margin-top:8px;border-top:1px dashed var(--eo-line);padding-top:8px;}
+/* 草稿编辑：中文表单，一格一格填，不用看 YAML */
+.eo-draft-edit .eo-form-sec{font-weight:600;color:var(--eo-text-2);font-size:13px;margin:12px 0 6px;
+  border-bottom:1px solid var(--eo-line);padding-bottom:4px;}
+.eo-draft-edit .eo-list{display:flex;flex-direction:column;gap:8px;}
+.eo-formcard{background:var(--eo-bg-soft);border:1px solid var(--eo-line);border-radius:8px;padding:8px 10px;}
+.eo-formcard-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px;}
+.eo-formcard-title{font-weight:700;color:var(--eo-text-2);font-size:12px;flex:1;min-width:60px;}
+.eo-draft-edit .eo-field{display:flex;gap:8px;align-items:flex-start;margin-bottom:6px;}
+.eo-draft-edit .eo-field-label{flex:0 0 96px;font-size:12px;color:var(--eo-text-5);padding-top:6px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.eo-draft-edit .eo-field .eo-input{margin-bottom:0;font-size:13px;}
+.eo-draft-edit .eo-field .eo-textarea{min-height:42px;}
+.eo-btn.eo-sm{padding:3px 9px;font-size:12px;}
+.eo-extra-keys summary{font-size:11px;color:var(--eo-text-4);cursor:pointer;margin:4px 0;}
+/* YAML 编辑框用等宽字，行号对齐、编号一眼能看出跳没跳 */
+.eo-draft-yaml{font-family:ui-monospace,Consolas,"Courier New",monospace;font-size:12px;
+  white-space:pre;overflow-y:auto;overflow-x:auto;max-height:52dvh;
+  overscroll-behavior:contain;-webkit-overflow-scrolling:touch;line-height:1.5;min-height:160px;}
+.eo-draft-edit label,.eo-draft-edit .eo-label{font-size:12px;color:var(--eo-text-5);white-space:nowrap;}
+.eo-draft-edit .eo-sec-inline{margin-top:6px;}
+.eo-sec{border-top:1px dashed var(--eo-line);margin:10px 0 6px;padding-top:8px;
+  font-weight:600;color:var(--eo-text-2);}
+
+/* 标签栏 */
+/* 标签栏贴着头栏，自己留一点上边距当呼吸，不再靠正文区的 padding 撑（2026-11-02） */
+.eo-tabs{display:flex;gap:4px;border-bottom:1px solid var(--eo-line);
+  margin:0 -20px 14px;padding:6px 20px 0;position:sticky;top:0;background:var(--eo-bg);z-index:40;
+  box-shadow:0 -1px 0 0 var(--eo-bg) inset;}
+.eo-tab{padding:9px 16px;cursor:pointer;border-radius:9px 9px 0 0;color:var(--eo-text-5);
+  font-size:14px;display:flex;align-items:center;gap:6px;white-space:nowrap;}
+.eo-tab:hover{background:var(--eo-bg-warm);color:var(--eo-dark-2);}
+.eo-subtabs{display:flex;gap:4px;border-bottom:1px solid var(--eo-line);margin:0 0 10px;padding:0;}
+.eo-subtab{padding:6px 12px;font-size:13px;}
+.eo-tab-active{background:linear-gradient(160deg,var(--eo-bg-busy),var(--eo-accent-soft));color:var(--eo-dark);
+.eo-tab:focus-visible,.eo-node:focus-visible,.eo-btn:focus-visible,
+.eo-input:focus-visible,.eo-sel:focus-visible,.eo-close:focus-visible{
+  outline:2px solid var(--eo-accent);outline-offset:2px;}
+  font-weight:700;border-bottom:2px solid var(--eo-accent);margin-bottom:-1px;}
+.eo-badge{background:var(--eo-accent);color:var(--eo-white);border-radius:9px;padding:0 6px;
+  font-size:11px;line-height:16px;min-width:16px;text-align:center;font-weight:600;}
+.eo-badge-err{background:var(--eo-danger);}
+.eo-page{display:block;}
+
+/* 折叠块 */
+.eo-details{border:1px solid var(--eo-line);border-radius:9px;
+  background:var(--eo-bg-soft);margin:8px 0;padding:0 10px;}
+.eo-details>summary{cursor:pointer;padding:9px 0;color:var(--eo-text-2);font-weight:600;
+  font-size:13px;user-select:none;list-style:none;}
+.eo-details>summary::-webkit-details-marker{display:none;}
+.eo-details>summary::before{content:"▸ ";color:var(--eo-accent);}
+.eo-details[open]>summary::before{content:"▾ ";}
+.eo-details[open]>summary{border-bottom:1px dashed var(--eo-line);margin-bottom:8px;}
+/* 折叠块里的框：外面已经收了一层，可以放宽一点，但仍是有限值。
+   2026-11-14 危晓要求核对小屏：原来写 70dvh，手机上一个参数组展开就吃掉大半个屏幕，
+   框内滚动和页面滚动叠在一起，反而更难滑。现在按常见的窄屏可视高度重估：
+   46dvh 大约留出上下各四分之一给标题和按钮，同时给 180px 下限防止横屏时框太矮。 */
+.eo-details .eo-box{max-height:46dvh;min-height:180px;}
+.eo-subsec{margin:12px 0 4px;color:var(--eo-text-2);font-weight:600;font-size:12px;}
+/* 「从书里挑着屏蔽」的列表：有边框、有上下限，滚不滚动一眼看得出来。
+   原来只写了 max-height + overflow，条数多的时候看着就是一段没有边界的文字，
+   不知道下面还能滑（2026-11-19 危晓）。 */
+.eo-pick-list{max-height:340px;min-height:120px;overflow-y:auto;
+  border:1px solid var(--eo-line);border-radius:9px;
+/* 已屏蔽条目：给个框、框内可滑，跟「世界书条目」那个列表一个观感
+   （2026-11-19 危晓：屏蔽的条目也要用框框起来，框内可以滑动）。 */
+.eo-block-list{max-height:220px;min-height:44px;overflow-y:auto;
+  border:1px solid var(--eo-line);border-radius:9px;
+  background:var(--eo-bg);padding:6px 8px;margin:7px 0;
+  overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}
+  background:var(--eo-bg);padding:6px 8px;margin:7px 0;
+  overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}
+.eo-pick-item{border-bottom:1px dashed var(--eo-line-soft);}
+.eo-pick-item:last-child{border-bottom:none;}
+.eo-pick-sum{display:flex;align-items:center;gap:8px;cursor:pointer;
+  padding:7px 2px;list-style:none;font-size:13px;user-select:none;}
+.eo-pick-sum::-webkit-details-marker{display:none;}
+.eo-pick-sum::before{content:"▸ ";color:var(--eo-accent);flex:0 0 auto;}
+.eo-pick-item[open]>.eo-pick-sum::before{content:"▾ ";}
+.eo-pick-item.eo-open>.eo-pick-sum::before{content:"▾ ";}
+.eo-pick-body{max-height:220px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;
+  font-size:12px;line-height:1.5;color:var(--eo-text-2);
+  border:1px solid var(--eo-line);border-radius:7px;background:var(--eo-bg-soft);
+  margin:2px 0 8px;padding:7px 9px;overscroll-behavior:contain;}
+
+/* 输入 */
+.eo-input{padding:6px 10px;border-radius:8px;border:1px solid var(--eo-line-strong);
+  background:var(--eo-bg);color:var(--eo-text);font-size:13px;flex:1;min-width:0;}
+.eo-input:focus{outline:2px solid var(--eo-line);outline-offset:0;}
+.eo-textarea{width:100%;box-sizing:border-box;resize:vertical;line-height:1.6;
+  font-family:inherit;margin-bottom:9px;}
+/* 大纲原文编辑框：整份 YAML 直接改。
+   底色和字色必须显式给——只挂 eo-textarea 不挂 eo-input 时是浏览器默认的深灰底白字，
+   对着这份米黄界面像块补丁（2026-11-01 实测踩到）。等宽字是为了让缩进对齐看得出来。 */
+.eo-outline-editor{
+  background:var(--eo-bg);color:var(--eo-text);
+  border:1px solid var(--eo-line);border-radius:9px;
+  padding:10px 12px;margin-bottom:6px;
+  font-family:ui-monospace,Consolas,"Courier New",monospace;
+  font-size:12.5px;line-height:1.65;
+  /* 2026-11-30 危晓要求：不横向滚动，长行自动折行。
+     pre-wrap 保留原有换行与缩进（YAML 仍缩进敏感），只是把放不下的长行折到下一行；
+     overflow-wrap/word-break 兜住无空格的长串（专名、连写英文），免得整段横向溢出。 */
+  white-space:pre-wrap;overflow-wrap:break-word;word-break:break-word;
+  overflow-y:auto;overflow-x:hidden;max-height:58dvh;
+  overscroll-behavior:contain;-webkit-overflow-scrolling:touch;tab-size:2;min-height:320px;
+}
+.eo-outline-editor:focus{outline:2px solid var(--eo-line);outline-offset:0;
+  border-color:var(--eo-line-strong);}
+.eo-editor-stat{color:var(--eo-text-4);font-size:12px;margin:0 0 8px;}
+.eo-editor-dirty{color:var(--eo-accent);font-weight:600;}
+
+/* 节点行 */
+.eo-node{padding:4px 6px;cursor:pointer;border-radius:6px;line-height:1.55;}
+.eo-node:hover{background:var(--eo-bg-busy);}
+.eo-node-on{color:var(--eo-ok);font-weight:600;}
+.eo-node-suggest{color:var(--eo-accent-deep);background:var(--eo-bg-warm);}
+.eo-suggest{display:flex;align-items:center;gap:8px;padding:3px 4px;border-bottom:1px dashed var(--eo-line);}
+.eo-suggest span{flex:1;}
+
+/* 运行日志框：自己滚动，进来就停在最新一条（2026-11-14 危晓反馈：日志页排版不像样）
+   上一版这两行写的是 max-height:none;overflow:visible —— 与这条注释正好相反，
+   于是日志框跟着整页一起变长，靠外层的 .eo-body 滚，renderLogPage 里那几行
+   scrollTop = scrollHeight 落在一个根本不会滚的元素上，全是空转。
+   现在定死高度上限、自己滚，用的是 dvh 而不是 vh：手机浏览器地址栏收放时 vh 不会变，
+   用 vh 会出现「框比可视区还高，底部被地址栏挡掉」。 */
+.eo-logbox{max-height:52dvh;min-height:120px;overflow-y:auto;overflow-x:auto;
+  overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+  font-family:ui-monospace,Consolas,monospace;font-size:12px;line-height:1.55;
+  white-space:pre-wrap;word-break:break-word;}
+
+/* 日志级别筛选按钮 */
+.eo-logfilter{display:flex;flex-wrap:wrap;gap:6px;padding:2px 0 4px;}
+.eo-filterbtn{padding:3px 10px;font-size:12px;}
+.eo-filterbtn-on{background:var(--eo-accent-soft);color:var(--eo-dark);font-weight:700;}
+
+/* 事件类型：次类型多选按钮 */
+.eo-subtype-wrap{align-items:flex-start;}
+.eo-subtypes{display:flex;flex-wrap:wrap;gap:5px;flex:1;}
+.eo-subtype{padding:2px 9px;font-size:12px;line-height:1.5;}
+.eo-subtype-on{background:var(--eo-accent-soft);color:var(--eo-dark);font-weight:700;border-color:var(--eo-accent-2);}
+
+/* 事件参数：可折叠分组 + 大致/详细 */
+.eo-prefgroup{margin:6px 0;border:1px solid var(--eo-line);border-radius:8px;background:var(--eo-bg);}
+/* M16 事件链 */
+.eo-chainmode{margin:6px 0 8px;}
+/* 2026-12-02 危晓：按钮不随折叠收起。box 与 bar 是同一张卡的上中下三段：
+   box 只去掉上边框，bar 只留底边框，并靠 margin-top:-9px 把两段合成一块看起来的卡。 */
+.eo-chainbox{margin:8px 0 0;border:1px solid var(--eo-line-strong);border-bottom:none;border-radius:8px 8px 0 0;background:var(--eo-bg-warm);padding:8px 10px;}
+.eo-chainbox .eo-sec-title{font-weight:600;color:var(--eo-text-2);font-size:13px;margin-bottom:6px;}
+.eo-chainbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:-9px 0 8px;padding:6px 10px;border:1px solid var(--eo-line-strong);border-top:none;border-radius:0 0 8px 8px;background:var(--eo-bg-warm);}
+.eo-chainlist{margin:6px 0;}
+/* M16 链模式：每个节点一个折叠块 */
+.eo-chainnodes{display:flex;flex-direction:column;gap:8px;margin:6px 0 10px;}
+.eo-chainnode-box{margin:0;}
+.eo-chainnode-prefs{padding:6px 0 0 6px;border-top:1px dashed var(--eo-line);margin-top:6px;}
+.eo-chainnode-prefs .eo-sec{margin-top:8px;}
+.eo-chainprefs{margin:4px 0 8px;padding:6px 8px;border:1px solid var(--eo-line);border-radius:8px;background:var(--eo-bg-warm);}
+/* 2026-11-09 手机端显示修复（危晓：一眼看完文字，而不是只看得到开头几个字）。
+   原来节点行是 display:flex 横排「编号 + 类型下拉 + 简介输入框」，
+   手机宽度约 390px，减去编号 20px、下拉 96px、两处间距 12px，简介只剩 262px；
+   再叠加 input 是单行框，长文本只能看到开头几个字。
+   改成上下两行：第一行编号 + 类型，第二行简介独占整行、多行自适应。 */
+.eo-chainnode{display:flex;flex-direction:column;gap:4px;margin:6px 0;}
+.eo-chainnode .eo-chainnode-head{display:flex;gap:8px;align-items:center;}
+.eo-chainnum{flex:0 0 20px;text-align:center;font-weight:600;color:var(--eo-text-2);font-size:12px;}
+.eo-chainnode .eo-select{flex:0 0 auto;min-width:96px;max-width:50%;}
+.eo-chaintype-txt{flex:0 0 auto;min-width:96px;max-width:50%;
+  padding:4px 8px;border-radius:7px;border:1px solid var(--eo-line);
+  background:var(--eo-bg-warm);color:var(--eo-text-2);font-size:12px;text-align:center;}
+
+.eo-chainnode .eo-input{min-width:0;width:100%;box-sizing:border-box;}
+/* 多行自适应框：默认一行高，内容多了自动撑高（脚本里按 scrollHeight 调）。
+   2026-11-09 修：原来写成 .eo-chainnode .eo-auto / .eo-chainnode-edge .eo-auto，
+
+   只在链骨架预览那两个容器里生效。节点配置里的衔接条件框在 .eo-nodetrig 里，
+   两个选择器都不匹配，于是它用的是浏览器原生 textarea 样式——
+   灰底、浅灰字、右下角一个缩放斜线柄，跟面板完全不搭（危晓截图报的）。
+   直接挂类名本身，以后不管塞进哪个容器都一样。 */
+.eo-auto{
+  width:100%;box-sizing:border-box;resize:vertical;
+  font:inherit;font-size:13px;line-height:1.5;min-height:2.2em;
+  padding:6px 10px;border-radius:8px;border:1px solid var(--eo-line-strong);
+  background:var(--eo-bg);color:inherit;
+  -webkit-appearance:none;appearance:none;
+  /* 2026-11-24 危晓：这个框的高度由脚本按内容算，不该出现滚动条。
+     兜底一条——高度算差一两像素时也不给它一条竖滚条。 */
+  overflow-y:hidden;
+}
+.eo-auto::placeholder{color:var(--eo-text-2);opacity:.55;}
+.eo-auto:focus{outline:2px solid var(--eo-line);outline-offset:0;}
+
+
+.eo-chaintri{margin:6px 0;}
+/* 2026-11-09：节点配置里的衔接条件区 */
+.eo-nodetrig{margin:8px 0 4px;padding:6px 8px;border:1px solid var(--eo-line);border-radius:8px;background:var(--eo-bg-warm);}
+.eo-nodetrig{margin:8px 0 4px;padding:6px 8px;border:1px solid var(--eo-line);border-radius:8px;background:var(--eo-bg-warm);}
+/* 2026-11-14：整块改成可折叠，summary 去掉默认三角、换成和别处一致的样式 */
+.eo-nodetrig>summary{cursor:pointer;font-size:12px;color:var(--eo-text-3);list-style:none;}
+.eo-nodetrig>summary::-webkit-details-marker{display:none;}
+.eo-nodetrig>summary::before{content:"▸ ";color:var(--eo-accent);}
+.eo-nodetrig[open]>summary::before{content:"▾ ";}
+.eo-nodetrig[open]>summary{margin-bottom:6px;color:var(--eo-text-2);}
+.eo-nodetrig-list{margin:4px 0;}
+.eo-nodetrig-row{margin:6px 0;padding-bottom:6px;border-bottom:1px dashed var(--eo-line);}
+.eo-nodetrig-row:last-child{border-bottom:none;padding-bottom:0;}
+/* 2026-11-09：衔接条件挪进节点内部，挂在节点行下面，左边缩进对齐编号 */
+.eo-chainnode-edge{margin:2px 0 6px 26px;padding-left:8px;border-left:2px solid var(--eo-line);}
+
+.eo-chaingen{margin:6px 0;padding-top:4px;border-top:1px dashed var(--eo-line);}
+.eo-chainwait{position:fixed;inset:0;background:var(--eo-mask-2);z-index:99999;
+  display:flex;align-items:center;justify-content:center;}
+.eo-chainwait-box{background:var(--eo-bg);border:1px solid var(--eo-line-strong);border-radius:10px;
+  padding:14px 18px;max-width:420px;display:flex;flex-direction:column;gap:8px;}
+.eo-chainwait-box .eo-hint{line-height:1.5;}
+.eo-prefgroup-sum{cursor:pointer;padding:7px 10px;font-weight:600;color:var(--eo-text-2);font-size:13px;
+  list-style:none;user-select:none;}
+.eo-prefgroup-sum::-webkit-details-marker{display:none;}
+.eo-prefgroup-sum::before{content:'▸ ';color:var(--eo-accent);}
+.eo-prefgroup[open] .eo-prefgroup-sum::before{content:'▾ ';}
+.eo-prefgroup-body{padding:2px 10px 8px;}
+/* 设置页可折叠节（2026-11-04）：难度档位、事件类型、参数自定义项都用它 */
+.eo-setsec{margin:4px 0 10px;border:1px solid var(--eo-line);border-radius:8px;padding:0 10px 6px;}
+.eo-setsec-sum{cursor:pointer;padding:8px 2px;font-weight:700;color:var(--eo-text-2);font-size:13px;
+  list-style:none;user-select:none;display:flex;align-items:center;gap:8px;}
+.eo-setsec-sum::-webkit-details-marker{display:none;}
+.eo-setsec-sum::before{content:'▸ ';color:var(--eo-accent);}
+.eo-setsec[open] .eo-setsec-sum::before{content:'▾ ';}
+.eo-setsec-title{flex:0 0 auto;}
+.eo-setsec-hint{font-weight:400;font-size:12px;}
+/* 偏好项的自定义输入行：缩进一格，表示从属于上面那个下拉 */
+.eo-customrow{padding-left:6px;}
+.eo-prefopt-row{align-items:flex-start;}
+.eo-prefmode{display:flex;align-items:center;gap:6px;padding:2px 0 6px;}
+.eo-modebtn{padding:3px 12px;font-size:12px;}
+.eo-modebtn-on{background:var(--eo-accent-soft);color:var(--eo-dark);font-weight:700;}
+
+/* 记忆来源的子项（shujuku 诊断） */
+.eo-sub{margin:2px 0 6px 18px;padding:6px 10px;border-left:3px solid var(--eo-line-strong);background:var(--eo-bg);border-radius:0 6px 6px 0;}
+.eo-sub-title{font-size:13px;font-weight:600;color:var(--eo-text-2);margin-bottom:2px;}
+
+/* 盘点模式：标题上的问号 */
+.eo-sec-inline{display:flex;align-items:center;gap:6px;}
+/* 折叠块标题里同时挂着文字、问号和条目数：用 flex + gap 排开，
+   否则小括号和问号会紧贴在文字上（2026-11-19 危晓） */
+.eo-sum-title{display:flex;align-items:center;gap:6px;}
+.eo-sum-note{margin-left:2px;font-weight:400;color:var(--eo-text-2);}
+.eo-sum-btn{margin-left:auto;font-weight:400;font-size:12px;color:var(--eo-text-2);cursor:pointer;border:1px solid var(--eo-line);border-radius:6px;padding:1px 7px;}.eo-sum-btn:hover{color:var(--eo-text-1);background:var(--eo-bg-soft);}
+.eo-help{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;
+  border-radius:50%;border:1px solid var(--eo-accent);color:var(--eo-accent-deep);font-size:11px;font-weight:700;
+  cursor:pointer;user-select:none;position:relative;background:var(--eo-hl-1);}
+.eo-help:hover{background:var(--eo-hl-2);}
+.eo-help-on{background:var(--eo-accent-soft);color:var(--eo-dark);}
+.eo-tip{position:absolute;left:22px;top:-4px;width:260px;padding:8px 10px;border-radius:8px;
+  background:var(--eo-dark);color:var(--eo-bg-warm);font-size:12px;font-weight:400;line-height:1.6;
+  box-shadow:0 3px 12px var(--eo-mask-2);z-index:10;white-space:normal;}
+/* 偏好项里的问号在行内偏右，提示框改成从问号正下方向右展开，
+   否则 260px 的框会顶出面板右缘 */
+.eo-help-inline .eo-tip{left:-6px;top:20px;}
+/* 重置按钮旁边的问号：按钮外侧留白，点它只弹说明，不会误触重置 */
+.eo-reset-row{display:flex;align-items:center;gap:8px;}
+
+/* 盘点模式：三档各占一行 */
+.eo-modes{display:flex;flex-direction:column;gap:5px;margin:4px 0;}
+.eo-mode{display:flex;gap:8px;align-items:flex-start;padding:5px 8px;border-radius:6px;
+  background:var(--eo-bg-soft);font-size:12px;line-height:1.6;color:var(--eo-text-6);}
+.eo-mode-tag{flex:0 0 auto;font-weight:700;color:var(--eo-text-2);}
+
+`;
+        document.head.appendChild(style);
+    }
+
+    // ---------- 悬浮窗几何：参照 Izumi「泉此方悬浮窗」edge-dock ----------
+
+    const FAB_DOCK_THRESHOLD = 24;   // 与展开盒边缘的距离小于此值即吸附
+    const FAB_SAFE_PADDING = 4;      // 可用区内边距
+    const FAB_DRAG_SLOP = 5;         // 位移阈值，超过才算拖动
+
+    function fabIsMobile() {
+        return (Number(window.innerWidth) || 0) <= 768;
+    }
+
+    /** 视口可用范围（扣掉安全区内边距） */
+    function fabUsableBounds(edgeFlush) {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        // 吸附时左右贴到 0，自由悬浮时留一点内边距避免贴死角
+        const padX = edgeFlush ? 0 : FAB_SAFE_PADDING;
+        const padY = FAB_SAFE_PADDING;
+        return {
+            left: padX,
+            right: Math.max(padX, vw - padX),
+            top: padY,
+            bottom: Math.max(padY, vh - padY),
+        };
+    }
+
+    /** 展开状态下的尺寸。测量前临时去掉吸附类，否则量到的是竖条 */
+    function fabExpandedSize() {
+        if (!S.fabEl) return { width: 44, height: 44 };
+        const folded = S.fabEl.classList.contains('eo-collapsed');
+        if (folded) S.fabEl.classList.remove('eo-collapsed');
+        try {
+            const w = S.fabEl.offsetWidth;
+            const h = S.fabEl.offsetHeight;
+            return {
+                width: w > 0 ? w : 44,
+                height: h > 0 ? h : 44,
+            };
+        } finally {
+            if (folded) S.fabEl.classList.add('eo-collapsed');
+        }
+    }
+
+    /** 吸附时的命中区域。手机上给可见竖条留出额外的触摸余量 */
+    function fabHitSize() {
+        if (fabIsMobile()) {
+            return { width: FAB_TAB_VISIBLE + 10, height: FAB_TAB_HEIGHT + 8 };
+        }
+        return { width: FAB_EXPANDED, height: 44 };
+    }
+
+    /** 把坐标夹进可用区，尺寸按展开盒算 */
+    function clampFabPos(x, y) {
+        const b = fabUsableBounds();
+        const size = fabExpandedSize();
+        return {
+            x: Math.min(Math.max(b.left, x), Math.max(b.left, b.right - size.width)),
+            y: Math.min(Math.max(b.top, y), Math.max(b.top, b.bottom - size.height)),
+        };
+    }
+
+    /** 用展开后的完整盒子判断贴哪边 */
+    function detectDockSide(anchor) {
+        const b = fabUsableBounds(true);
+        const size = fabExpandedSize();
+        const clamped = clampFabPos(anchor.x, anchor.y);
+        const dLeft = Math.abs(clamped.x - b.left);
+        const dRight = Math.abs(b.right - clamped.x - size.width);
+        if (dLeft <= FAB_DOCK_THRESHOLD && dLeft <= dRight) return 'left';
+        if (dRight <= FAB_DOCK_THRESHOLD) return 'right';
+        return null;
+    }
+
+    /** 吸附态的实际落点 */
+    function fabDockPosition(side, y) {
+        const b = fabUsableBounds(true);
+        const hit = fabHitSize();
+        const width = Math.min(hit.width, Math.max(0, b.right - b.left));
+        const height = Math.min(hit.height, Math.max(0, b.bottom - b.top));
+        return {
+            x: side === 'right' ? b.right - width : b.left,
+            y: Math.min(Math.max(b.top, y), Math.max(b.top, b.bottom - height)),
+            width,
+            height,
+        };
+    }
+
+    /**
+     * 应用悬浮窗位置。
+     * state: { anchor: {x,y}, dock: 'left'|'right'|null }
+     */
+    function applyFabState(state, initial) {
+        if (!S.fabEl) return;
+        const st = state || {};
+        const dock = st.dock || null;
+        const anchor = clampFabPos(
+            (st.anchor && st.anchor.x != null) ? st.anchor.x : FAB_SAFE_PADDING + 10,
+            (st.anchor && st.anchor.y != null) ? st.anchor.y : 40,
+        );
+
+        S.fabEl.classList.toggle('eo-collapsed', !!dock);
+        S.fabEl.classList.toggle('eo-dock-left', dock === 'left');
+        S.fabEl.classList.toggle('eo-dock-right', dock === 'right');
+        S.fabEl.classList.remove('eo-hover');
+
+        if (dock) {
+            const d = fabDockPosition(dock, anchor.y);
+            S.fabEl.style.width = d.width + 'px';
+            S.fabEl.style.height = d.height + 'px';
+            S.fabEl.style.left = Math.round(d.x) + 'px';
+            S.fabEl.style.top = Math.round(d.y) + 'px';
+        } else {
+            S.fabEl.style.width = '';
+            S.fabEl.style.height = '';
+            S.fabEl.style.left = Math.round(anchor.x) + 'px';
+            S.fabEl.style.top = Math.round(anchor.y) + 'px';
+        }
+        S.fabEl.style.right = 'auto';
+
+        if (initial) {
+            S.fabEl.style.transition = 'none';
+            requestAnimationFrame(() => { if (S.fabEl) S.fabEl.style.transition = ''; });
+        }
+    }
+
+    function loadFabState() {
+        const s = getSettings();
+        const saved = s.ui.floatingPos || {};
+        S.fabState = {
+            anchor: {
+                x: saved.anchor && Number.isFinite(saved.anchor.x) ? saved.anchor.x : 14,
+                y: saved.anchor && Number.isFinite(saved.anchor.y) ? saved.anchor.y : 40,
+            },
+            dock: saved.dock === 'left' || saved.dock === 'right' ? saved.dock : null,
+        };
+    }
+
+    function saveFabState() {
+        const s = getSettings();
+        // 2026-11-10 修（原第 15 条）：这里原来是两个来源混用。
+        // anchor 取自一个早已失效的别名（loadFabState 整个替换了 S.fabState，别名还指着旧对象），
+        // 永远读到初始值 {x:14,y:40}，于是拖完悬浮球、刷新又回左上角；
+        // dock 却取的是新对象，两者不同步，pointercancel 时还会瞬移。
+        // 现在两个字段都从 S.fabState 就地读。
+        s.ui.floatingPos = { anchor: { ...S.fabState.anchor }, dock: S.fabState.dock };
+        saveSettings();
+    }
+
+    function ensureFab() {
+        const s = getSettings();
+        if (!s.ui.floatingEnabled) {
+            if (S.fabEl) { S.fabEl.remove(); S.fabEl = null; }
+            return;
+        }
+        if (S.fabEl) return;
+
+        loadFabState();
+
+        S.fabEl = document.createElement('div');
+        S.fabEl.id = 'eo_fab';
+        S.fabEl.setAttribute('role', 'button');
+        S.fabEl.tabIndex = 0;
+        S.fabEl.innerHTML = '<span class="eo-fab-label">事件</span>';
+        S.fabEl.title = '事件大纲';
+        document.body.appendChild(S.fabEl);
+
+        bindFabGestures(S.fabEl);
+        applyFabState(S.fabState, true);
+
+        window.addEventListener('resize', () => {
+            if (!S.fabEl) return;
+            S.fabState.anchor = clampFabPos(S.fabState.anchor.x, S.fabState.anchor.y);
+            applyFabState(S.fabState);
+        });
+    }
+
+    /** 从吸附态恢复成自由悬浮 */
+    function restoreFab() {
+        S.fabState.dock = null;
+        S.fabState.anchor = clampFabPos(S.fabState.anchor.x, S.fabState.anchor.y);
+        applyFabState(S.fabState);
+        saveFabState();
+    }
+
+    /** 收起并吸附到指定侧 */
+    function dockFab(side) {
+        S.fabState.dock = side;
+        applyFabState(S.fabState);
+        saveFabState();
+        showDockHintOnce();
+    }
+
+    /**
+     * 吸附后球只剩一条竖条，不知道怎么恢复是第一次用最容易卡住的地方（2026-11-02）。
+     * 提示只给一次，看过就记进设置，别每次都来打扰。
+     */
+    function showDockHintOnce() {
+        const s = getSettings();
+        if (s.ui.dockHintShown) return;
+        s.ui.dockHintShown = true;
+        saveSettings();
+        toast('悬浮球已收起至边缘，轻点展开，拖出恢复悬浮', { ms: 6000 });
+    }
+
+    function activateFab() {
+        if (S.fabState.dock) {
+            // 吸附状态：只恢复，不打开面板
+            restoreFab();
+            return;
+        }
+        togglePanel(true);
+    }
+
+    /**
+     * 手势绑定。参照 Izumi 的实现：
+     * - 全程使用 Pointer Events，setPointerCapture 保证滑出元素也不断
+     * - 位移 < 5px 视为点击，否则视为拖动
+     * - 桌面端 pointerdown 时 preventDefault，移动端不阻止（避免影响滚动与合成事件）
+     * - 点击统一由 pointerup 判定，原生 click 一律忽略
+     */
+    function bindFabGestures(el) {
+        let gesture = null;
+        let suppressClickUntil = 0;
+
+        const finish = (cancelled) => {
+            if (!gesture) return;
+            const g = gesture;
+            gesture = null;
+
+            try { el.releasePointerCapture(g.id); } catch (e) { /* 忽略 */ }
+
+            if (cancelled) {
+                S.fabState.anchor = clampFabPos(g.anchor.x, g.anchor.y);
+                S.fabState.dock = g.dock;
+                applyFabState(S.fabState);
+                suppressClickUntil = Date.now() + 320;
+                return;
+            }
+
+            if (g.moved) {
+                suppressClickUntil = Date.now() + 320;
+                const side = detectDockSide(S.fabState.anchor);
+                if (side) dockFab(side);
+                else { S.fabState.dock = null; applyFabState(S.fabState); saveFabState(); }
+                return;
+            }
+
+            // 轻点
+            suppressClickUntil = Date.now() + 320;
+            activateFab();
+        };
+
+        el.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); });
+        el.addEventListener('dragstart', (e) => e.preventDefault());
+
+        el.addEventListener('pointerdown', (e) => {
+            if (gesture) {
+                if (e.pointerId !== gesture.id) finish(true);
+                return;
+            }
+            if (e.button !== 0 || e.isPrimary === false) return;
+            if (suppressClickUntil && Date.now() < suppressClickUntil) {
+                suppressClickUntil = 0;
+            }
+
+            const mobile = fabIsMobile();
+            if (!mobile) e.preventDefault();
+            e.stopPropagation();
+
+            const rect = el.getBoundingClientRect();
+            gesture = {
+                id: e.pointerId,
+                moved: false,
+                startX: e.clientX,
+                startY: e.clientY,
+                offsetX: e.clientX - (S.fabState.dock ? rect.left : S.fabState.anchor.x),
+                offsetY: e.clientY - (S.fabState.dock ? rect.top : S.fabState.anchor.y),
+                anchor: { ...S.fabState.anchor },
+                dock: S.fabState.dock,
+            };
+
+            // 从吸附态按下：立即展开为完整图标
+            if (S.fabState.dock) {
+                gesture.offsetX = e.clientX - rect.left;
+                gesture.offsetY = e.clientY - rect.top;
+            }
+
+            try { el.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+        });
+
+        el.addEventListener('pointermove', (e) => {
+            if (!gesture || e.pointerId !== gesture.id) return;
+            if (!gesture.moved) {
+                if (Math.hypot(e.clientX - gesture.startX, e.clientY - gesture.startY) < FAB_DRAG_SLOP) return;
+                gesture.moved = true;
+                // 一旦开始拖，解除吸附，切到完整图标
+                S.fabState.dock = null;
+                el.classList.remove('eo-collapsed', 'eo-hover');
+                el.classList.add('eo-dragging');
+                el.style.width = '';
+                el.style.height = '';
+                el.style.transition = 'none';
+            }
+            if (e.cancelable) e.preventDefault();
+            const p = clampFabPos(e.clientX - gesture.offsetX, e.clientY - gesture.offsetY);
+            S.fabState.anchor = p;
+            el.style.left = Math.round(p.x) + 'px';
+            el.style.top = Math.round(p.y) + 'px';
+            el.style.right = 'auto';
+        });
+
+        el.addEventListener('pointerup', (e) => {
+            if (gesture && e.pointerId === gesture.id) {
+                el.classList.remove('eo-dragging');
+                el.style.transition = '';
+                finish(false);
+            }
+        });
+
+        for (const type of ['pointercancel', 'lostpointercapture']) {
+            el.addEventListener(type, (e) => {
+                if (gesture && e.pointerId === gesture.id) {
+                    el.classList.remove('eo-dragging');
+                    el.style.transition = '';
+                    finish(true);
+                }
+            });
+        }
+
+        el.addEventListener('pointerenter', () => {
+            if (!gesture && S.fabState.dock) el.classList.add('eo-hover');
+        });
+        el.addEventListener('pointerleave', () => {
+            el.classList.remove('eo-hover');
+        });
+
+        // 原生 click 一律忽略：轻点已由 pointerup 处理
+        el.addEventListener('click', (e) => {
+            e.stopPropagation();
+            e.preventDefault();
+        }, true);
+
+        el.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                activateFab();
+            }
+        });
+    }
+
+    function ensurePanel() {
+        if (S.panelEl) return S.panelEl;
+
+        S.backdropEl = document.createElement('div');
+        S.backdropEl.id = 'eo_backdrop';
+        document.body.appendChild(S.backdropEl);
+
+        S.panelEl = document.createElement('div');
+        S.panelEl.id = 'eo_panel';
+        S.panelEl.innerHTML = `
+<div class="eo-head" id="eo_panel_head">
+  <span class="eo-title">事件大纲</span>
+  <span class="eo-hint" id="eo_ver">v${VERSION}</span>
+  <span class="eo-close" id="eo_close">✕ 关闭</span>
+</div>
+<div class="eo-busy" id="eo_busy">处理中…</div>
+<div class="eo-confirmbar" id="eo_confirmbar">
+  <span class="eo-confirm-text" id="eo_confirm_text"></span>
+  <button type="button" class="eo-btn eo-btn-danger" id="eo_confirm_ok">确定</button>
+  <button type="button" class="eo-btn" id="eo_confirm_cancel">取消</button>
+</div>
+<div class="eo-body" id="eo_body"></div>
+<div class="eo-toasts" id="eo_toasts"></div>`;
+        document.body.appendChild(S.panelEl);
+        S.panelEl.querySelector('#eo_close').addEventListener('click', () => togglePanel(false));
+        S.backdropEl.addEventListener('click', () => togglePanel(false));
+
+        document.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Escape' && S.panelEl && S.panelEl.classList.contains('eo-open')) {
+                togglePanel(false);
+            }
+        });
+        return S.panelEl;
+    }
+
+    function togglePanel(force) {
+        const p = ensurePanel();
+        if (!S.backdropEl) ensurePanel();
+        const open = force === undefined ? !p.classList.contains('eo-open') : force;
+        p.classList.toggle('eo-open', open);
+        if (S.backdropEl) S.backdropEl.classList.toggle('eo-open', open);
+        // 2026-11-02 删掉这里原本的 document.body.style.overflow 写入（评审 7.3 附带项，危晓裁决 B）。
+        // 酒馆 1.19 的 public/style.css 给 body 写了 overflow:hidden，遮罩 #eo_backdrop 又盖满视口吞掉点击与滚动，
+        // 这行写成 hidden 等于没写，关面板写空串却会往别人共用的全局 body 样式里留下东西。
+        // 4.1：面板和悬浮球同 z-index，球会盖在面板内容上。面板开着就把球藏起来
+        if (S.fabEl) S.fabEl.style.visibility = open ? 'hidden' : '';
+        if (open) {
+            renderPanel();
+            // 每次打开面板顺手校正一次条目位置，世界书被重排过也能自动纠正
+            healEntryUids().then(n => { if (n) renderPanel(); })
+                .catch(e => warn('校正条目位置失败', e));
+        }
+    }
+
+    // 注册给 core/utils 的回调；core 不反向 import ui。
+    setRepaintHandler(repaintPageImpl);
+    setInvalidateSettingsEntriesHandler(invalidateSettingsEntriesImpl);
+    setPanelProvider(ensurePanel);
+import {
+  countFloors,
+} from './core/assemble.js';
+import {
+  ARCHIVE_LOG_MAX,
+  CHAIN_NODE_CHOICES,
+  DEFAULT_ENTRY_ORDER,
+  DRAFT_CAP_MAX,
+  DRAFT_CAP_MIN,
+  EDIT_OUTER_ORDER,
+  ENDINGS_HINT_MAX,
+  ENTRY_PREFIX,
+  EVENT_MAIN_TYPES,
+  FAB_EXPANDED,
+  FAB_TAB_HEIGHT,
+  FAB_TAB_VISIBLE,
+  LOG_LEVELS,
+  LOG_LEVEL_LABEL,
+  MAX_CHAIN_DRAFTS_DEFAULT,
+  MAX_DRAFTS_DEFAULT,
+  MAX_ENTRY_ORDER,
+  MEMORY_SOURCES,
+  NL,
+  NPC_ALIGNMENTS,
+  NPC_ALIGNMENT_NONE_LABEL,
+  NPC_ALIGNMENT_NOTES,
+  NPC_FIELD_PLACEHOLDERS,
+  NSFW_INSPIRATION,
+  OUTLINE_PACK_BY_NAME,
+  PREF_AUTO_NEW,
+  RUNTIME_LOG_MAX,
+  S,
+  SCENE_ELEMENTS,
+  SCENE_RULE_FIELDS,
+  STATUS_LABELS,
+  SUB_AUTO,
+  TASK_FIELDS,
+  TRACKER_MODES,
+  VERSION,
+  WB_MAX_CHARS_MIN,
+  WB_MAX_ENTRY_CHARS_MIN,
+  chainNodeCountOf,
+  chainNodeStateOf,
+  chainUserEndings,
+  clearArchivedLogs,
+  clearChainDraft,
+  compatiblePacksOf,
+  contractMissingRequired,
+  ctx,
+  debug,
+  debugEnabled,
+  dropSessionMap,
+  droppedUserEndings,
+  editInnerOrder,
+  error,
+  flushArchivedLogsOnView,
+  getArchivedLogs,
+  getCurrentEvent,
+  getMeta,
+  getSettings,
+  innerField,
+  innerNodesOf,
+  listEvents,
+  loadChainDraft,
+  log,
+  markChainNodeDone,
+  npcActivityEnabled,
+  npcAlignNeighbors,
+  npcFieldsOf,
+  parseOutline,
+  peekSessionForRun,
+  saveChainDraft,
+  saveMeta,
+  saveMetaNow,
+  saveSettings,
+  sessionForRun,
+  statusLabel,
+  taskIsBlank,
+  usableUserEndings,
+  warn,
+} from './core/base.js';
+import {
+  buildEntryContent,
+  checkOutlineRefs,
+  checkOutlineShape,
+  clearSupersededEntries,
+  closeEvent,
+  commitDraft,
+  confirmPending,
+  createChainSkeleton,
+  createEvent,
+  discardDraft,
+  dismissPending,
+  draftCap,
+  getProgressSet,
+  makeMockDrafts,
+  outlineToYaml,
+  reconcileEventEntries,
+  renderOutlineText,
+  restoreVetoedNodes,
+  resumeChainEvent,
+  runChain,
+  runInventory,
+  saveDraftEdit,
+  toggleNode,
+  toggleProgress,
+} from './core/flow.js';
+import {
+  OUTLINE_KEY_LABEL,
+  labelOf,
+  nodeId,
+  nodeText,
+} from './core/format.js';
+import {
+  testProfile,
+} from './core/generate.js';
+import {
+  AUTO_EVERY_MAX,
+  DEFAULT_DIFFICULTY_LEVELS,
+  EVENT_SUB_TYPES,
+  EVENT_TYPE_DEFAULT,
+  FLOORS_MAX,
+  FLOORS_MIN,
+  MAX_SUB_TYPES,
+  PREF_CUSTOM_OPTION,
+  PREF_LEVEL_ITEM,
+  PREF_PRESETS,
+  autoByText,
+  clampAutoEvery,
+  clampFloors,
+  customValueOf,
+  defaultPrefs,
+  endingsSpecOf,
+  ensureGenPrefs,
+  getDifficultyLevels,
+  getDraftPrefs,
+  getGroupModes,
+  getMainTypes,
+  getPrefPresetExtra,
+  getSubTypes,
+  getTypePrefs,
+  isHardRowKey,
+  loadGenForm,
+  mainTypeOfOutline,
+  matchPreset,
+  persistGenForm,
+  prefsForType,
+  presetOptions,
+  progressItemsOf,
+  rebalanceFloorsOnModeChange,
+  requirementItems,
+  resetDraftPrefs,
+  setTypePrefs,
+  skeletonForType,
+} from './core/prompts.js';
+import {
+  LOCAL_ONLY_OWNERS,
+  appendCollapsibleSection,
+  askConfirm,
+  attachHelp,
+  autoGrow,
+  captureView,
+  closeAllTips,
+  copyText,
+  discardPendingEdit,
+  downloadText,
+  el,
+  failProgress,
+  fileStamp,
+  formRow,
+  inputField,
+  invalidateSettingsEntries,
+  makeActivatable,
+  markKey,
+  maskKey,
+  openPrefGroups,
+  reloadProfileKey,
+  renderProgress,
+  repaintPage,
+  resetProgress,
+  restoreView,
+  setBusy,
+  setInvalidateSettingsEntriesHandler,
+  setPanelProvider,
+  setRepaintHandler,
+  setSectionOpen,
+  startProgress,
+  step,
+  toast,
+  updateProfile,
+} from './core/utils.js';
+import {
+  JIYAO_MODE_LABEL,
+  MODE_LABEL,
+  SHEET_CONCEPTS,
+  collectSheetsFromChat,
+  detectShujukuMode,
+  diagnoseShujuku,
+  findChronicleSheet,
+  matchSheetConcept,
+  resolveAdapter,
+  resolveJiyaoMode,
+} from './data/memory.js';
+import {
+  clampMaxChars,
+  clampMaxEntryChars,
+  clearWorldBookCache,
+  collectWorldBooks,
+  commentNameOf,
+  currentChatTag,
+  deleteEventEntry,
+  deleteEventEntryLocked,
+  describeWorldBookOutcome,
+  eventOrderValue,
+  findEventEntryUid,
+  healEntryUids,
+  pickWriteWorldBook,
+  readWorldBook,
+  readWorldBookWithTimeout,
+  shouldIncludeTriggeredEntry,
+  shouldIncludeWorldEntry,
+  toWorkEntry,
+  upsertEventEntry,
+} from './data/worldbook.js';
+import {
+  renderNpcPage,
+  renderNpcRefPicker,
+} from './modes/npc-page.js';
+import {
+  NPC_KEYWORDS_INPUT_HINT,
+  NPC_KEYWORDS_PLACEHOLDER,
+  adoptNpcDraft,
+  buildNpcEntryContent,
+  createNpc,
+  discardNpcDraft,
+  getNpcActivityState,
+  listAdoptedNpcs,
+  listNpcActivityCandidates,
+  listNpcDrafts,
+  npcActivityRoleBook,
+  npcActivityTextOf,
+  npcAlignText,
+  npcHasActivity,
+  npcKeywordsWithName,
+  revokeNpcDraft,
+  runNpcActivityUpdate,
+  saveAdoptedNpcEdit,
+  saveNpcEdit,
+  setNpcActivityEnabled,
+  undoNpcActivityRevision,
+} from './modes/npc.js';
+import {
+  adoptSceneDraft,
+  buildSceneEntryContent,
+  buildTaskEntryContent,
+  createScene,
+  discardSceneDraft,
+  listAdoptedScenes,
+  listSceneDrafts,
+  makeSceneEditBuf,
+  revokeSceneDraft,
+  saveSceneEdit,
+  sceneObjectTitle,
+} from './modes/scene.js';
+import {
+  getTask,
+  reconcileLegacySceneTaskRefs,
+  renderGenTask,
+  renderTaskDrafts,
+  renderTaskRefPicker,
+  snapshotTaskRef,
+} from './modes/task.js';
+export {
+  CN_KEY_TO_EN,
+  FAB_DOCK_THRESHOLD,
+  FAB_DRAG_SLOP,
+  FAB_SAFE_PADDING,
+  KEEP_AS_IS,
+  TABS,
+  activateFab,
+  activeTab,
+  addBlockedEntry,
+  addMenuButton,
+  applyFabState,
+  backdropEl,
+  bindFabGestures,
+  buildBlockedSection,
+  buildDraftEditor,
+  buildEndingRow,
+  buildGoalSection,
+  buildHintSection,
+  buildInvActions,
+  buildLikelihoodPicker,
+  buildMainTypeOptions,
+  buildSettingsEntries,
+  buildSubTypePicker,
+  buildThemeStyle,
+  checkEditedRaw,
+  clampFabPos,
+  closeDraftEditor,
+  collectSettingsEntries,
+  computeSettingsEntries,
+  countEnglishKeys,
+  detectDockSide,
+  dockFab,
+  draftEditBuf,
+  draftEditIssues,
+  editCanonKey,
+  editChildIndent,
+  editKeyOfLine,
+  editOrderPos,
+  editSortBlocks,
+  editSplitBlocks,
+  editingDraftId,
+  elAuto,
+  ensureFab,
+  ensurePanel,
+  entriesForLookup,
+  fabDockPosition,
+  fabEl,
+  fabExpandedSize,
+  fabHitSize,
+  fabIsMobile,
+  fabUsableBounds,
+  fetchModelList,
+  injectStyle,
+  invalidateSettingsEntriesImpl,
+  inventorySummary,
+  isAlreadyBlocked,
+  isBlockedQuick,
+  isPreviewing,
+  keysToChinese,
+  keysToEnglish,
+  loadFabState,
+  logFilter,
+  logKeyword,
+  makeDraftEditBuf,
+  makePrefSelect,
+  makeSectionLabel,
+  makeSelect,
+  matchBlockedEntries,
+  mergedRuntimeLog,
+  modelRawOf,
+  npcActivityUndoBlockReason,
+  openChainPreview,
+  openProfiles,
+  ownerOfEventEntry,
+  pageLabel,
+  paintMaintReports,
+  panelEl,
+  peekEntriesSnapshot,
+  pendingDraftEditDirty,
+  previewDraftIds,
+  pullBlockedText,
+  reconcileReport,
+  regenChainNodes,
+  reloadWorldBookEntries,
+  removeBlockedEntry,
+  removeBlockedEntryAt,
+  renderAdoptedNpcList,
+  renderChainContract,
+  renderChainNodeEditor,
+  renderChainPreview,
+  renderDraftCard,
+  renderDraftEditor,
+  renderEventInventoryPage,
+  renderExtraRow,
+  renderGenChain,
+  renderGenContract,
+  renderGenDrafts,
+  renderGenEndings,
+  renderGenForm,
+  renderGenGains,
+  renderGenModeSwitch,
+  renderGenNpc,
+  renderGenPage,
+  renderGenScene,
+  renderGenSingle,
+  renderGenStatus,
+  renderInvPage,
+  renderLogPage,
+  renderNodeEndings,
+  renderNpcActivityPage,
+  renderNpcAlignNotes,
+  renderNpcAlignRow,
+  renderNpcCard,
+  renderNpcDrafts,
+  renderNpcEditBox,
+  renderNsfwInspiration,
+  renderPageSafe,
+  renderPanel,
+  renderPrefsBlock,
+  renderRuntimeLogSection,
+  renderSceneCard,
+  renderSceneDrafts,
+  renderSceneEditBox,
+  renderSceneElements,
+  renderSceneObjectList,
+  renderSceneTask,
+  renderSetAuto,
+  renderSetBook,
+  renderSetChain,
+  renderSetDebug,
+  renderSetLevels,
+  renderSetMaint,
+  renderSetMemory,
+  renderSetModel,
+  renderSetPage,
+  renderSetPrefOptions,
+  renderSetRetention,
+  renderSetTrack,
+  renderSetTypes,
+  renderSetUi,
+  renderSetWording,
+  renderStatusSubtabs,
+  reorderEditText,
+  repaintPageImpl,
+  repairEventEntries,
+  repairFlash,
+  repairPlan,
+  repairPlanTodo,
+  restoreChainDraft,
+  restoreFab,
+  saveFabState,
+  scanEventEntryRepair,
+  sceneBoxInit,
+  setDebugFlash,
+  settingsEntryCache,
+  settingsEntryPending,
+  settingsEntrySeq,
+  settingsEntryStale,
+  settingsPageGen,
+  showDockHintOnce,
+  showModelPicker,
+  startChainRun,
+  stripCodeFence,
+  togglePanel,
+  useChainDrafts,
+  withButtonBusy,
+  worldBookReload,
+  wrapCodeFence,
+};

@@ -493,16 +493,6 @@
     }
 
     /** 取一条条目的正文原文；未取到时返回 null（只读，不渲染、不清理 EJS 模板） */
-    function npcPageEntryContent(data, name) {
-        const entries = (data && data.entries) || {};
-        for (const key of Object.keys(entries)) {
-            const e = entries[key];
-            if (e && String(e.comment == null ? '' : e.comment) === String(name)) {
-                return String(e.content == null ? '' : e.content);
-            }
-        }
-        return null;
-    }
 
     /** 按每页条数切页；「全部」返回一页 */
     function npcPageSlice(list, per, page) {
@@ -795,9 +785,6 @@
      * 不直接复用 readWorldBook 的缓存：其生命周期为「一次生成流程」，
      * 而本页是长驻视图，世界书变更需要即时反映。故单独持有一份，换书或重新检索时更新。
      */
-    function npcPageBook() {
-        return S.npcPageBook || (S.npcPageBook = { name: '', data: null, loading: false });
-    }
 
     function loadNpcPageBook(book) {
         const holder = npcPageBook();
@@ -828,15 +815,8 @@
     //     委托人没了这一单就不成立，悄悄换成纯文本等于替他编一个。
 
     /** 模板渲染能力：Prompt Template 挂在 globalThis 上的两个内部方法都在才算可用 */
-    function npcTplAvailable() {
-        const t = (typeof globalThis !== 'undefined') ? globalThis.EjsTemplate : null;
-        return !!(t && typeof t.evalTemplate === 'function' && typeof t.prepareContext === 'function');
-    }
 
     /** 正文里是否带 EJS 模板 */
-    function npcHasEjs(text) {
-        return /<%/.test(String(text == null ? '' : text));
-    }
 
     /**
      * 拿去显示/送进提示词的正文预处理：去掉首尾空行，以及行尾空白。
@@ -844,15 +824,6 @@
      * 2026-12-14 危晓：渲染结果最前最后多出一大片空行——模板里那些不输出的
      * `<% ... %>` 代码块各自占了一整行，渲染完就留下一串空行。正文内容本身不动。
      */
-    function npcTrimBlankLines(text) {
-        const lines = String(text == null ? '' : text).replace(/\r\n?/g, '\n').split('\n');
-        let a = 0;
-        let b = lines.length - 1;
-        while (a <= b && !lines[a].trim()) a++;
-        while (b >= a && !lines[b].trim()) b--;
-        if (a > b) return '';
-        return lines.slice(a, b + 1).map(l => l.replace(/[ \t]+$/, '')).join('\n');
-    }
 
     /**
      * 把一段世界书正文按当前对话状态渲染出来。
@@ -860,21 +831,6 @@
      * 返回 { ok, text } / { ok:false, error }，调用方据 ok 决定是拦下还是继续，不抛给上层。
      * 上下文每次现建，不复用：模板读的是 stat_data 这类随剧情变化的变量，复用会拿到上一轮的旧值。
      */
-    async function npcRenderText(text) {
-        const src = String(text == null ? '' : text);
-        if (!npcHasEjs(src)) return { ok: true, text: src, rendered: false };
-        if (!npcTplAvailable()) {
-            return { ok: false, error: '未检测到模板渲染能力（需要 Prompt Template 扩展）', text: src };
-        }
-        try {
-            const tpl = globalThis.EjsTemplate;
-            const context = await tpl.prepareContext();
-            const out = await tpl.evalTemplate(src, context);
-            return { ok: true, text: npcTrimBlankLines(out), rendered: true };
-        } catch (e) {
-            return { ok: false, error: String((e && e.message) || e), text: src };
-        }
-    }
 
     /** 在当前绑定世界书里按条目名取正文；取不到返回 null */
     function npcBookEntryContent(name) {
@@ -890,62 +846,6 @@
      * @returns {Promise<{ok:boolean, kind:string, text:string, reason:string}>}
      *   kind: 'self' 扩展自己的 / 'book' 世界书条目
      */
-    async function resolveNpcRef(ref) {
-        const r = ref || {};
-        const name = String(r.name || '').trim();
-        if (!name) return { ok: false, kind: r.source || '', text: '', reason: '引用项缺少名字' };
-
-        if (r.source === NPC_REF_SELF) {
-            const d = getNpcDraft(String(r.id || ''));
-            if (!d) return { ok: false, kind: 'self', text: '', reason: 'NPC「' + name + '」已删除或不存在' };
-            if (d.status !== 'active') {
-                return { ok: false, kind: 'self', text: '', reason: 'NPC「' + name + '」尚未采用，不能引用' };
-            }
-            return { ok: true, kind: 'self', text: npcExpandForPrompt(d), reason: '' };
-        }
-
-        // 世界书条目
-        //
-        // 2026-12-14 真机：直接点「生成场景」时这里报「尚未读取世界书」——
-        // 那份缓存是 NPC 页进页面时才填的，而从没打开过 NPC 页的会话里它是空的。
-        // 现在按需现读：没缓存就去读一次绑定世界书，读完再核对条目。
-        // 读不到世界书（角色卡没绑书）时仍然拦下，理由是「核对不了」而不是「没打开过页面」。
-        let data = npcPageBook().data;
-        if (!data) {
-            const book = getCharacterBookName();
-            if (!book) {
-                return { ok: false, kind: 'book', text: '', reason: '角色卡未绑定世界书，无法核对条目「' + name + '」' };
-            }
-            try {
-                data = await readWorldBook(book);
-                npcPageBook().name = book;
-                npcPageBook().data = data;
-            } catch (e) {
-                return {
-                    ok: false, kind: 'book', text: '',
-                    reason: '读取世界书失败，无法核对条目「' + name + '」：' + ((e && e.message) || e),
-                };
-            }
-        }
-        const content = npcPageEntryContent(data, name);
-        if (content == null) {
-            return { ok: false, kind: 'book', text: '', reason: '世界书里找不到条目「' + name + '」' };
-        }
-        // 动向只在 NPC 自己的档案里生效，不跟引用走：引用世界书里本扩展生成的 NPC 条目时，
-        // 只从引用文本里剔除扩展写入的这一行；第三方条目的原文一字不改。
-        const isOwnNpcEntry = String(name).startsWith(NPC_PREFIX) || /^\s*▸NPC｜/.test(content);
-        const refContent = isOwnNpcEntry ? stripNpcActivityForRef(content) : content;
-        const rr = await npcRenderText(refContent);
-        if (!rr.ok) {
-            return { ok: false, kind: 'book', text: '', reason: '条目「' + name + '」渲染失败：' + rr.error };
-        }
-        return {
-            ok: true,
-            kind: 'book',
-            text: '【既有角色：' + name + '】（引自世界书条目，按当前剧情状态渲染）\n' + String(rr.text).trim(),
-            reason: '',
-        };
-    }
 
     /**
      * 把一组引用拼成可直接放进提示词的一段。任何一条不可用就整体失败并列出原因，
@@ -1085,3 +985,83 @@
         wrap.appendChild(addRow);
         return wrap;
     }
+import {
+  NPCPAGE_BATCH,
+  NPCPAGE_PER,
+  NPCPAGE_PER_DEFAULT,
+  NPC_REF_BOOK,
+  NPC_REF_SELF,
+  S,
+  ctx,
+  debugEnabled,
+  error,
+  getMeta,
+  log,
+  saveMetaNow,
+  warn,
+} from '../core/base.js';
+import {
+  callModel,
+} from '../core/generate.js';
+import {
+  ensureGenPrefs,
+  persistGenForm,
+} from '../core/prompts.js';
+import {
+  askConfirm,
+  beginAbortableFlow,
+  checkAbort,
+  el,
+  failProgress,
+  renderProgress,
+  repaintPage,
+  selectField,
+  setBusy,
+  startProgress,
+  step,
+  toast,
+} from '../core/utils.js';
+import {
+  beginWorldBookSession,
+  getCharacterBookName,
+  hashString,
+  readWorldBook,
+} from '../data/worldbook.js';
+import {
+  getNpcDraft,
+  listAdoptedNpcs,
+  npcHasEjs,
+  npcPageBook,
+  npcPageEntryContent,
+  npcRenderText,
+  npcTplAvailable,
+  npcTrimBlankLines,
+  resolveNpcRef,
+} from './npc.js';
+export {
+  buildNpcScanDetailPrompt,
+  buildNpcScanNamesPrompt,
+  buildNpcScanSystemPrompt,
+  ensureNpcPageStore,
+  filterNpcScanNames,
+  getNpcPageState,
+  loadNpcPageBook,
+  npcBookEntryContent,
+  npcPageAccept,
+  npcPageBookName,
+  npcPageReject,
+  npcPageSlice,
+  npcPageStaleOf,
+  npcPageUndo,
+  npcPruneManual,
+  npcRefsToPromptText,
+  npcScanBatches,
+  npcScanCandidates,
+  npcScanFingerprint,
+  npcScanSnippet,
+  parseNpcScanReply,
+  renderNpcPage,
+  renderNpcPageItem,
+  renderNpcRefPicker,
+  runNpcScan,
+};

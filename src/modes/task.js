@@ -524,3 +524,54 @@
         }
         return wrap;
     }
+import {
+  CONTRACT_FORM_FIELDS,
+  S,
+  TASK_FIELDS,
+  contractFieldText,
+  contractMissingRequired,
+  ctx,
+  getMeta,
+  log,
+  saveMetaNow,
+  taskFieldText,
+  taskIsBlank,
+} from '../core/base.js';
+import {
+  persistGenForm,
+} from '../core/prompts.js';
+import {
+  el,
+  formRow,
+  inputField,
+  repaintPage,
+  toast,
+} from '../core/utils.js';
+import {
+  renderNpcRefPicker,
+} from './npc-page.js';
+import {
+  buildTaskEntryContent,
+} from './scene.js';
+export {
+  applyTaskRefToPrefs,
+  countTaskRefs,
+  createTask,
+  deleteTask,
+  ensureTaskDrafts,
+  genTaskId,
+  getTask,
+  listTasks,
+  reconcileLegacySceneTaskRefs,
+  renameTask,
+  renderGenTask,
+  renderTaskCard,
+  renderTaskDrafts,
+  renderTaskEditBox,
+  renderTaskRefPicker,
+  saveTask,
+  snapshotTaskRef,
+  syncTaskToPendingScenes,
+  taskFieldsOf,
+  taskSnapshotForScene,
+};

@@ -8,10 +8,6 @@
         return run;
     }
 
-    function headers() {
-        const context = ctx();
-        return context && context.getRequestHeaders ? context.getRequestHeaders() : {};
-    }
 
     /**
      * 世界书读取的内存缓存。
@@ -1423,89 +1419,9 @@
      * 按名字取第一条会把进行中的那张卡的事件条目判成「已完结/已废弃」的僵尸条目删掉。
      * 认领顺序：登记的 entryUid 唯一命中 → 同名且进行中 → 同名第一条。
      */
-    function ownerOfEventEntry(events, name, uid) {
-        const list = Array.isArray(events) ? events : [];
-        if (uid != null) {
-            const byUid = list.find(ev => ev && ev.entryUid != null && String(ev.entryUid) === String(uid));
-            if (byUid) return byUid;
-        }
-        const byActive = list.find(ev => ev && String(ev.name || '') === name && ev.status === 'active');
-        if (byActive) return byActive;
-        return list.find(ev => ev && String(ev.name || '') === name) || null;
-    }
 
-    async function scanEventEntryRepair() {
-        const plan = { chatId: '', zombies: [], orphans: [], missing: [], drifted: [], activeOthers: [], unreadable: [] };
-        const meta = getMeta();
-        const chatId = String((ctx() || {}).chatId || '');
-        plan.chatId = chatId;
-        if (!meta || !meta.events || !chatId) return plan;
-
-        const events = Object.values(meta.events).filter(ev => ev && String(ev.chatId || '') === chatId);
-        if (!events.length) return plan;
-        const books = Array.from(new Set(events.map(ev => ev.worldBook).filter(Boolean)));
-
-        // 读之前先作废缓存：这一步要判「盘上现在是什么」，读到旧快照等于自己骗自己。
-        clearWorldBookCache();
-        const dataByBook = {};
-        for (const book of books) {
-            try {
-                dataByBook[String(book)] = await readWorldBookWithTimeout(String(book), 8000);
-            } catch (e) {
-                plan.unreadable.push(String(book));
-                warn(`条目修复：读取世界书「${book}」失败，这本本次跳过`, e);
-            }
-        }
-
-        for (const [book, data] of Object.entries(dataByBook)) {
-            if (!data || !data.entries) continue;
-            for (const [uid, entry] of Object.entries(data.entries)) {
-                const comment = String((entry && entry.comment) || '');
-                if (!comment.startsWith(ENTRY_PREFIX)) continue;
-                if (!comment.includes(`chatId=${chatId}`)) continue;
-                const name = commentNameOf(comment);
-                const owner = ownerOfEventEntry(events, name, uid);
-                if (!owner) {
-                    // 卡片已经不存在：历史遗留、调试残留，或卡片被清掉之后留下的
-                    plan.orphans.push({ book, uid: String(uid), name });
-                    continue;
-                }
-                if (owner.status === 'completed' || owner.status === 'abandoned') {
-                    plan.zombies.push({ book, uid: String(uid), name, id: owner.id, status: owner.status });
-                }
-            }
-        }
-
-        // 当前事件：条目找不到（missing）或登记的编号对不上（drifted）
-        const cur = meta.currentEventId ? ((meta.events || {})[meta.currentEventId] || null) : null;
-        if (cur && cur.status === 'active' && cur.worldBook) {
-            const data = dataByBook[String(cur.worldBook)];
-            if (data) {
-                const found = findEventEntryUid(data, cur);
-                if (found == null) {
-                    plan.missing.push({ id: cur.id, name: cur.name, book: String(cur.worldBook), entryUid: cur.entryUid });
-                } else if (cur.entryUid == null || String(cur.entryUid) !== String(found)) {
-                    plan.drifted.push({
-                        id: cur.id, name: cur.name, book: String(cur.worldBook),
-                        from: cur.entryUid == null ? null : String(cur.entryUid), to: String(found),
-                    });
-                }
-            }
-        }
-        // 只提醒、不动手：同一时刻常驻多张进行中条目会互相顶（需求 §4.34 的教训）
-        plan.activeOthers = events
-            .filter(ev => ev.status === 'active' && ev.id !== (meta.currentEventId || ''))
-            .map(ev => String(ev.name || ''));
-
-        return plan;
-    }
 
     /** 待修清单里要动手的条数（读不到的书、仅供提醒的其它进行中事件不算） */
-    function repairPlanTodo(plan) {
-        if (!plan) return 0;
-        return (plan.zombies || []).length + (plan.orphans || []).length
-            + (plan.missing || []).length + (plan.drifted || []).length;
-    }
 
     /**
      * 执行修复（2026-11-28 需求 §4.38）：先删僵尸与孤儿条目，再把当前事件重写进世界书。
@@ -1514,51 +1430,213 @@
      * 孤儿条目按 uid 删、内部仍校验 ▸事件｜ 前缀。别人写的条目会被拒绝，不会误删。
      * 单条失败只记进结果、不中断其余步骤——但必须报出来，不许当成成功。
      */
-    async function repairEventEntries(plan) {
-        const res = { deleted: [], gone: [], written: null, failed: [] };
-        const meta = getMeta() || {};
-        const todo = plan || await scanEventEntryRepair();
-
-        for (const item of [...(todo.zombies || []), ...(todo.orphans || [])]) {
-            const owner = item.id ? ((meta.events || {})[item.id] || null) : null;
-            const label = owner ? (owner.status === 'abandoned' ? '已废弃事件' : '已完结事件') : '孤儿条目';
-            try {
-                const r = await deleteEventEntryLocked(item.book, owner || item.uid);
-                if (r && r.deleted) {
-                    res.deleted.push(item.name);
-                    log(`条目修复：已删除「${item.name}」的条目 uid=${item.uid}（${label}）`);
-                } else {
-                    res.gone.push(item.name);
-                    warn(`条目修复：「${item.name}」的条目 uid=${item.uid} 已不存在，跳过（${label}）`);
-                }
-                if (owner && owner.entryUid != null) owner.entryUid = null;
-            } catch (e) {
-                res.failed.push({ name: item.name, reason: (e && e.message) || String(e) });
-                error(`条目修复：删除「${item.name}」的条目失败（${label}）`, e);
-            }
-        }
-
-        const cur = meta.currentEventId ? ((meta.events || {})[meta.currentEventId] || null) : null;
-        const needWrite = (todo.missing || []).length > 0 || (todo.drifted || []).length > 0;
-        if (cur && cur.status === 'active' && cur.worldBook && needWrite) {
-            try {
-                cur.entryVersion = (cur.entryVersion || 1) + 1;
-                const r = await upsertEventEntry(
-                    cur.worldBook,
-                    buildEntryContent(cur),
-                    `${ENTRY_PREFIX}${cur.name}｜chatId=${cur.chatId}`,
-                    cur.entryUid,
-                    cur,
-                );
-                cur.entryUid = r.uid;
-                res.written = { name: cur.name, uid: String(r.uid) };
-                log(`条目修复：当前事件「${cur.name}」已写入「${cur.worldBook}」，条目 uid=${r.uid}`);
-            } catch (e) {
-                res.failed.push({ name: cur.name, reason: (e && e.message) || String(e) });
-                error(`条目修复：写入当前事件「${cur.name}」的条目失败`, e);
-            }
-        }
-
-        saveMeta();
-        return res;
+    function readWorldBookWithTimeout(name, ms) {
+        const limit = Number(ms) || 8000;
+        return new Promise((resolve, reject) => {
+            let settled = false;
+            const timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                reject(new Error(`读取超时（${Math.round(limit / 1000)} 秒未返回）`));
+            }, limit);
+            readWorldBook(name).then((d) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(d);
+            }, (e) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                reject(e);
+            });
+        });
     }
+    async function upsertSceneEntry(bookName, content, comment, existingUid, opts) {
+        const entryOpts = opts || {};
+        const entryKeys = entryOpts.key !== undefined
+            ? (Array.isArray(entryOpts.key) ? entryOpts.key : [])
+                .map(k => String(k == null ? '' : k).trim()).filter(Boolean)
+            : null;
+        const prefix = String(comment || '').startsWith(TASK_PREFIX) ? TASK_PREFIX
+            : (String(comment || '').startsWith(SCENE_PREFIX) ? SCENE_PREFIX
+                : (String(comment || '').startsWith(NPC_PREFIX) ? NPC_PREFIX : ''));
+        if (!prefix) throw new Error('场景条目的注释前缀不合法：' + comment);
+
+        return withWriteLock(async () => {
+            const data = await readWorldBook(bookName);
+            if (!data || !data.entries) throw new Error('世界书数据无效');
+
+            let uid = existingUid;
+            if (uid != null) {
+                const e = data.entries[uid];
+                if (!e || !String(e.comment || '').startsWith(prefix)) {
+                    // 记录的位置上已经不是自己那条了，当新增处理
+                    if (e) warn('场景条目记录的位置 uid=' + uid + ' 已被别的条目占用，本次按新增写入');
+                    uid = null;
+                }
+            }
+
+            let wasUpdate = false;
+            if (uid != null) {
+                const row = data.entries[uid];
+                row.content = content;
+                row.comment = comment;
+                // 任务与场景默认常驻；NPC 等调用方可用 opts 指定绿灯关键词与常驻开关。
+                row.constant = entryOpts.constant !== undefined ? !!entryOpts.constant : true;
+                if (entryKeys) row.key = entryKeys.slice();
+                wasUpdate = true;
+            } else {
+                uid = nextUid(data);
+                const row = buildEntry(uid, content, comment);
+                if (entryOpts.constant !== undefined) row.constant = !!entryOpts.constant;
+                if (entryKeys) row.key = entryKeys.slice();
+                data.entries[uid] = row;
+            }
+
+            await writeWorldBook(bookName, data);
+            log('世界书已写入「' + bookName + '」：' + (wasUpdate ? '更新' : '新增')
+                + '条目 uid=' + uid + '，正文 ' + String(content).length + ' 字');
+
+            const after = await readWorldBook(bookName);
+            if (!after.entries[uid] || String(after.entries[uid].content || '') !== String(content)) {
+                const err = new Error('世界书回读内容不一致：条目已写入，但内容与预期不符，请刷新页面核对');
+                err.uid = uid;
+                err.written = true;
+                throw err;
+            }
+            return { uid };
+        });
+    }
+    async function deleteSceneEntry(bookName, uid, expectComment) {
+        if (uid == null) return { deleted: false, reason: '没有记录条目编号' };
+        return withWriteLock(async () => {
+            const data = await readWorldBook(bookName);
+            if (!data || !data.entries) throw new Error('世界书数据无效');
+            const entry = data.entries[uid];
+            if (!entry) {
+                warn('删除场景条目 uid=' + uid + ' 时发现它已不存在');
+                return { deleted: false, reason: '条目不存在' };
+            }
+            const comment = String(entry.comment || '');
+            const mine = comment.startsWith(SCENE_PREFIX) || comment.startsWith(TASK_PREFIX)
+                || comment.startsWith(NPC_PREFIX);
+            if (!mine) {
+                error('拒绝删除 uid=' + uid + '：注释「' + comment + '」不是本扩展的场景条目');
+                throw new Error('拒绝删除：该条目不是本扩展创建的');
+            }
+            if (expectComment && comment !== String(expectComment)) {
+                error('拒绝删除 uid=' + uid + '：注释与记录不符（记录「' + expectComment + '」，实际「' + comment + '」）');
+                throw new Error('拒绝删除：世界书里这一条对不上');
+            }
+            const foreignBefore = snapshotForeignEntries(data);
+            // snapshotForeignEntries 只排除事件前缀；本函数删除的场景/任务/NPC 条目也会被拍进去，
+            // 删掉自己后它自然“消失”，不能拿它当外部条目发生变化，否则删除成功也会报校验失败。
+            foreignBefore.delete(String(uid));
+            delete data.entries[uid];
+            await writeWorldBook(bookName, data);
+            const after = await readWorldBook(bookName);
+            if (after && after.entries && after.entries[uid]) {
+                error('删除回读校验失败：uid=' + uid + ' 写入后仍然存在');
+                throw new Error('删除后回读校验失败：条目仍在世界书里，请刷新页面确认');
+            }
+            const check = verifyForeignEntriesUnchanged(foreignBefore, after);
+            if (!check.ok) {
+                error('删除后校验失败：' + check.reason);
+                throw new Error('删除后校验失败：有其他条目内容被改动');
+            }
+            log('世界书已删除场景条目 uid=' + uid);
+            return { deleted: true };
+        });
+    }
+import {
+  DEFAULT_ENTRY_ORDER,
+  ENTRY_PREFIX,
+  MAX_ENTRY_ORDER,
+  NPC_PREFIX,
+  S,
+  SCENE_PREFIX,
+  SHUJUKU_EXPORT_PREFIX,
+  TASK_PREFIX,
+  WB_HASH_LEN,
+  WB_MAX_CHARS_DEFAULT,
+  WB_MAX_CHARS_MIN,
+  WB_MAX_ENTRY_CHARS_DEFAULT,
+  WB_MAX_ENTRY_CHARS_MIN,
+  ctx,
+  debug,
+  error,
+  getMeta,
+  getSettings,
+  headers,
+  log,
+  saveMeta,
+  warn,
+} from '../core/base.js';
+import {
+  checkAbort,
+  invalidateSettingsEntries,
+} from '../core/utils.js';
+import {
+  resetJiyaoMemo,
+} from './memory.js';
+export {
+  beginWorldBookSession,
+  buildEntry,
+  buildRarityWeights,
+  charLoreKeyOf,
+  clampMaxChars,
+  clampMaxEntryChars,
+  classifyBook,
+  clearWorldBookCache,
+  collectWorldBooks,
+  commentMatchesEvent,
+  commentNameOf,
+  currentChatTag,
+  deleteEventEntry,
+  deleteEventEntryForEvent,
+  deleteEventEntryLocked,
+  deleteSceneEntry,
+  describeBookSources,
+  describeWorldBookOutcome,
+  entryFingerprint,
+  entryKeys,
+  estimateTokens,
+  eventOrderValue,
+  fillConstants,
+  fillTriggered,
+  findEventEntryUid,
+  findUnmatchedBlocks,
+  getCharacterBookName,
+  getLastWorldBookResult,
+  hashString,
+  healEntryUids,
+  isBlockedEntry,
+  isForeignManagedEntry,
+  joinEntries,
+  lastWorldBookResult,
+  listEventEntries,
+  loadWorldBookContext,
+  matchTriggeredEntry,
+  nextUid,
+  normalizeForHash,
+  pickWriteWorldBook,
+  readWorldBook,
+  readWorldBookWithTimeout,
+  readWorldInfoSettings,
+  rememberWorldBookResult,
+  shouldIncludeTriggeredEntry,
+  shouldIncludeWorldEntry,
+  snapshotForeignEntries,
+  sortTriggered,
+  technicalEntryOk,
+  textHash,
+  toWorkEntry,
+  upsertEventEntry,
+  upsertSceneEntry,
+  verifyForeignEntriesUnchanged,
+  withWriteLock,
+  worldBookCache,
+  writeChain,
+  writeWorldBook,
+};

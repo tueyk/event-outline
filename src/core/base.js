@@ -1,3 +1,25 @@
+/* 事件大纲 / 状态盘点 扩展
+ * 核心模块：常量、状态、上下文与存储。
+ */
+
+
+    const MODULE = 'event_outline';
+    const VERSION = '0.2.5';
+    const ENTRY_PREFIX = '▸事件｜';
+    // 待选事件最多留几个：生成不再直接写世界书，草稿得有个上限。
+    // 2026-11-10 危晓定：改成可配置，默认 5。上限放在设置页「待选上限」里。
+    // 这里只留默认值与合法区间，实际取值走 draftCap()。
+    const MAX_DRAFTS_DEFAULT = 5;
+    // 链单独计数（2026-11-09 危晓定）。一条链不管几个节点都只算 1 条，
+    // 不和单事件抢名额，否则 4 节点链会把别的待选全挤掉。
+    // 2026-11-10 起同样可配置，默认 5，两条各算各的。
+    const MAX_CHAIN_DRAFTS_DEFAULT = 5;
+    // 上限的合法区间：0 会让生成完立刻被自己挤掉，所以最小 1；上限太高没必要，封顶 20
+    const DRAFT_CAP_MIN = 1;
+    const DRAFT_CAP_MAX = 20;
+    const LOG_PREFIX = '[事件大纲]';
+    // 换行符常量：正则里的字面换行在编辑路径里容易被吃掉，统一走这个
+    const NL = String.fromCharCode(10);
     // ==================== 0. 常量 ====================
 
     const DEFAULT_SETTINGS = {
@@ -4570,3 +4592,2514 @@
     /** 引用记录里区分来源的标记 */
     const NPC_REF_SELF = 'self';
     const NPC_REF_BOOK = 'book';
+    // ==================== 1. 状态 ====================
+    // 界面的可变状态只有这一个对象（评审 B2，2026-11-02 收口）。
+    // 新增状态一律加在这里，别在文件各处分头 let——分头写过一次就散成十几处，
+    // 重绘、切对话、重连之后哪一处忘了重置都查不出来。
+    // 只放「会变」的状态；设置、解析出的常量不在这里。
+    const S = {
+        runtimeLog: [],
+        unreadErrors: 0,
+        writeChain: Promise.resolve(),
+        lastAdapterSig: null,
+        pendingRequest: null,
+        // 2026-12-08：流程中断信号。用户点「放弃等待」时置真，
+        // 各耗时步骤的检查点（checkAbort）看到它就抛错退出，
+        // 不光能停模型请求，也能停读世界书、读楼层这些不带请求的步骤。
+        abortFlow: false,
+        // abort 的来源（'user' / 'timeout'），决定界面提示怎么写
+        abortReason: '',
+        pendingConfirm: null,
+        draftPrefs: null,
+        draftGroupModes: null,
+        draftName: '',
+        busy: false,
+        // 2026-11-10 批 3 第 18 项：谁占着这个忙碌状态。
+        // 原来只有一个布尔值，任何一条流程跑完都 setBusy(false)，把别人的锁一起放了；
+        // 自动盘点和手动操作抢同一把锁时更糟：手动弹「正在盘点」时，
+        // 自动盘点跑完一句 setBusy(false) 就把提示条收掉了，而手动那次还在跑。
+        // 令牌记的是占用者标识（'gen' / 'inv' / 'inv-auto' / 'adopt' / 'close' …），
+        // 只有持有者能解锁，别人要动就被告知「正在做另一件事」。
+        busyOwner: null,
+        busyText: '处理中…',
+        busyText: '处理中…',
+        panelEl: null,
+        fabEl: null,
+        backdropEl: null,
+        fabState: { anchor: { x: 14, y: 40 }, dock: 'left' },
+        activeTab: 'gen',
+        editingDraftId: null,
+        draftEditBuf: null,
+        draftEditIssues: null,
+        pendingDraftEditDirty: false,
+        logFilter: 'all',
+        logKeyword: '',
+    logAtBottom: true,
+        autoCheckTimer: null,
+        autoRunning: false,
+        // NPC 动向更新：独立于事件盘点的自动检查与失败提示
+        npcActivityAutoTimer: null,
+        npcActivityAutoRunning: false,
+        npcActivityNotice: null,
+        // 状态页内的子页签：'event' 事件盘点 / 'npc' NPC 动向
+        statusSubTab: 'event',
+        // 2026-12-14：ownerTab 记这一轮进度是哪一页发起的，进度条只挂那一页
+        progress: { steps: [], startedAt: 0, endedAt: 0, timer: null, ownerTab: '', ownerMode: '', hostKey: '' },
+        previewDraftIds: new Set(),
+        // 和 previewDraftIds 分开：看原文不必连大纲一起展开（2026-11-04）
+        previewRawDraftIds: new Set(),
+        // 当前事件的「事件大纲」「模型原始输出」两块由按钮控制显示还是收起（2026-11-04 危晓要求）。
+        // 和待选事件一样做成开关，而不是只能靠折叠块自己点：以前原始输出藏在事件大纲下面，
+        // 想单独看原文也得先把大纲点开。默认都收着，避免一进生成页就是几百行。
+        currentShowOutline: false,
+        currentShowRaw: false,
+        // 2026-12-02（危晓）：这次请求要带的 opencode 会话 ID，由调用方在发起生成前置好。
+        // 为什么放在这里而不是逐层传参：链路是 createEvent → callModel → doCallModel → 直连/generateRaw，
+        // 中间隔着八个片段，参数一路加下去每个签名都要改；而它是一次生成的上下文，不是某个函数的入参。
+        // 用完不自动清——同一件事的一个 ID 会连续用于重试与后续节点，清早了反而会换成一个没见过的 ID。
+        // 2026-12-14 NPC 页：这一页要读到的世界书原文（长驻看板，书改了要看得见），
+        // 结构 { name, data, loading }。这是页面缓存，不是检索结果——结果在聊天存档里。
+        npcPageBook: null,
+        // 2026-12-14 NPC 页：进度条的展开状态。
+        // 检索开始时自动展开、结束时自动折叠（危晓定）；用户手动开合后以手动为准。
+        npcProgressOpen: false,
+    };
+    // ==================== 2. 上下文 ====================
+
+    function ctx() {
+        return window.SillyTavern && window.SillyTavern.getContext
+            ? window.SillyTavern.getContext()
+            : null;
+    }
+
+    /**
+     * 扩展运行日志：内存里留一份，另在聊天元数据里存档一份，两份都最多 500 条（见 04-store.js）。
+     * 只记录本扩展自己的动作：挂载、读写世界书、适配器判定、生成与解析、
+     * 打勾变更、错误。不记录聊天内容本身，避免把剧情抄进日志。
+     * 2026-12-02（危晓）：存档那份原先只留警告与错误、单条截 500 字，现在改成所有等级都存、不截断。
+     */
+    const RUNTIME_LOG_MAX = 500;
+    let runtimeLog = S.runtimeLog; // 引用指向 S，值统一存 S
+    // 未读错误数：日志页标签上挂红点用，点进日志页就清零
+    let unreadErrors = S.unreadErrors; // 引用指向 S，值统一存 S
+
+    // 日志级别：四级都收，debug 也收（2026-12-02 危晓：存档改成全等级，内存与存档口径一致）
+    const LOG_LEVELS = ['debug', 'info', 'warn', 'error'];
+    const LOG_LEVEL_LABEL = { debug: '调试', info: '信息', warn: '警告', error: '错误' };
+
+    function debugEnabled() {
+        try {
+            const s = getSettings();
+            return !!(s && s.debug);
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function pushRuntimeLog(level, args) {
+        // 2026-12-02（危晓）：原先是「debug 且开关没开就丢」，存档改成全等级之后，
+        // 内存那份再滤一遍就等于存档里有、页面上看不到，两边对不上。改成一律收。
+        let text;
+        try {
+            text = args.map(a => {
+                if (typeof a === 'string') return a;
+                if (a instanceof Error) return a.message + (a.stack ? '\n' + a.stack.split('\n')[1] : '');
+                try { return JSON.stringify(a); } catch (e) { return String(a); }
+            }).join(' ');
+        } catch (e) {
+            text = String(args[0]);
+        }
+        // 只到秒：同一条警告在内存与存档里各有一份，两边都有秒才比得出先来后到；
+        // 原来只到分钟（2026-12-03 危晓：日志看不出 13:42:08 先失败、13:43:11 才重试成功）。
+        const d = new Date();
+        const two = (v) => String(v).padStart(2, '0');
+        const entry = {
+            at: two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds()),
+            date: d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()),
+            level,
+            text,
+        };
+        S.runtimeLog.push(entry);
+        if (S.runtimeLog.length > RUNTIME_LOG_MAX) S.runtimeLog.splice(0, S.runtimeLog.length - RUNTIME_LOG_MAX);
+        // 2026-12-02（危晓）：所有等级的日志都另存一份进聊天元数据，刷新页面后还能翻到现场。
+        // 存档那份的保留量与单条长度由 04-store.js 的 archiveLog 管，两处各存各的。
+        try { archiveLog(level, text); } catch (e) { /* 存档没就绪不影响主流程 */ }
+
+        // 日志页不常开着，生成失败这种提示只发 toast 容易被滚走：留到下次打开面板再说。
+        // 2026-12-02 自审补的，只对错误级生效。
+        if (level === 'error') {
+            S.unreadErrors = Math.max(1, Number(S.unreadErrors) || 0);
+        }
+    }
+
+    function log(...args) {
+        pushRuntimeLog('info', args);
+        console.log(LOG_PREFIX, ...args);
+    }
+
+    function warn(...args) {
+        pushRuntimeLog('warn', args);
+        // 警告也算未读：结构缺失这类问题以前只落 warn，没人看见就等于没报
+        S.unreadErrors++;
+        console.warn(LOG_PREFIX, ...args);
+    }
+
+    function error(...args) {
+        pushRuntimeLog('error', args);
+        S.unreadErrors++;
+        console.error(LOG_PREFIX, ...args);
+    }
+
+    function debug(...args) {
+        pushRuntimeLog('debug', args);
+        if (debugEnabled()) console.debug(LOG_PREFIX, ...args);
+    }
+
+    // ==================== 2.1 opencode 会话头 ====================
+    /**
+     * 给 opencode 的请求带上会话 ID（2026-12-02 危晓）。
+     *
+     * 为什么要带：opencode 的 Go 订阅把所有会话攒在一个配额池里，服务端靠 `x-opencode-session`
+     * 认「这还是不是同一件事」。不带的话每次请求都是一个新会话，同一件事被拆成几十份记账。
+     *
+     * 2026-12-04 危晓：这几段原先单独放在 parts/03b-opencode.js，排进构建要多维护一个片段，
+     * 合回本文件。只做三件事：认出这是不是 opencode 的地址、拿到这条请求该用的会话 ID、
+     * 把它塞进请求头。会话 ID 存在聊天元数据里（见 04-store.js 的 ensureSessionMap），
+     * 粒度与生死也由那边管。只在地址命中 opencode.ai 时才动请求头，别的服务一个字节都不改。
+     */
+    const OPENCODE_HEADER = 'x-opencode-session';
+
+    /** 这个地址是不是 opencode 的接口：opencode.ai 及其子域 */
+    function isOpenCodeUrl(url) {
+        const u = String(url || '').trim();
+        if (!u) return false;
+        try {
+            const host = new URL(u).hostname.toLowerCase();
+            return host === 'opencode.ai' || host.endsWith('.opencode.ai');
+        } catch (e) {
+            // 地址不规范（缺协议头之类）就按文本判一眼，不抛错
+            return /^[a-z][a-z0-9+.-]*:\/\/([a-z0-9-]+\.)*opencode\.ai([/:?#]|$)/i.test(u);
+        }
+    }
+
+    /**
+     * 这次请求该用的会话 ID。返回空串表示不必带。
+     *
+     * 已经是空串就不动它——单事件、链节点、测试连接在调用前都会先取好（见 11-flow.js），
+     * 走到这里还是空，说明这次调用不属于任何一件事（例如连通性测试），那就原样放过。
+     */
+    function openCodeSessionFor(url) {
+        if (!isOpenCodeUrl(url)) return '';
+        const cur = String(S.openCodeSession || '').trim();
+        if (cur) return cur;
+        const made = newSessionId();
+        S.openCodeSession = made;
+        return made;
+    }
+
+    /** 往请求头里塞会话 ID。用户自己在「包含请求标头」里写了同名头就以用户的为准，不覆盖。 */
+    function applyOpenCodeHeader(headers, url) {
+        // 2026-12-04：酒馆后端按分号切自定义头（yaml 解析后 split(';')），
+        // 换行分隔在那边会被当成一个整头名，请求打出去就不是 opencode 要的形状了。
+        // 值里本来就可能带逗号或空行，这里只保留头名与值，不做引号转义。
+        mergeHeaderLines(headers);
+        const sid = openCodeSessionFor(url);
+        if (!sid) return headers;
+        const has = Object.keys(headers || {}).some(k => String(k).toLowerCase() === OPENCODE_HEADER);
+        if (has) return headers;
+        headers[OPENCODE_HEADER] = sid;
+        return headers;
+    }
+
+    /**
+     * 2026-12-04：把请求头对象的每个值里换行统一改成分号。
+     *
+     * 酒馆后端的 mergeObjectWithYaml 实为 yaml.parse，按分号切分；换行分隔的
+     * 「Authorization: Bearer x\nx-opencode-session: ses_y」会被当成一个整头名，
+     * 打出去就是 opencode 眼中的「Not Found」（它收到的不是一个合法请求头）。
+     * 这里只处理已经是字符串的值，不碰对象与数组，也不做引号转义。
+     */
+    function mergeHeaderLines(headers) {
+        if (!headers || typeof headers !== 'object') return;
+        for (const k of Object.keys(headers)) {
+            const v = headers[k];
+            if (typeof v === 'string' && /[\r\n]/.test(v)) headers[k] = v.replace(/[\r\n]+/g, '; ');
+        }
+    }
+
+    // ==================== 3. 存储 ====================
+
+    function getSettings() {
+        const context = ctx();
+        if (!context) return structuredClone(DEFAULT_SETTINGS);
+        if (!context.extensionSettings[MODULE]) {
+            context.extensionSettings[MODULE] = structuredClone(DEFAULT_SETTINGS);
+        }
+        const s = context.extensionSettings[MODULE];
+        // 补默认值（升级时新字段缺失）
+        s.apiProfiles = s.apiProfiles || structuredClone(DEFAULT_SETTINGS.apiProfiles);
+        // 至少保住「跟随酒馆主连接」这一档，否则选不到任何配置
+        if (!Array.isArray(s.apiProfiles) || !s.apiProfiles.length) {
+            s.apiProfiles = structuredClone(DEFAULT_SETTINGS.apiProfiles);
+        }
+        if (!s.apiProfiles.some(p => p && p.id === 'main')) {
+            s.apiProfiles.unshift(structuredClone(DEFAULT_SETTINGS.apiProfiles[0]));
+        }
+        // 生成需求（2026-11-30 需求 §4.39）：一律纠正成字符串，升级上来的存档没有就补空串。
+        // 同日从 wording.requirement 改成 genRequirement，旧值一次性搬过来，不静默丢。
+        if (typeof s.genRequirement !== 'string') {
+            const legacy = (s.wording && typeof s.wording === 'object') ? s.wording.requirement : '';
+            s.genRequirement = typeof legacy === 'string' ? legacy : '';
+            if (s.wording && typeof s.wording === 'object') delete s.wording;
+        }
+        // 「用酒馆里的连接」这一档已取消（2026-11-02）：留着它也选不出正确的连接源，
+        // 所以旧配置直接删掉，只写一条日志说明，不静默处理
+        const deadProfiles = s.apiProfiles.filter(p => p && p.mode === 'tavern');
+        if (deadProfiles.length) {
+            s.apiProfiles = s.apiProfiles.filter(p => !p || p.mode !== 'tavern');
+            log('已移除 ' + deadProfiles.length + ' 个「用酒馆里的连接」旧配置（'
+                + deadProfiles.map(p => p.name || p.id).join('、') + '），该方式已取消');
+        }
+        if (!s.activeProfileId || !s.apiProfiles.some(p => p && p.id === s.activeProfileId)) {
+            s.activeProfileId = 'main';
+        }
+        s.ui = Object.assign(structuredClone(DEFAULT_SETTINGS.ui), s.ui || {});
+        s.tracker = Object.assign({}, DEFAULT_SETTINGS.tracker, s.tracker || {});
+        s.retention = Object.assign({}, DEFAULT_SETTINGS.retention, s.retention || {});
+        s.memory = Object.assign({}, DEFAULT_SETTINGS.memory, s.memory || {});
+        s.npcActivity = Object.assign({}, DEFAULT_SETTINGS.npcActivity,
+            (s.npcActivity && typeof s.npcActivity === 'object') ? s.npcActivity : {});
+        // 后加的一组也要补：老对话的设置里没有这一项，
+        // 不补的话 s.worldbook 是 undefined，下面直接读 .maxChars 会抛异常
+        // （2026-11-22：llm 嵌套组合并已随「LLM 选条目」拆出一期一并删除）
+        s.worldbook = Object.assign({}, DEFAULT_SETTINGS.worldbook, s.worldbook || {});
+        if (!Array.isArray(s.worldbook.blockedEntries)) s.worldbook.blockedEntries = [];
+        s.preset = Object.assign({}, DEFAULT_SETTINGS.preset, s.preset || {});
+        return s;
+    }
+
+    function saveSettings() {
+        const context = ctx();
+        if (context && context.saveSettingsDebounced) context.saveSettingsDebounced();
+    }
+
+    function getMeta() {
+        const context = ctx();
+        if (!context) return null;
+        // 2026-11-10 修（评审原第 19 条）：存档里的这一块是外部数据，可能被手工改坏或来自老版本，
+        // 原来是「没有就建」，但存着 null、字符串、数组时会把那个值原样返回，
+        // 调用方接着 `.events` 就抛「Cannot read properties of null」——整个面板直接崩。
+        // 这里只认对象，别的类型一律重建。
+        const holder = context.chatMetadata;
+        if (!holder || typeof holder !== 'object') return null;
+        let m = holder[MODULE];
+        if (!m || typeof m !== 'object' || Array.isArray(m)) m = { version: 1, currentEventId: null, events: {} };
+        holder[MODULE] = m;
+        if (!m.events || typeof m.events !== 'object' || Array.isArray(m.events)) m.events = {};
+        // 2026-12-02：运行日志的存档标记。只有它存在才说明这份存档按新口径整体重写过一遍
+        // （原来只有警告与错误、单条截 500 字），老存档首次触发时整体清空一次再按新口径累积。
+        if (typeof m.logsSchema !== 'number' || m.logsSchema < 2) {
+            m.logsSchema = 2;
+            m.logs = [];
+        }
+        return m;
+    }
+    function saveMeta() {
+        const context = ctx();
+        if (context && context.saveMetadataDebounced) context.saveMetadataDebounced();
+    }
+
+    /**
+     * 立即存盘的 saveMeta（2026-12-03 危晓：opencode 会话号丢了）。
+     *
+     * saveMetadataDebounced 有一秒防抖，而取会话号要连着改好几个键（链名一把、链 id 一把、
+     * 搬完再存一次）。几次防抖叠成一两次整份重写，重写的内容却是最先派生、最旧的那份元数据，
+     * 后取的号跟着旧快照一起被丢掉——实测骨架的号进了存档，节点的号没了。
+     * 存盘由酒馆的 saveMetadata 负责（整份聊天重写，代价与普通存盘一样），只在取/搬会话号时用，
+     * 不替换其它地方的一秒防抖。拿不到这个入口就退回防抖，晚一点也比不存强。
+     */
+    function saveMetaNow() {
+        const context = ctx();
+        if (!context) return;
+        if (typeof context.saveMetadata === 'function') context.saveMetadata();
+        else if (typeof context.saveMetadataDebounced === 'function') context.saveMetadataDebounced();
+    }
+
+    /**
+     * 链骨架的存取（2026-11-10 危晓要）。
+     *
+     * 原来骨架只放在 S.chainDraft 这个内存变量里，刷新页面就没了，
+     * 用户在预览里改过的时间压力、基调、节点名也跟着丢，得重新生成一次才能接着做。
+     * 现在落到 chatMetadata 里，跟事件存档同一个地方——这样它天然跟着对话走，
+     * 换角色卡不会串到别人身上。
+     *
+     * 只存「当前这一个」骨架：再次生成会覆盖，不保留历史。链本身有几个节点、
+     * 节点事件生成到第几个（generated）也一并存，刷新回来能接着往下做。
+     */
+    function saveChainDraft(d) {
+        const m = getMeta();
+        if (!m) return;
+        if (!d || !d.chain) { delete m.chainDraft; saveMeta(); return; }
+        // running / 进度这类运行态不存，刷新回来一律当成没在跑
+        m.chainDraft = {
+            chain: d.chain,
+            problems: Array.isArray(d.problems) ? d.problems : [],
+            raw: String(d.raw || ''),
+            chainId: d.chainId || ('chain_' + Date.now().toString(36)),
+            generated: Array.isArray(d.generated) ? d.generated.map(x => ({
+                id: x && x.id, pos: x && x.pos,
+            })) : [],
+            // 2026-12-04 审查修：参数指纹一并存（见 loadChainDraft）
+            prefsFingerprint: String(d.prefsFingerprint || ''),
+            savedAt: new Date().toISOString(),
+        };
+        saveMeta();
+    }
+
+    /** 读回存着的链骨架；没有就返回 null */
+    function loadChainDraft() {
+        const m = getMeta();
+        const saved = m && m.chainDraft;
+        if (!saved || !saved.chain) return null;
+        return {
+            chain: saved.chain,
+            problems: Array.isArray(saved.problems) ? saved.problems : [],
+            raw: String(saved.raw || ''),
+            rawOpen: false,
+            chainId: saved.chainId || ('chain_' + Date.now().toString(36)),
+            // 2026-12-04 审查修：参数指纹要跟着骨架一起存。不存的话刷新后读回来是空串，
+            // carry() 拿空指纹去 sessionForRun，会被当成「参数变了」当场换一个新号。
+            prefsFingerprint: String(saved.prefsFingerprint || ''),
+            // generated 里存的只有 id/pos，用的时候按 id 回查事件对象
+            generated: Array.isArray(saved.generated) ? saved.generated : [],
+            running: false,
+            cur: 0,
+        };
+    }
+
+    /** 丢掉存着的链骨架 */
+    function clearChainDraft() {
+        const m = getMeta();
+        if (!m) return;
+        delete m.chainDraft;
+        saveMeta();
+    }
+    /** 写一条存档日志（2026-12-02，当日两改）。
+     *
+     * 运行日志默认只在内存里，刷新就没了；11-30 那次解析失败事后翻不到现场，
+     * 所以另存一份进聊天元数据。只写内存那份的 pushRuntimeLog 不动它
+     * （它写完再由 pushRuntimeLog 调这里），两者各存各的。
+     *
+     * 2026-12-02 自审后改了两处：
+     *   1) 记到日期。原来只留 HH:MM:SS，跨天回看分不清是哪个上午的。
+     *   2) 不逐条存盘。一条日志就调一次 saveMeta()，防抖只有 1 秒，而 saveMetadata()
+     *      等价于整份聊天文件重写；生成失败时日志常常成串来，等于连着重写几次。
+     *      改成先进内存缓冲（ARCHIVE_LOG_MAX 条，超出丢最旧的），3 秒内攒成一次再落盘，
+     *      生成收尾时由 settleArchivedLogs() 立即落一次。
+     *
+     * 2026-12-02（危晓）：原先只存警告与错误、单条截 500 字；现在所有等级都存，
+     * 正文不截断，与内存那份同口径。
+     */
+    const ARCHIVE_LOG_MAX = 500;
+    // 正文一律存原文：截断后的日志常常刚好切掉报错末尾那半句，等于存了也没用
+    // 待落盘的存档日志（只在这个模块里用，不进 S）
+    const archivePending = [];
+    // 合并成一次写的等待时长：开发里一次生成可能出好几条日志，1 秒防抖叠上就是连着几次整份重写
+    const ARCHIVE_LOG_FLUSH_MS = 3000;
+    let archiveTimer = null;
+    // settleArchivedLogs() 执行期间置真：这期间再来的日志立即落盘，不再另排定时器
+    let archiveSettling = false;
+
+    /** 把缓冲里的存档日志并进聊天元数据。失败返回 false，缓冲不清空，下次再试 */
+    function flushArchivedLogs() {
+        if (!archivePending.length) return true;
+        const m = getMeta();
+        if (!m) return false;
+        if (!Array.isArray(m.logs)) m.logs = [];
+        for (const e of archivePending) m.logs.push(e);
+        archivePending.length = 0;
+        if (m.logs.length > ARCHIVE_LOG_MAX) m.logs.splice(0, m.logs.length - ARCHIVE_LOG_MAX);
+        // 缓冲本身也留住最近 N 条，落盘失败时不至于无限涨
+        saveMeta();
+        return true;
+    }
+
+    function archiveLog(level, text) {
+        const d = new Date();
+        const two = (v) => String(v).padStart(2, '0');
+        const entry = {
+            at: two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds()),
+            date: d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()),
+            level,
+            text: String(text == null ? '' : text),
+        };
+        archivePending.push(entry);
+        if (archivePending.length > ARCHIVE_LOG_MAX) archivePending.splice(0, archivePending.length - ARCHIVE_LOG_MAX);
+
+        // 落盘节流：同一次生成里成串的警告合并成一次写；标签页切到后台时定时器会被节流，
+        // 那时候立即写一次，免得关页面时最后几条丢在缓冲里。
+        const hidden = (typeof document !== 'undefined') && document.hidden === true;
+        if (archiveSettling) return flushArchivedLogs();
+        if (hidden) return flushArchivedLogs();
+        if (archiveTimer) return true;
+        archiveTimer = setTimeout(() => {
+            archiveTimer = null;
+            try { flushArchivedLogs(); } catch (e) { /* 存盘失败就留在缓冲里，下次写入时再试 */ }
+        }, ARCHIVE_LOG_FLUSH_MS);
+        return true;
+    }
+
+    /** 生成/盘点这类长动作收尾时调用：立刻把攒下的日志写进存档，不等定时器 */
+    function settleArchivedLogs() {
+        if (archiveTimer) { clearTimeout(archiveTimer); archiveTimer = null; }
+        if (!archivePending.length) return true;
+        archiveSettling = true;
+        let ok = true;
+        try { ok = flushArchivedLogs(); } catch (e) { ok = false; }
+        archiveSettling = false;
+        if (!ok) {
+            // 落盘失败留痕迹：否则日志页显示「有存档」，实际什么都没写进去
+            try { warn('存档日志写入失败，暂存在内存里，下次有新的日志时会再试一次'); } catch (e) { /* 日志本身也坏了就不再递归 */ }
+        }
+        return ok;
+    }
+
+    /** 日志页渲染前调用：攒着的日志当场落盘，页面上看到的与存档里的一致 */
+    function flushArchivedLogsOnView() {
+        if (!archivePending.length) return true;
+        if (archiveTimer) { clearTimeout(archiveTimer); archiveTimer = null; }
+        try { return flushArchivedLogs(); } catch (e) { return false; }
+    }
+    function getArchivedLogs() {
+        const m = getMeta();
+        return (m && Array.isArray(m.logs)) ? m.logs : [];
+    }
+
+    /**
+     * opencode 会话 ID 表（2026-12-02 危晓）。
+     *
+     * 为什么要有：opencode 的 Go 订阅把所有会话攒在一个配额池里，同一件事的请求如果每次换一个会话，
+     * 服务端就把它当成若干个新会话，账越记越乱。一件事一个 ID，它才认得出来是一回事。
+     *
+     * 粒度（2026-12-04 危晓定稿）：一件事 = 同一套参数下的同一次生成。
+     *   - 单事件：键是事件名，值里带参数指纹；名字与指纹都没变就复用号，任一变了就换新号。
+     *   - 事件链：键是链名，规则同上。
+     * 于是「参数没变就复用同一个号」在两边是一条规则，不再各写一套。
+     *
+     * 表放在聊天元数据里，跟事件、链骨架、日志并列——跟着对话走，换角色卡不会串。
+     */
+    function sessionTables(m) {
+        if (!m || typeof m !== 'object') return { byChain: {}, byEvent: {} };
+        const fix = (v) => (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
+        // 沿用旧对象：另一处拿到的引用不会因为这里重建而失效
+        if (!m.ocSessions) m.ocSessions = {};
+        m.ocSessions.byChain = fix(m.ocSessions.byChain);
+        m.ocSessions.byEvent = fix(m.ocSessions.byEvent);
+        return m.ocSessions;
+    }
+
+    /** 参数表里只有默认值的项不算「用户改过」，算指纹之前先剔掉 */
+    function isBlankPrefValue(v) {
+        if (v === undefined || v === null || v === '') return true;
+        if (Array.isArray(v)) return v.length === 0;
+        if (typeof v === 'object') return Object.keys(v).length === 0;
+        return false;
+    }
+
+    /**
+     * 参数指纹：把用户真正填过的东西按固定键序排成一行，再算一个短哈希。
+     *
+     * 三条口径（2026-12-04 危晓定）：
+     *   1. 用户能改的参数全算——事件名、类型、期望结局、走向、委托、收获、各类型专属参数；
+     *   2. 空值先剔掉，参数表后来增删一个默认空值的键，不会把已有数据的指纹改掉；
+     *   3. 空对象按空处理，链的 __chainContract 这类占位不会被当成填写。
+     * 键序固定（对象按键名排序）是为了同样的内容永远得到同样的指纹。
+     */
+    function prefsFingerprint(obj) {
+        const norm = (v) => {
+            if (Array.isArray(v)) return v.map(norm);
+            if (v && typeof v === 'object') {
+                const out = {};
+                Object.keys(v).sort().forEach((k) => {
+                    const x = norm(v[k]);
+                    if (!isBlankPrefValue(x)) out[k] = x;
+                });
+                return out;
+            }
+            return v;
+        };
+        const text = JSON.stringify(norm(obj || {}));
+        let h = 0x811c9dc5;
+        for (let i = 0; i < text.length; i++) {
+            h ^= text.charCodeAt(i);
+            h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+        }
+        return ('00000000' + h.toString(16)).slice(-8) + ':' + text.length.toString(16);
+    }
+
+    /**
+     * 按「名字 + 参数指纹」取会话 ID（2026-12-04 危晓定稿）。
+     *
+     * 名字与指纹都和上次一样就返回原来的号，任一不一样就换一个新号并覆盖记录。
+     * 返回 { sid, reused }，reused 表示这一次是不是「同一套参数下的第二次」——
+     * 提示词里那句「这是重做」就挂在这个返回值上，所以它必须由取号这一处给出，
+     * 别的地方再比一遍容易和这里算出两个结论。
+     */
+    function sessionForRun(kind, name, fingerprint) {
+        const k = String(name == null ? '' : name).trim();
+        const fp = String(fingerprint || '');
+        if (!k) return { sid: '', reused: false };
+        const m = getMeta();
+        if (!m) return { sid: '', reused: false };
+        const t = sessionTables(m);
+        const bucket = kind === 'chain' ? t.byChain : t.byEvent;
+        const rec = bucket[k];
+        let cur = '';
+        let oldFp = '';
+        if (rec && typeof rec === 'object') {
+            cur = String(rec.sid || '').trim();
+            oldFp = String(rec.fp || '');
+        } else if (typeof rec === 'string') {
+            // 旧存档里这个位置直接存的是号本身，没有指纹。按「指纹不符」处理：
+            // 宁可多换一次号，也不要把两套不同参数混进同一个会话。
+            cur = String(rec).trim();
+        }
+        if (cur && oldFp && oldFp === fp) return { sid: cur, reused: true };
+        const made = newSessionId();
+        bucket[k] = { sid: made, fp, at: new Date().toISOString() };
+        return { sid: made, reused: false };
+    }
+
+    /** 只查不建：这条链名底下记着的号（给需要搬号的地方用），没有就返回空串 */
+    function peekSessionForRun(kind, name) {
+        const k = String(name == null ? '' : name).trim();
+        if (!k) return '';
+        const m = getMeta();
+        if (!m || !m.ocSessions) return '';
+        const bucket = kind === 'chain' ? m.ocSessions.byChain : m.ocSessions.byEvent;
+        const rec = bucket && bucket[k];
+        if (!rec) return '';
+        return String((rec && typeof rec === 'object') ? (rec.sid || '') : rec).trim();
+    }
+
+    /**
+     * 现造一个会话 ID。
+     * 形状与 opencode 自己的会话 ID 一致（ses_ 加 26 位小写十六进制），
+     * 这样服务端不需要为「外部给的 ID」准备另一套格式。
+     * 没有 crypto.getRandomValues 的老环境退回 Math.random——它只用于区分会话，不用于安全。
+     */
+    function newSessionId() {
+        const bytes = new Uint8Array(13);
+        try {
+            if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(bytes);
+            else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+        } catch (e) {
+            for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+        }
+        let hex = '';
+        for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
+        return 'ses_' + hex.slice(0, 26);
+    }
+
+    /**
+     * 取（没有就建）某个键的会话 ID。
+     *
+     * 2026-12-03 改：原来建完顺手 saveMeta() —— 一秒防抖叠起来时，落盘的是「取号之前」那份
+     * 快照，刚建的号反而被冲掉（实测骨架的号在、节点的号没了）。
+     * 现在只把号写进当前这份元数据，存盘交给调用方：几次改动合成一次 saveMeta，
+     * 谁都知道这一次写完就带上了。只取号不建时，不产生任何写入。
+     */
+    function ensureSessionMap(kind, key) {
+        const k = String(key == null ? '' : key).trim();
+        if (!k) return '';
+        const m = getMeta();
+        if (!m) return '';
+        const t = sessionTables(m);
+        const bucket = kind === 'chain' ? t.byChain : t.byEvent;
+        const cur = String(bucket[k] || '').trim();
+        if (cur) return cur;
+        bucket[k] = newSessionId();
+        return bucket[k];
+    }
+
+    function getSessionMap(kind, key) {
+        const k = String(key == null ? '' : key).trim();
+        if (!k) return '';
+        const m = getMeta();
+        if (!m) return '';
+        const t = sessionTables(m);
+        return String((kind === 'chain' ? t.byChain : t.byEvent)[k] || '');
+    }
+
+    /**
+     * 删掉某个键的会话 ID。事情结束了才调这里：完结、废弃、丢弃、整条链生成完。
+     * 返回是否真的删掉了东西（界面要据此决定要不要存盘）。
+     */
+    function dropSessionMap(kind, key) {
+        const k = String(key == null ? '' : key).trim();
+        if (!k) return false;
+        const m = getMeta();
+        if (!m || !m.ocSessions) return false;
+        const bucket = kind === 'chain' ? m.ocSessions.byChain : m.ocSessions.byEvent;
+        if (!bucket || !Object.prototype.hasOwnProperty.call(bucket, k)) return false;
+        delete bucket[k];
+        saveMeta();
+        return true;
+    }
+
+    /**
+     * 清理残留条目：清掉所有找不到出处的 key。
+     * 正常走销毁路径时不会留下东西；这一层是兜底——历史保留策略、手改存档、
+     * 中途报错都可能让某个条目变成孤儿，不清就会一直留在聊天文件里。
+     * 每次生成开始时调一次。
+     *
+     * 2026-12-04 改（危晓定「参数没变就复用同一个号」）：键从事件 id、chainId 换成了
+     * 事件名与链名，判断孤儿不能再看有没有对应的事件——单事件那一栏的键本来就不是 id 了。
+     * 现在的规则是：这两栏一律保留，因为它们记录的是「上一版是用什么参数做的」，
+     * 参数不变时下次要拿它复用同一个号；清掉就等于把这件事忘掉。
+     * 真正该清的只有一处：链被丢弃时按链名删（见 12-ui.js「丢弃这条链」那段），
+     * 单事件那边的键跟着对话走，数量与用户换过的名字一样多，不会无限长。
+     */
+    function pruneSessionMaps() {
+        // 保留全部条目：这里是兜底入口，只数不删。
+        const m = getMeta();
+        if (!m || !m.ocSessions) return 0;
+        sessionTables(m);
+        return 0;
+    }
+
+    function clearArchivedLogs() {
+        const m = getMeta();
+        if (!m) return;
+        m.logs = [];
+        saveMeta();
+    }
+
+    function listEvents() {
+        const m = getMeta();
+        if (!m) return [];
+        return Object.values(m.events).map(healOutline).sort((a, b) =>
+            String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    }
+
+    /**
+     * 状态的界面文字（2026-11-27，需求 §4.33）。
+     * 以前界面与状态卡都是把 status 原样拼进去，新增状态会让用户直接看到英文。
+     * 归到一张表，界面、状态卡、对账报告三处都从这里取。
+     */
+    const STATUS_LABELS = {
+        draft: '待选',
+        active: '进行中',
+        queued: '排队中',
+        completed: '已完结',
+        abandoned: '已废弃',
+        orphaned: '条目已丢失',
+        superseded: '已被后续取代',
+    };
+    function statusLabel(status) {
+        const k = String(status || '');
+        return STATUS_LABELS[k] || k;
+    }
+
+    function getCurrentEvent() {
+        const m = getMeta();
+        if (!m || !m.currentEventId) return null;
+        return healOutline(m.events[m.currentEventId] || null);
+    }
+
+    /**
+     * 补齐事件卡上的 tracker（2026-11-27 修：盘点页崩在 triggeredNodes 上）。
+     *
+     * 根因：链节点的草稿在 11-flow.js 里创建时没有带 tracker，只有单事件草稿带了。
+     * 于是「采用一条链」之后当前事件没有 tracker，盘点页与盘点流程读它的
+     * triggeredNodes 直接抛 Cannot read properties of undefined。
+     * 这里按需补齐且不覆盖已有键——老卡、链卡都在读的时候被治好。
+     */
+    function ensureTracker(ev) {
+        if (!ev) return ev;
+        const blank = () => ({
+            triggeredNodes: [], pendingNodes: [], progress: [], refutedMisleads: [],
+            offPathBranches: [], nodeVetoed: [], autoCommitted: [], manualNotes: '',
+        });
+        const t = ev.tracker;
+        if (!t || typeof t !== 'object' || Array.isArray(t)) { ev.tracker = blank(); return ev; }
+        for (const [k, v] of Object.entries(blank())) {
+            if (Array.isArray(v)) { if (!Array.isArray(t[k])) t[k] = v; }
+            else if (typeof t[k] !== 'string') t[k] = v;
+        }
+        return ev;
+    }
+
+    /**
+     * 修复旧事件卡：早期版本的 YAML 解析器不认识 `key: |` 块标量，
+     * 解析结果只剩几个标量键，nodes / characters / paths 全丢。
+     * 原始输出一直完整保存着，这里发现结构不完整就重新解析一次。
+     */
+    function healOutline(event) {
+        if (!event) return event;
+        ensureTracker(event);
+        // 旧事件卡的偏好字段（commissionLevel 等）迁移到新结构
+        if (event.prefs) normalizePrefs(event.prefs);
+        // 2026-11-26：casualty 里的 expect（预计伤亡）改名 forecast，老数据在这里搬
+        // 2026-12-04：入口改成 normalizeOutlineFields，顺带抹掉 objectives[].gain 的编号与数值
+        if (event.outline) normalizeOutlineFields(event.outline);
+        // 质量判定规则变了（例如模型的节点正文键名是 points_to 而旧规则只认 info），
+        // 旧结论可能已经不成立，按当前规则重判一次，避免红色警示一直挂着
+        if (event.outline) event.parseQuality = checkOutlineQuality(event.outline);
+        if (!event.outlineRaw) return event;
+        const o = event.outline || {};
+        // 2026-11-05 M2 评审：M2 之后 nodes 在 structure 里，还按顶层读会恒判「坏了」。
+        //
+        // 2026-11-10 修（评审 P1-10）：原来只认 nodes，战斗、探险这些本来就没有 nodes 的类型
+        // 每次加载都被判「坏了」，白跑一遍重解析，重解析读出来的当然还是没有 nodes，于是下次继续重跑。
+        // 现在按这个类型自己的 spec 判：它要求的那些内层键里，只要有一个真的解析出了东西，
+        // 就算这卡没坏。类型认不出来时退回看有没有任何内层键，别一律判坏。
+        const looksBroken = (() => {
+            const mainType = String((o.event_type && o.event_type.primary)
+                || event.mainType || '').trim();
+            const spec = innerKeysOf(mainType);
+            const keys = spec.known && spec.required.length ? spec.required : null;
+            const inner = outlineInner(o) || {};
+            if (keys) {
+                return keys.every((k) => {
+                    const v = inner[k];
+                    if (v === undefined || v === null) return true;
+                    if (Array.isArray(v)) return v.length === 0;
+                    if (typeof v === 'string') return v.trim() === '';
+                    if (typeof v === 'object') return Object.keys(v).length === 0;
+                    return false;
+                });
+            }
+            // 类型认不出来：只要有任何一个内层键解析出了内容，就当它没坏
+            const anyFilled = Object.keys(inner).some((k) => {
+                const v = inner[k];
+                if (v === undefined || v === null) return false;
+                if (Array.isArray(v)) return v.length > 0;
+                if (typeof v === 'string') return v.trim() !== '';
+                if (typeof v === 'object') return Object.keys(v).length > 0;
+                return true;
+            });
+            return !anyFilled;
+        })();
+        if (!looksBroken) return event;
+        try {
+            const re = parseOutline(event.outlineRaw).parsed;
+            const n = innerNodesOf(re).length;
+            if (n > 0) {
+                event.outline = re;
+                event.parseQuality = checkOutlineQuality(re);
+                log(`事件「${event.name}」的大纲已按新解析器重建：${n} 个信息节点`);
+            }
+        } catch (e) {
+            warn(`事件「${event.name}」的大纲重建失败：${e && e.message || e}`);
+        }
+        return event;
+    }
+    function normalizePrefs(prefs) {
+        if (!prefs || typeof prefs !== 'object') return prefs;
+        if (!prefs.difficultyLevel && prefs.commissionLevel) {
+            const old = String(prefs.commissionLevel).trim();
+            prefs.difficultyLevel = LEGACY_LEVEL_MAP[old] || old || PREF_AUTO_NEW;
+            debug(`偏好迁移：旧字段 commissionLevel「${old}」-> difficultyLevel「${prefs.difficultyLevel}」`);
+        }
+        // 旧的「根据委托等级自行设定」文案统一换成新说法
+        // 2026-11-15：参数按类型分表后，迁移要扫所有类型表（同一个 key 在每张表里都有一份）
+        for (const g of prefsAllDefs()) {
+            const v = prefs[g.key];
+            if (typeof v === 'string' && v.indexOf('委托等级') >= 0) {
+                prefs[g.key] = v.replace(/委托等级/g, '难度等级');
+            }
+        }
+        // 容错率/失败后果/超时后果改过文案，按下标逐字段迁移。
+        // 不能全局替换：「高/中/低」在致死性里同样合法，混淆会改错值
+        const subMap = {
+            tolerance: { '高': '高（可多次试错）', '中': '中（两次）', '低': '低（一次即定局）' },
+            failureConsequence: { '不可逆的惨重损失': '无法挽回的损失' },
+            timeoutConsequence: { '角色死亡或不可逆损失': '局势不可逆转' },
+        };
+        for (const [k, m] of Object.entries(subMap)) {
+            const v = prefs[k];
+            if (typeof v === 'string' && m[v]) {
+                debug(`偏好迁移：${k}「${v}」-> 「${m[v]}」`);
+                prefs[k] = m[v];
+            }
+        }
+        return prefs;
+    }
+    const EVENT_MAIN_TYPES = [
+        '案件推理', '谈判交涉', '探险探索', '生存危机',
+        '社交博弈', '战斗冲突', '日常杂务', '禁忌秘辛',
+        'NSFW',
+        // 三期 M17–M20（2026-11-13）：补齐定稿规划的十三类专用类型。
+        '追捕搜索', '灾难事故', '政治程序', '经营周期',
+        // M6（2026-11-06）：第十四项「其他」，兜底用。定稿 1L/1U：
+        // 不默认、不参与判定树自动匹配，只有十三个专用类型都不贴时由用户主动选。
+        // 放在列表末尾是为了让下拉框的顺序稳定，不动前面十三个的位置。
+        '其他',
+    ];
+    function exitStateOf(outline) {
+        const v = outline && outline.exit_state;
+        if (!v || typeof v !== 'object') return null;
+        const out = {
+            resolved: String(v.resolved || '').trim(),
+            leftover: String(v.leftover || '').trim(),
+            carry: String(v.carry || '').trim(),
+        };
+        return (out.resolved || out.leftover || out.carry) ? out : null;
+    }
+    function parseSimpleYaml(text) {
+        const rawLines = String(text || '').replace(/\r/g, '').split('\n');
+        // 撞名的键收集在这里，解析完挂在返回对象上（不可枚举，不影响遍历与序列化）
+        const duplicateKeys = [];
+
+        // 去注释：只有引号外、且前面是空白或行首的 # 才算注释
+        const stripComment = (s) => {
+            let inSingle = false;
+            let inDouble = false;
+            let out = '';
+            for (let i = 0; i < s.length; i++) {
+                const ch = s[i];
+                if (ch === '\\' && inDouble) { out += ch + (s[i + 1] || ''); i++; continue; }
+                if (ch === '"' && !inSingle) inDouble = !inDouble;
+                else if (ch === "'" && !inDouble) inSingle = !inSingle;
+                else if (ch === '#' && !inSingle && !inDouble) {
+                    if (i === 0 || /\s/.test(s[i - 1])) return out;
+                }
+                out += ch;
+            }
+            return out;
+        };
+
+        const unquote = (v) => {
+            let t = String(v).trim();
+            if (t.length >= 2 &&
+                ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'")))) {
+                t = t.slice(1, -1);
+            }
+            if (t === 'true') return true;
+            if (t === 'false') return false;
+            if (t === 'null' || t === '~' || t === '') return null;
+            if (/^-?\d+$/.test(t)) return Number(t);
+            if (/^-?\d+\.\d+$/.test(t)) return Number(t);
+            // 行内数组 [1, 2, 3]
+            if (t.startsWith('[') && t.endsWith(']')) {
+                const inner = t.slice(1, -1).trim();
+                if (!inner) return [];
+                return inner.split(',').map(x => unquote(x.trim()));
+            }
+            return t;
+        };
+
+        // 键值切分：半角冒号与全角冒号都认（P1-11）。
+        // 模型偶尔把分隔符写成「事件名：甲」，原来只找半角冒号，整行被跳过、最终解析成空对象，
+        // 界面只报「外层键缺失」，根本看不出是写法没认。全角冒号后面允许没有空格。
+        // 返回 null 表示这行不是键值行；否则给 {key, value}，value 已去掉首尾空白。
+        const splitKeyValue = (text) => {
+            const s = String(text || '');
+            let idx = -1;
+            let sepLen = 1;
+            for (let i = 0; i < s.length; i++) {
+                const ch = s[i];
+                if (ch === ':') { idx = i; sepLen = 1; break; }
+                if (ch === '：') { idx = i; sepLen = 1; break; }
+            }
+            if (idx <= 0) return null;
+            const key = s.slice(0, idx).trim();
+            if (!key) return null;
+            return { key, value: s.slice(idx + sepLen).trim() };
+        };
+
+        // 预扫描要分两段做，因为块标量（| 或 >）的正文在语义上是纯文本：
+        // 里面的空行、以 # 开头的行都是内容，不是格式。
+        // 原来的写法是先对所有行统一去注释、丢空行，之后再去找块标量区间——
+        // 那时候正文已经被改成一行行了，保护等于没做（那段的注释说「要原样保留」，代码里没接）。
+        // 现在先按原始行划出块标量区间，区间内原样收进 lines，区间外才走去注释与丢空行。
+        const lines = [];
+
+        // 块标量标记：| 或 >，可带 +/- 与数字
+        const isBlockMarkerText = (v) => /^[|>][+-]?\d*$/.test(String(v || '').trim());
+        // 一行是否是「键: |」或「键: >」这类块标量头（也认全角冒号）
+        const blockHeaderOf = (rawText) => {
+            const kv = splitKeyValue(rawText);
+            if (!kv) return null;
+            return isBlockMarkerText(kv.value) ? kv.value : null;
+        };
+
+        // 第一遍：逐行扫描，遇到块标量头就把后续所有比它更深的原始行原样收进来
+        let scanIdx = 0;
+        while (scanIdx < rawLines.length) {
+            const raw = rawLines[scanIdx];
+            const s = stripComment(raw);
+            if (!s.trim()) { scanIdx++; continue; }
+            const trimmed = s.trim();
+            if (trimmed === '---' || trimmed === '...') { scanIdx++; continue; }
+
+            const lineIndent = s.length - s.trimStart().length;
+            lines.push({ indent: lineIndent, text: trimmed });
+
+            // 这一行是块标量头吗？用去注释后的文本判断，避免把正文里的 # 当成注释处理
+            const marker = blockHeaderOf(trimmed);
+            scanIdx++;
+            if (!marker) continue;
+
+            // 块标量正文：后续所有缩进比头部更深的原始行，原样收（不去注释、不丢空行）
+            // 空行的缩进不能瞎定：它要跟正文行一致，否则去公共缩进时会被算成最小缩进，
+            // 结果是正文每行都被多切掉一截（真机上表现为整段前面多一个空格）。
+            // 所以空行先存着，等遇到第一个真实正文行、拿到它的缩进后再补上。
+            let pendingBlank = 0;
+            while (scanIdx < rawLines.length) {
+                const bodyRaw = rawLines[scanIdx];
+                if (!bodyRaw.trim()) {
+                    pendingBlank++;
+                    scanIdx++;
+                    continue;
+                }
+                const bodyIndent = bodyRaw.length - bodyRaw.trimStart().length;
+                if (bodyIndent <= lineIndent) break;
+                // 正文开始，把攒着的空行按这个缩进补进去
+                while (pendingBlank > 0) {
+                    lines.push({ indent: bodyIndent, text: '' });
+                    pendingBlank--;
+                }
+                lines.push({ indent: bodyIndent, text: bodyRaw.trim() });
+                scanIdx++;
+            }
+            // 去掉正文尾部多余的空行占位
+            while (lines.length && lines[lines.length - 1].text === '' && lines[lines.length - 1].indent > lineIndent) {
+                lines.pop();
+            }
+        }
+
+        // 找某层第一个真实子节点类型，决定容器是 map 还是 list
+        let pos = 0;
+
+        /**
+         * 读取块标量正文：从当前 pos 起，把所有缩进大于 baseIndent 的行原样取出。
+         * 去掉公共缩进，| 保留换行、> 折成空格。
+         */
+        function readBlockScalar(baseIndent, marker) {
+            const buffer = [];
+            while (pos < lines.length && lines[pos].indent > baseIndent) {
+                buffer.push(lines[pos]);
+                pos++;
+            }
+            if (!buffer.length) return '';
+            const minIndent = Math.min.apply(null, buffer.map(l => l.indent));
+            const texts = buffer.map(l => ' '.repeat(Math.max(0, l.indent - minIndent)) + l.text);
+            if (marker.startsWith('>')) {
+                return texts.join(' ').replace(/\s+/g, ' ').trim();
+            }
+            return texts.join('\n').replace(/\s+$/, '');
+        }
+
+        /** 值是否为块标量标记 */
+        const isBlockMarker = (v) => /^[|>][+-]?\d*$/.test(String(v || '').trim());
+
+        function parseBlock(parentIndent) {
+            // 窥探首个有效子行的缩进与形态
+            if (pos >= lines.length) return null;
+            const first = lines[pos];
+            if (first.indent <= parentIndent) return null;
+
+            const childIndent = first.indent;
+            const isList = first.text === '-' || first.text.startsWith('- ');
+
+            if (isList) {
+                const arr = [];
+                while (pos < lines.length && lines[pos].indent === childIndent
+                    && (lines[pos].text === '-' || lines[pos].text.startsWith('- '))) {
+                    const line = lines[pos];
+                    const content = line.text === '-' ? '' : line.text.slice(2).trim();
+
+                    if (!content) {
+                        // "-" 单独一行，子结构在下一层
+                        pos++;
+                        const child = parseBlock(childIndent);
+                        arr.push(child === null ? null : child);
+                        continue;
+                    }
+
+                    // "- key: value" 形式，属于对象列表项（半角全角冒号都认）
+                    const kvSplit = splitKeyValue(content);
+                    const looksLikeKv = kvSplit !== null && !content.startsWith('"') && !content.startsWith("'");
+
+                    if (looksLikeKv) {
+                        const itemObj = {};
+                        const key = kvSplit.key;
+                        const valStr = kvSplit.value;
+                        pos++;
+                        if (valStr === '') {
+                            const child = parseBlock(childIndent);
+                            itemObj[key] = child === null ? null : child;
+                        } else if (isBlockMarker(valStr)) {
+                            itemObj[key] = readBlockScalar(childIndent, String(valStr).trim());
+                        } else {
+                            itemObj[key] = unquote(valStr);
+                        }
+                        // 后续同缩进（childIndent+2 起）的同级键并入本对象
+                        while (pos < lines.length && lines[pos].indent > childIndent
+                            && !(lines[pos].text === '-' || lines[pos].text.startsWith('- '))) {
+                            const sub = lines[pos];
+                            const subKv = splitKeyValue(sub.text);
+                            if (!subKv) { pos++; continue; }
+                            const k2 = subKv.key;
+                            const v2 = subKv.value;
+                            const subIndent = sub.indent;
+                            pos++;
+                            if (v2 === '') {
+                                const child = parseBlock(subIndent);
+                                itemObj[k2] = child === null ? null : child;
+                            } else if (isBlockMarker(v2)) {
+                                itemObj[k2] = readBlockScalar(subIndent, String(v2).trim());
+                            } else {
+                                itemObj[k2] = unquote(v2);
+                            }
+                        }
+                        arr.push(itemObj);
+                    } else {
+                        arr.push(unquote(content));
+                        pos++;
+                    }
+                }
+                return arr;
+            }
+
+            const obj = {};
+            while (pos < lines.length && lines[pos].indent === childIndent
+                && !(lines[pos].text === '-' || lines[pos].text.startsWith('- '))) {
+                const line = lines[pos];
+                const mapKv = splitKeyValue(line.text);
+                if (!mapKv) { pos++; continue; }
+                const key = mapKv.key;
+                const valStr = mapKv.value;
+                pos++;
+                let value;
+                if (valStr === '') {
+                    const child = parseBlock(childIndent);
+                    value = child === null ? null : child;
+                } else if (isBlockMarker(valStr)) {
+                    value = readBlockScalar(childIndent, String(valStr).trim());
+                } else {
+                    value = unquote(valStr);
+                }
+
+                // 同名键（2026-11-10 修）：模型偶尔把同一个键写两遍，例如两段 nodes。
+                // 原来的做法是后一段直接盖掉前一段，前一段静默消失——用户只看到节点少了一半，
+                // 界面不会报任何错，查起来无从下手。
+                // 现在两段都留：数组与数组首尾接起来，其它情况把两段都收进数组（内容一个字不丢），
+                // 同时把撞名的键记下来，由上层带进提示让用户看见。
+                if (Object.prototype.hasOwnProperty.call(obj, key)) {
+                    const prev = obj[key];
+                    if (Array.isArray(prev) && Array.isArray(value)) {
+                        obj[key] = prev.concat(value);
+                    } else if (Array.isArray(prev)) {
+                        obj[key] = prev.concat([value]);
+                    } else {
+                        obj[key] = [prev, value];
+                    }
+                    duplicateKeys.push(key);
+                } else {
+                    obj[key] = value;
+                }
+            }
+            return obj;
+        }
+
+        const root = parseBlock(-1);
+        const out = root === null ? {} : root;
+        // 撞名信息挂在返回对象上：不可枚举，JSON.stringify 与 Object.keys 都看不到，
+        // 老调用方行为不变；需要的地方用 parseSimpleYaml.duplicatesOf() 读。
+        if (duplicateKeys.length && out && typeof out === 'object') {
+            try {
+                Object.defineProperty(out, '__duplicateKeys', {
+                    value: duplicateKeys.slice(),
+                    enumerable: false,
+                    configurable: true,
+                    writable: true,
+                });
+            } catch (e) { /* 极端情况下挂不上就算了，不影响解析结果 */ }
+        }
+        return out;
+    }
+    function stripZeroWidth(v) {
+        if (typeof v === 'string') {
+            return v.replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g, '');
+        }
+        if (Array.isArray(v)) return v.map(stripZeroWidth);
+        if (v && typeof v === 'object') {
+            const o = {};
+            for (const k of Object.keys(v)) {
+                // 2026-11-23 真机：模型把字段名写成 mo\u200br\u200ba\u200ble（morale 中间插零宽空格）。
+                // 只洗值的话，展示层会原样显示成「moire」这种看着像打错字的东西。
+                o[stripZeroWidth(k)] = stripZeroWidth(v[k]);
+            }
+            return o;
+        }
+        return v;
+    }
+    function parseOutline(raw, opts) {
+        const block = extractCodeBlock(raw, 'yaml') || extractCodeBlock(raw) || raw;
+        // 2026-11-06 真机：模型有时把「推进路径/最少信息节点/参与角色」写在 YAML 块外面。
+        // 那部分占全文近两成，只取 fence 内等于把它们全丢了。这里留一份尾巴给补丁解析。
+        const tailText = (() => {
+            const s = String(raw || '');
+            const a = s.indexOf('```');
+            if (a < 0) return '';
+            const b = s.indexOf('```', a + 3);
+            return b < 0 ? '' : s.slice(b + 3);
+        })();
+        // 模型时不时把个别键写成中文（step 是英文、内容/风险 是中文），
+        // 这里统一规范化成英文，后面所有代码只面对一套键名，不用到处写 p['内容'] 兼容
+        //
+        // 2026-11-10（批 2 同名键那条补完）：撞名的键要在规范化之前取走。
+        // 撞名信息挂在解析结果的不可枚举属性上，normalizeOutline 会造新对象，
+        // 一过这一手就没了——原来定义好的 parseSimpleYaml.duplicatesOf 全文零调用，
+        // 「两段 nodes 拼起来不丢内容」是做到了，但用户永远看不到「模型写重复了」。
+        // 方案要求的是「要么合并，要么解析时就报错提示」，所以这里必须接上。
+        const rawParsed = parseSimpleYaml(block);
+        const dupKeys = (parseSimpleYaml.duplicatesOf ? parseSimpleYaml.duplicatesOf(rawParsed) : []);
+        const parsed = patchFromOutsideFence(normalizeOutline(rawParsed, opts), tailText);
+        // 撞名的键稍后并进 quality.warnings（quality 在下面几行才算出来）
+        const hasYaml = !!extractCodeBlock(raw, 'yaml');
+        // 2026-11-05 M2 评审：nodes 在 structure 里，按顶层读会恒为 0，
+        // 下面那句 error「没有解析出任何信息节点」每次生成都会误报。
+        const nodeCount = innerNodesOf(parsed).length;
+        const keys = Object.keys(parsed || {});
+        const quality = checkOutlineQuality(parsed);
+        // 2026-12-02（危晓）：原先那条只报警的检出也一并删除，提示词里不再提，以后真再犯再想别的办法。
+        // 撞名的键进结构检查的 warnings（2026-11-10 批 2 补完）：
+        // 详情页那条警示会说清是哪个键被写了两次，而不是只让用户看到「节点少了一半」却不知道原因。
+        if (dupKeys.length) {
+            quality.warnings = (quality.warnings || []).concat(
+                dupKeys.map(k => `模型把键「${k}」写了不止一次，两段内容已合并保留，请核对是否重复或冲突`));
+        }
+
+        debug(`大纲解析：原文 ${String(raw || '').length} 字，YAML 块${hasYaml ? '命中' : '未命中（整段兜底）'}，`
+            + `顶层键 ${keys.length} 个：${keys.join('、') || '无'}，节点 ${nodeCount} 个`);
+        if (dupKeys.length) {
+            warn(`大纲里有键被写了不止一次：${dupKeys.join('、')}。两段内容已合并保留，请在详情页核对是否重复`);
+        }
+        if (hasYaml) {
+            log(`大纲解析成功：节点 ${nodeCount} 个，顶层键 ${keys.length} 个`);
+        } else {
+            warn(`大纲解析：模型没有返回 yaml 代码块，已将整段回复按 YAML 兜底解析，节点 ${nodeCount} 个`);
+        }
+
+        // 结构缺陷逐条报出：以前这里只报「没有节点」一句，键整块丢失不吭声，出了问题查不出来
+        if (quality.missing.length) {
+            warn(`大纲结构缺失：${quality.missing.join('；')}。通常意味着模型未按格式输出，或解析器无法识别该写法`);
+        }
+        // 2026-11-16（赫尔墨斯审查 P3）：十四类里只有案件推理用 nodes，
+        // 其余类型 nodeCount 恒为 0，原来每次都打一条 error，日志里全是噪音，
+        // 真出问题时反而看不见。改成：该类型本来就没有 nodes 的，降级成 debug；
+        // 只有「这一类型应该有节点却一个都没有」才算错。
+        if (!nodeCount) {
+            const mt = String((parsed && parsed.event_type && parsed.event_type.primary) || '').trim();
+            const nodesType = !mt || /案件|推理/.test(mt);
+            if (nodesType) {
+                error('未解析出任何信息节点，本次生成的事件卡将无法跟踪进度。'
+                    + `原始输出前 200 字：${String(raw || '').slice(0, 200)}`);
+            } else {
+                debug(`本类型（${mt}）不使用信息节点，进度按该类型自己的字段走，nodeCount=0 属正常`);
+            }
+        }
+        if (quality.ok) {
+            log(`大纲完整性检查通过：${quality.summary}`);
+        } else {
+            error(`大纲完整性检查未通过：${quality.summary}`);
+        }
+        return { parsed: parsed || {}, raw: String(raw || ''), fromFallback: !hasYaml, quality };
+    }
+    function checkOutlineQuality(parsed) {
+        return checkOutlineQualityFor(parsed, null);
+    }
+    const OUTLINE_MAX_STAGES = 3;
+    const OUTLINE_STAGE_KEYS = ['type', 'goal', 'entry', 'exit', 'optional', 'avoid_condition', 'fields'];
+    function checkOutlineStages(outline) {
+        const warnings = [];
+        const raw = innerField(outline, 'phases');
+        if (raw === undefined || raw === null) return { warnings, count: 0 };
+        if (!Array.isArray(raw)) {
+            warnings.push('阶段数组（phases）不是列表');
+            return { warnings, count: 0 };
+        }
+        const count = raw.length;
+        if (!count) return { warnings, count: 0 };
+
+        // 超过 3 段说明这个事件太大：定稿要求拆成事件链，不该硬塞进一个事件
+        if (count > OUTLINE_MAX_STAGES) {
+            warnings.push(`阶段数组有 ${count} 段，超过上限 ${OUTLINE_MAX_STAGES} 段`
+                + '（事件太大，应当拆成事件链，而不是塞进一个事件的阶段）');
+        }
+
+        raw.forEach((st, i) => {
+            const n = i + 1;
+            if (!st || typeof st !== 'object') {
+                warnings.push(`第 ${n} 段不是对象`);
+                return;
+            }
+            // entry / exit 是定稿里的硬要求：一段没有入口和出口，就说不清这一段从哪开始到哪结束
+            if (!String(st.entry == null ? '' : st.entry).trim()) {
+                warnings.push(`第 ${n} 段没写入场（entry）`);
+            }
+            if (!String(st.exit == null ? '' : st.exit).trim()) {
+                warnings.push(`第 ${n} 段没写退场（exit）`);
+            }
+            // optional 为 true 表示这一段可以跳过，那就要说清「什么情况下才跳过」
+            const isOptional = st.optional === true || String(st.optional).toLowerCase() === 'true'
+                || st.optional === '是' || st.optional === '可跳过';
+            if (isOptional && !String(st.avoid_condition == null ? '' : st.avoid_condition).trim()) {
+                warnings.push(`第 ${n} 段标为可跳过，但没写避开条件（avoid_condition）`);
+            }
+        });
+
+        return { warnings, count };
+    }
+    function specFieldMayBeEmpty(mainType, field) {
+        const spec = OUTLINE_SPEC_BY_TYPE[resolveSkeletonType(String(mainType || '').trim())];
+        const meta = spec && spec.required && spec.required[field];
+        return !!(meta && meta.mayBeEmpty);
+    }
+    function missingInnerFields(mainType, outline, emptyByParam) {
+        const keys = (innerKeysOf(mainType) || {}).required || [];
+        // 空值判断在这里自己写一份，不借用 checkOutlineQualityFor 里的局部 isEmpty——
+        // 这个函数要能独立被调用（测试直接抽它就够），不能依赖调用方的闭包。
+        const blank = v => v == null || v === '' || (Array.isArray(v) && !v.length);
+        const out = [];
+        for (const k of keys) {
+            if (specFieldMayBeEmpty(mainType, k)) continue;
+            if (emptyByParam && emptyByParam.has && emptyByParam.has(k)) continue;
+            if (blank(innerField(outline, k))) out.push(k);
+        }
+        return out;
+    }
+    function checkOutlineQualityFor(parsed, mainTypeHint, emptyByParam) {
+        const o = parsed || {};
+        const missing = [];    // 外层：硬校验，缺了就失败
+        const warnings = [];   // 内层：软校验，缺了只提示
+
+        // 主类型：优先用调用方给的（用户选的那个），其次读输出里的 event_type.primary。
+        // 两边都拿不到时不回落到案件——那会让「模型没写类型」看起来像「模型漏了案件字段」，
+        // 报出一堆 core_truth / nodes 的提示，把人往错的方向指。这种情况只留空，
+        // 由外层那条「event_type.primary 是空的」去报，内层就不查了。
+        const typeNode = o.event_type;
+        const typeFromOutput = (typeNode && typeof typeNode === 'object')
+            ? String(typeNode.primary || '').trim() : '';
+        const mainType = String(mainTypeHint || '').trim() || typeFromOutput || '';
+
+        // ---------- 外层：硬校验 ----------
+        const isEmpty = v => v == null || v === ''
+            || (Array.isArray(v) && !v.length)
+            || (typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length);
+
+        // 内层取值先定义，外层检查 structure 时要用它：
+        // 内层字段只从 structure 里取，不回落顶层——老事件（扁平形状）的内层读不出来，
+        // 这是 2026-11-05 定死的口径：不做兼容、不做兜底、不做只读降级。
+        const structRaw = o.structure;
+        const struct = (structRaw && typeof structRaw === 'object' && !Array.isArray(structRaw))
+            ? structRaw : {};
+
+        for (const k of OUTLINE_OUTER_REQUIRED) {
+            if (isEmpty(o[k])) missing.push(`外层键 ${k} 缺失或为空`);
+        }
+        // 2026-11-05 危晓裁定：旧事件兼容性不考虑，这里原来有一段「顶层出现了内层键就
+        // 当作 structure 已经在（只是扁的）」的豁免，已删除。老形状现在如实判缺 structure。
+        // 事件类型还要求 primary 具体写了东西，光有一个空对象不算
+        if (o.event_type && typeof o.event_type === 'object' && !String(typeNode.primary || '').trim()) {
+            missing.push('事件类型（event_type.primary）是空的');
+        }
+
+        // ---------- 顶层自造键（2026-11-23 真机）----------
+        // 实测模型会在八个外层键之外自己加东西，例如 `【大纲外】曲径: …` 这种，
+        // 而原来的检查只查「structure 里有没有多出来的键」，顶层多出来的一律不管，
+        // 于是日志里照样写着「完整性检查通过」。这类键读不到、也不该进提示词，报一声让他知道。
+        {
+            const known = new Set(OUTLINE_OUTER_KEYS.concat(['structure']));
+            // 2026-12-02（危晓）：键名白名单。模型会自造键名顶替该写的键——
+            // 11-30 真机把骨架那行注释抄成了 danger_placeholder_note_discard_… 这种
+            // 一百多字符的 snake_case，写进 danger 段之后就没再往下写，整份大纲缺一半。
+            // 只报警不够（照样存成草稿），所以按形状直接判硬伤：
+            //   · 带 placeholder / note_ / unused / discard / replace 这类脚手架词的；
+            //   · 长度 25 个字符以上、且下划线不少于 3 个的。
+            // 判据从严是为了不误伤 shift_lead 这种正常键名——真误伤了也是判不合格、可以重试，
+            // 比把一份半截大纲当成能用的强。
+            const isStrayKey = k => {
+                const s = String(k || '').trim();
+                if (!s) return false;
+                if (/placeholder|scaffold|unused|discard|mirror_kv/i.test(s)) return true;
+                if (s.length >= 25 && (s.match(/_/g) || []).length >= 3) return true;
+                return false;
+            };
+            const strayKeys = Object.keys(o).filter(isStrayKey);
+            const extra = Object.keys(o).filter(k => !known.has(k) && !isStrayKey(k));
+            // 2026-12-02 危晓：提示语不要口语化，也不能带「多半」这类猜测口气，直说结论。
+            if (extra.length) {
+                warnings.push(`大纲里有不认识的顶层键：${extra.map(k => k.replace(/^【|】$/g, '')).join('、')}`
+                    + '（模型自行添加的键，扩展不会读取，内容不会生效）');
+            }
+            if (strayKeys.length) {
+                // 2026-12-02 危晓：提示语不要口语化，也不暴露内部排查用语；本体只给用户看，键名进日志。
+                missing.push('大纲格式不完整：部分字段未写出（疑似生成中途中断），请重新生成');
+                if (typeof warn === 'function') {
+                    warn('大纲里有自造键名：'
+                        + strayKeys.map(k => k.slice(0, 40) + (k.length > 40 ? '…' : '')).join('、'));
+                }
+            }
+        }
+
+        // ---------- 走向 endings（2026-11-23，需求 §4.1）----------
+        // endings 是可选外层键：不写等于单结局（老行为），这里一个字都不报。
+        // 写了就按走向的规矩查——条数、when/result 必填、死局理由、常见程度取值，
+        // 这些直接进 missing（判不合格），软提示进 warnings。
+        //
+        // 「填了事件目的却没有一条标 expect」这条，这里放宽成「有走向就必须有一条标 expect」：
+        // 本函数拿不到 prefs（goal 在那里），而 checkOutlineQuality 也被存档重算复用过。
+        // 没填 goal 时模型照样要给一条「顺利达成」并标 expect（需求 §3.4 规则 2），
+        // 所以这个判据对两种情况都成立，不必为此改签名。
+        if (o.endings != null) {
+            // 上限这里不查：本函数拿不到 prefs，分不清用户选的是「四条」还是「开放」，
+            // 查上限会把「开放」模式下合理的 6 条误判成错。下限（至少 3 条）照查。
+            const r = checkEndings(o.endings, '走向', { open: true });
+            for (const e of r.errors) missing.push(e);
+            for (const w of r.warns) warnings.push(w);
+            // 2026-12-07 危晓：expect 字段撤掉，「走向里有没有标 expect」这条校验一并删除。
+            // 期望结局由位置决定（第一条），不再需要模型标记。
+        }
+
+        // ---------- 内层：按主类型的软校验 ----------
+        // 2026-11-05 M2 评审：这里原来自己写了一份「structure 优先、顶层兜底」，
+        // 与 buildStateCard 那份各写一遍。收成 innerField/innerNodesOf 一份，免得日后两边漂移。
+        const innerVal = k => innerField(o, k);
+        const nodesRaw = innerVal('nodes');
+        const nodes = Array.isArray(nodesRaw) ? nodesRaw : null;
+
+        const innerSpec = innerKeysOf(mainType);
+        if (!mainType) {
+            // 类型压根没写出来。外层那条「event_type.primary 是空的」已经报了，
+            // 这里不再追着内层说「骨架没做」，否则同一件事报两遍、还指向错的方向。
+        } else if (!innerSpec.known) {
+            // 当前实现下这条分支不可达：任何非空主类型都会解析到内置类型或「其他」，
+            // 后者恒有内层键（innerKeysOf 对「其他」返回 known:true）。保留它仅作防御，
+            // 万一将来有类型缺 spec，这里报出来而不是拿别的类型字段硬套。
+            warnings.push(`主类型「${mainType}」的内层骨架还没做，本次不校验内层结构`);
+        // ---------- 键名白名单（2026-12-02，危晓）----------
+        // 顶层那一段只防「结构里自造顶层键」，模型在内层同样会自己编键名——
+        // 11-30 真机把骨架那一行说明抄成了 danger_placeholder_note_discard_… 这种
+        // 一百多字符的 snake_case，写完就停，forbidden / structure 全缺。
+        // 判据是与顶层同一套形状：脚手架词，或「长 snake_case」。从严是为了不误伤
+        // shift_lead 这种正常键名——真误伤了也只是判不合格、可以重试，
+        // 比把一份半截大纲当成能用的强。
+        // 位置在「内层」校验之前，mainType 未知也照扫：structure 是任何类型都有的。
+        {
+            const where = [];
+            const walk = (node, path, depth) => {
+                if (!node || typeof node !== 'object' || depth > 3) return;
+                if (Array.isArray(node)) {
+                    node.forEach((el, i) => walk(el, `${path}[${i + 1}]`, depth + 1));
+                    return;
+                }
+                for (const k of Object.keys(node)) {
+                    const s = String(k || '');
+                    if (/placeholder|scaffold|unused|discard/i.test(s)
+                        || (s.length >= 25 && (s.match(/_/g) || []).length >= 3)) {
+                        where.push(`${path}.${k}`.replace(/^\./, ''));
+                        continue;
+                    }
+                    walk(node[k], `${path}.${k}`.replace(/^\./, ''), depth + 1);
+                }
+            };
+            walk(structRaw, 'structure', 1);
+            if (where.length) {
+                missing.push(`structure 里有模型自造的说明性键名：${where.slice(0, 3).map(w => w.slice(0, 40)).join('、')}`
+                    + '（这不是本类型该有的字段，重试一次）');
+            }
+        }
+
+        } else {
+            for (const k of missingInnerFields(mainType, o, emptyByParam)) {
+                warnings.push(`内层字段 ${k} 缺失或为空（主类型「${mainType}」该有）`);
+            }
+
+            // M6.2（2026-11-07）：必需性之外，再按 spec 声明的 kind 查取值。
+            // 以前这类检查散在各处手写（比如战斗的 objectives 有没有 fail），
+            // 现在统一问 kindValueProblems：枚举取值不合法、整数超范围、列表条目数不够，都由它报。
+            // 空值不在这里管——上面那条必需性检查已经报过了，不重复。
+            const spec = specOfType(mainType);
+            if (spec) {
+                for (const grp of ['required', 'optional']) {
+                    for (const [k, meta] of Object.entries(spec[grp] || {})) {
+                        const v = innerVal(k);
+                        if (isEmpty(v)) continue;
+                        for (const p of kindValueProblems(meta, v, `内层字段 ${k}`)) warnings.push(p);
+                        // M6.4（2026-11-07）：map 的子键检查——多余子键、缺必需子键、子键形态不对。
+                        // 以前 keys 只是一串名字，写了没人读，于是「该有哪几个子键」全靠提示词，
+                        // 模型漏了也没人发现。
+                        // 2026-12-03（危晓）：多出来的子键分两种。
+                        // 一种是模型自己编的键名（shift_lead 这种），照旧只提示、不拦——
+                        // 那种多半是无害的补充信息，拦了反而让一份能用的大纲白扔。
+                        // 另一种是把别的块写进了这一块：12-02 真机把 endings 整段塞进了
+                        // structure.terrain，terrain 变成五个子键、顶层 endings 全是空壳，
+                        // 而原来的写法只记一条警告，草稿照样收下。这类是结构被拆坏了，
+                        // 程序按顶层块去读是读不到的，所以提到 missing 里判不合格，让他重试。
+                        const strayBlocks = [];
+                        for (const raw of mapKeyProblems(meta, v, `内层字段 ${k}`)) {
+                            const where = misplacedBlockOf(raw);
+                            if (where) strayBlocks.push(`${k} 里写进了 ${where}`);
+                            else warnings.push(raw);
+                        }
+                        if (strayBlocks.length) {
+                            missing.push(`外层块被写进了 ${strayBlocks.join('、')}`
+                                + '（这一块只该有本类型的字段，别的块要写在外层）');
+                        }
+
+                        // 列表元素里的子键也按各自 kind 查（如 nodes[].type 的枚举）
+                        if (meta && meta.item && Array.isArray(v)) {
+                            v.forEach((el, i) => {
+                                if (!el || typeof el !== 'object') return;
+                                for (const [ik, im] of Object.entries(meta.item)) {
+                                    const iv = el[ik];
+                                    const absent = iv == null || (typeof iv === 'string' && !iv.trim());
+                                    if (absent) {
+                                        // 2026-11-15（第零步）：条目上标了 required 的字段缺失要报。
+                                        // 以前列表条目只查「有值的形态对不对」，缺字段一声不响，
+                                        // NSFW 每段的 dialogue 就这样被模型静默跳过。
+                                        if (im && im.required) warnings.push(`第 ${i + 1} 条缺 ${ik}`);
+                                        continue;
+                                    }
+                                    for (const p of kindValueProblems(im, iv, `第 ${i + 1} 条的 ${ik}`)) {
+                                        warnings.push(p);
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2026-12-07（危晓）：战前准备整个撤掉，原先「五项要么都写、要么整块不写」的校验一并删除。
+        // 战斗事件不再要求输出 preparation，也不假定玩家准备过什么。
+        if (mainType === '战斗冲突') {
+            // enemy_forces 里混进非敌人（2026-11-06 真机）。
+            // 模型找不到第三个敌人时，会把「夜里的岔道与浅沟」这种地形塞进来，
+            // level 和 morale 填「不适用」凑够四项——界面上一眼看上去是三条敌人编制，
+            // 实际有一条不是敌人，算「敌我态势」时会把它当战斗力算进去。
+            // 只警告不判失败：判断「这算不算敌人」有模糊地带（比如陷阱阵、有主的地雷区），
+            // 让用户自己看一眼比让程序硬判更靠谱。
+            const efRaw = innerVal('enemy_forces');
+            const efList = Array.isArray(efRaw) ? efRaw
+                : (efRaw && typeof efRaw === 'object' ? Object.values(efRaw) : []);
+            const suspect = [];
+            for (const e of efList) {
+                if (!e || typeof e !== 'object') continue;
+                const na = ['strength', 'level', 'tactic', 'morale'].some(k => {
+                    const v = e[k];
+                    if (typeof v !== 'string') return false;
+                    // 「不适用」「无」「-」「—」这类都算没填实话
+                    return /^(不适用|无|没有|-|—)$/.test(v.trim());
+                });
+                if (na) suspect.push(String(e.name || '(未命名)'));
+            }
+            if (suspect.length) {
+                warnings.push(`敌方编制里「${suspect.join('、')}」的字段填了「不适用」之类，`
+                    + '疑似把地形、天气当成了敌人：这两类应写进 terrain，enemy_forces 只放会主动对抗的东西');
+            }
+
+            // 2026-12-01（骨架合成一套）：其余可选块同样「出现即齐全」。
+            // 第二套示例删掉之后，这些块只剩主套里的一行签名，模型只写一个子键就交上来
+            // 不会有任何提示；整块不写仍不算错（遭遇战没有援军、不撤退都很正常）。
+            // 2026-12-08 危晓：撤退只剩 route，伤亡只剩 note；对应的「出现即齐全」表一并收窄，
+            // 否则模型照旧骨架多写了 condition / cost / forecast 不会被指出来。
+            const optBlocks = [
+                ['reinforcements', ['wave', 'arrive', 'size'], '援军'],
+                ['retreat', ['route'], '撤退'],
+                ['casualty', ['note'], '伤亡'],
+            ];
+            for (const [key, subs, blkLabel] of optBlocks) {
+                const raw = innerVal(key);
+                const rows = (Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? [raw] : []))
+                    .filter(x => x && typeof x === 'object');
+                for (const item of rows) {
+                    const lack = subs.filter(k => {
+                        const v = item[k];
+                        return v == null || (typeof v === 'string' && !v.trim());
+                    });
+                    if (lack.length && lack.length < subs.length) {
+                        warnings.push(`${blkLabel}写了 ${subs.length - lack.length} 项，`
+                            + `缺 ${lack.map(k => labelOf(k)).join('、')}；这几项要么都写、要么整块不写`);
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 谈判的中间人（2026-12-01 骨架合成一套）：有第三方递话才写，写了就三项齐全；
+        // 两方直接谈时整段不写，不算错。
+        if (mainType === '谈判交涉') {
+            const im = innerVal('intermediaries');
+            const rows = (Array.isArray(im) ? im : (im && typeof im === 'object' ? [im] : []))
+                .filter(x => x && typeof x === 'object');
+            for (const item of rows) {
+                const subs = ['name', 'stance', 'can_do'];
+                const lack = subs.filter(k => {
+                    const v = item[k];
+                    return v == null || (typeof v === 'string' && !v.trim());
+                });
+                if (lack.length && lack.length < subs.length) {
+                    warnings.push(`中间人写了 ${subs.length - lack.length} 项，`
+                        + `缺 ${lack.map(k => labelOf(k)).join('、')}；三项要么都写、要么整块不写`);
+                    break;
+                }
+            }
+        }
+
+        // 案件特有的几条细查，只在主类型是案件时做
+        if (mainType === '案件推理') {
+            if (!nodes) warnings.push('信息节点（nodes）缺失或不是列表');
+            else if (!nodes.length) warnings.push('信息节点（nodes）是空列表');
+            else {
+                const badId = nodes.filter(n => nodeId(n) == null);
+                if (badId.length) warnings.push(`${badId.length} 个节点没有编号`);
+                const noInfo = nodes.filter(n => !nodeText(n));
+                if (noInfo.length) warnings.push(`${noInfo.length} 个节点没有内容`);
+            }
+
+            // suspects（2026-11-05 M2）：定稿 §5 要求每个嫌疑人有动机/不在场/谎言三件事。
+            // 缺了照样只警告不判失败——案件也可能一个嫌疑人都不列，那是设计选择不是错误。
+            const suspects = innerVal('suspects');
+            if (suspects && typeof suspects === 'object') {
+                const list = Array.isArray(suspects) ? suspects : Object.values(suspects).flat();
+                const people = list.filter(x => x && typeof x === 'object');
+                for (const p of people) {
+                    const who = String(p.name || '（未命名）');
+                    if (!p.motive) warnings.push(`嫌疑人「${who}」没写动机（motive）`);
+                    if (!p.alibi) warnings.push(`嫌疑人「${who}」没写不在场（alibi）`);
+                    if (!p.lie) warnings.push(`嫌疑人「${who}」没写谎言（lie）`);
+                }
+            }
+        }
+
+        // 2026-11-05 M4：阶段数组的校验并进来。
+        // 放在最后，前面的内层警告顺序不变（已有一批断言按顺序取第一条）。
+        const stageCheck = checkOutlineStages(o);
+        // M6.6 / M6.3（2026-11-06）：跨层撞键与引用完整性。
+        // 放在阶段检查之后，保持既有警告的顺序不变（一批断言按顺序取第一条）。
+        if (mainType) {
+            for (const w of crossLayerKeyWarnings(o, mainType)) warnings.push(w);
+            for (const w of refIntegrityWarnings(o, mainType)) warnings.push(w);
+        }
+        for (const w of stageCheck.warnings) warnings.push(w);
+
+        const minNodes = innerVal('min_nodes_for_deduction');
+        const chars = innerVal('characters');
+        const nodeN = nodes ? nodes.length : 0;
+        const charN = (chars && typeof chars === 'object')
+            ? Object.values(chars).reduce((a, v) => a + (Array.isArray(v) ? v.length : 0), 0) : 0;
+        // 「内层待补」只数内层的，不把阶段数组的问题算进去——那是另一回事，
+        // 混在一起会让「内层待补 3 项」看不出到底是骨架缺字段还是阶段写错了。
+        const innerWarnN = warnings.length - stageCheck.warnings.length;
+        // 摘要按类型说（2026-11-06）：原来一律写「节点 N 个、角色 N 人、推理必需节点 N 个」，
+        // 战斗事件没这三样，打出来就是「节点 0 个、角色 0 人、推理必需节点 0 个」三条噪声，
+        // 看着像大纲缺东西，实际是这句话问错了类型。战斗改说目标与准备状况。
+        const outerN = OUTLINE_OUTER_KEYS.filter(k => o[k] !== undefined).length;
+        const topN = Object.keys(o).length;
+        let mid = `节点 ${nodeN} 个、角色 ${charN} 人、`
+            + `推理必需节点 ${Array.isArray(minNodes) ? minNodes.length : 0} 个`;
+        if (mainType === '战斗冲突') {
+            const objsN = (() => { const v = innerField(o, 'objectives'); return Array.isArray(v) ? v.length : 0; })();
+            mid = `战斗目标 ${objsN} 个`;
+        } else if (!nodeN && !charN && !(Array.isArray(minNodes) && minNodes.length)) {
+            // 既无节点也无角色：不是案件，就别报案件的三项计数
+            mid = '';
+        }
+        const summary = `主类型「${mainType || '未写'}」、外层键 ${outerN} 个、`
+            + (mid ? mid + '、' : '')
+            + `顶层键 ${topN} 个`
+            + (stageCheck.count ? `、阶段 ${stageCheck.count} 段` : '')
+            + (innerWarnN ? `、内层待补 ${innerWarnN} 项` : '');
+
+        // 字段名漂移检查：prompt 里给了固定骨架，模型偶尔仍会自造键。
+        // 这里不算失败（渲染层有容错，还能显示），但要在日志里点出来，
+        // 否则容错名单越加越多，没人知道模型到底有没有照规矩写
+        const drift = [];
+        const pick = (obj, keys) => keys.find(k => obj && obj[k] != null && obj[k] !== '');
+        const sampleChar = (() => {
+            if (!chars || typeof chars !== 'object') return null;
+            for (const list of Object.values(chars)) {
+                if (Array.isArray(list) && list.length) return list[0];
+            }
+            return null;
+        })();
+        if (sampleChar && !pick(sampleChar, ['name'])) {
+            drift.push('角色名未使用 name 字段');
+        }
+        const sampleNode = nodes && nodes.length ? nodes[0] : null;
+        if (sampleNode && !pick(sampleNode, ['info'])) drift.push('节点内容未使用 info 字段');
+        const pathsArr = Array.isArray(innerVal('paths')) ? innerVal('paths') : [];
+        const samplePath = pathsArr.find(p => p && typeof p === 'object') || null;
+        if (samplePath && !pick(samplePath, ['route'])) drift.push('路径正文未使用 route 字段');
+        if (samplePath && !pick(samplePath, ['must'])) drift.push('必经标记未使用 must 字段');
+
+        return { ok: missing.length === 0, missing, warnings, summary, drift, mainType };
+    }
+    function npcActivityEnabled() {
+        try {
+            const s = getSettings();
+            return !!(s && s.npcActivity && s.npcActivity.enabled === true);
+        } catch (e) {
+            return false;
+        }
+    }
+    function headers() {
+        const context = ctx();
+        return context && context.getRequestHeaders ? context.getRequestHeaders() : {};
+    }
+    function extractCodeBlock(text, lang) {
+        const src = String(text || '');
+        if (lang) {
+            const re = new RegExp('```' + lang + '\\s*([\\s\\S]*?)```', 'i');
+            const m = src.match(re);
+            if (m) return m[1].trim();
+        }
+        const m = src.match(/```\s*([\s\S]*?)```/);
+        return m ? m[1].trim() : null;
+    }
+    function normalizeOutline(parsed, opts) {
+        if (!parsed || typeof parsed !== 'object') return parsed;
+        // 2026-11-15：先清零宽字符，再做键名规范化——否则类型字符串带着看不见的字符
+        parsed = stripZeroWidth(parsed);
+        // 角色立场那几个键下面是数组，数组元素各自规范化
+        const r = normalizeKeys(parsed, null);
+        if (r.renamed || r.lost.length) {
+            debug(`大纲键名规范化：改掉中文键 ${r.renamed} 个`
+                + (r.lost.length ? `，同名冲突合并 ${r.lost.length} 个（${r.lost.join('、')}）` : ''));
+        }
+        const hoisted = hoistOuterFromStructure(r.obj);
+        // 2026-11-26 需求 4.32（验收第 3 条）：委托开关关着时，产物与改动前逐字一致。
+        // 模型偶尔会自己写 contract——它写在外层会被上面的 hoist 留下，写进 structure 会被搬上来，
+        // 两种都在这里一并剥掉。开着时不动。
+        // 只在「刚生成完」这条路径上剥（调用方显式传 stripContract: true）。
+        // 2026-11-26 自审修：normalizeOutline 还被三处复用——读旧事件 heal、编辑原文保存、编辑预览，
+        // 那三处若也跟着剥，用户把一个带委托的旧事件重新解析一次、而此刻开关恰好关着，
+        // 已存的 contract 就被静默删掉了。
+        // 该不该剥由调用方按场景给：单事件看 contractOn、链节点看 __chainContractOn。
+        // 不传就退回 contractOnNow()（两个开关任一开着都算开），只给没有场景信息的入口兜底。
+        const onNow = (opts && typeof opts.contractOn === 'boolean') ? opts.contractOn : contractOnNow();
+        if (opts && opts.stripContract === true && !onNow) stripContractOf(hoisted);
+        return hoisted;
+    }
+    function patchFromOutsideFence(outline, tailText) {
+        const o = (outline && typeof outline === 'object') ? outline : null;
+        const text = String(tailText || '');
+        if (!o || !text.trim()) return outline;
+        if (!o.structure || typeof o.structure !== 'object') return outline;
+
+        // 按【标题】切段。注意两种写法都要吃：
+        //   「【推进路径】\n- 必经：…」  标题独占一行
+        //   「【推进所需最少信息节点编号】：1, 2, 5」  标题后面同一行就跟内容
+        const segs = {};
+        const lines2 = text.split('\n');
+        let curKey = null;
+        let buf = [];
+        const flush = () => {
+            if (curKey) segs[curKey] = (segs[curKey] || '') + buf.join('\n');
+            buf = [];
+        };
+        for (const line of lines2) {
+            const hm = line.match(/^\s*【([^】]{1,30})】\s*(.*)$/);
+            if (hm) {
+                flush();
+                curKey = hm[1].trim();
+                // 标题后面同一行还有内容时，当成这一段的第一行
+                if (hm[2] && hm[2].replace(/[:：\s]/g, '')) buf.push(hm[2]);
+            } else if (curKey) {
+                buf.push(line);
+            }
+        }
+        flush();
+
+        const bullets = (s) => String(s || '').split('\n')
+            .map(l => l.replace(/^\s*-\s*/, '').trim())
+            .filter(l => l && !/^[（(]/.test(l));
+
+        // 1. 推进所需最少信息节点编号 → structure.min_nodes_for_deduction
+        const minKey = Object.keys(segs).find(k => k.includes('最少') && k.includes('节点'));
+        if (minKey && !o.structure.min_nodes_for_deduction) {
+            const nums = (segs[minKey].match(/\d+/g) || []).map(Number);
+            if (nums.length) {
+                o.structure.min_nodes_for_deduction = nums;
+                debug(`fence 外补回最少信息节点：${nums.join('、')}`);
+            }
+        }
+
+        // 2. 参与角色 → structure.characters
+        const charKey = Object.keys(segs).find(k => k.includes('参与角色') || k.includes('角色'));
+        if (charKey && !o.structure.characters) {
+            const chars = {};
+            let cur = null;
+            for (const line of String(segs[charKey]).split('\n')) {
+                const indent = (line.match(/^\s*/) || [''])[0].length;
+                const t = line.replace(/^\s*-\s*/, '').trim();
+                if (!t) continue;
+                // 顶格（缩进少）是立场名，如「助力者：」「阻碍者：」
+                if (indent <= 2 && /[:：]\s*$/.test(t) && !t.match(/^[（(]/)) {
+                    const grp = t.replace(/[:：]\s*$/, '').trim();
+                    // 2026-11-06 真机：模型输出里「助力者」的「助」字坏了（U+FFFD），
+                    // 变成「��力者」。所以「助」写成可选：去掉这个字也认。
+                    const clean = grp.replace(/\uFFFD/g, '');
+                    cur = /力者|帮助|协助/.test(clean) && !/阻碍|阻挠/.test(clean) ? 'helpers'
+                        : /阻碍|阻挠/.test(clean) ? 'obstructers'
+                            : /知情|关键/.test(clean) ? 'informants'
+                                : /幕后/.test(clean) ? 'behind_scenes' : null;
+                    if (cur) chars[cur] = chars[cur] || [];
+                    continue;
+                }
+                if (!cur) continue;
+                // 「姓名（说明）」拆成 name 与说明。说明里可能还有括号，
+                // 所以先找第一个左括号，再配到最后一个右括号，而不是非贪婪匹配到第一个右括号。
+                const l = t.indexOf('（') >= 0 ? t.indexOf('（') : t.indexOf('(');
+                let item;
+                if (l > 0) {
+                    const closeCh = t[l] === '（' ? '）' : ')';
+                    const r2 = t.lastIndexOf(closeCh);
+                    item = r2 > l
+                        ? { name: t.slice(0, l).trim(), note: t.slice(l + 1, r2).trim() }
+                        : { name: t };
+                } else {
+                    item = { name: t };
+                }
+                if (item.name) chars[cur].push(item);
+            }
+            if (Object.keys(chars).length) {
+                o.structure.characters = chars;
+                const n = Object.values(chars).reduce((a, b) => a + b.length, 0);
+                debug(`fence 外补回参与角色：${n} 人，分组 ${Object.keys(chars).join('、')}`);
+            }
+        }
+
+        // 3. 推进路径 → structure.paths（只在完全没解析出 paths 时补）
+        const pathKey = Object.keys(segs).find(k => k.includes('推进路径') || k.includes('路径'));
+        if (pathKey && !(o.structure.paths && o.structure.paths.length)) {
+            const lines = bullets(segs[pathKey]);
+            const must = [];
+            const skip = [];
+            const risk = [];
+            for (const l of lines) {
+                const nums = (l.match(/\d+/g) || []).map(Number);
+                if (!nums.length) { risk.push(l); continue; }
+                if (/必经/.test(l)) must.push(...nums);
+                else if (/可跳过|跳过/.test(l)) skip.push(...nums);
+                else risk.push(l);
+            }
+            // 补成 paths 数组而不是另开一个键：面板、世界书、盘点提示词读的都是 paths，
+            // 另开的键没人渲染，补回来也看不见。
+            // 每号节点一步，must 与 risk 的文字并进 route/fail——这几行本来就是
+            // 「哪些必经、哪些可跳过、失败什么后果」，与 paths 的字段语义对得上。
+            //
+            // 失败后果那几行是整场的描述，不属于某一个节点。原样抄给每一步，
+            // 面板上就是同一段长文字重复 8 遍，比丢掉还难看。所以只挂在最后一步上，
+            // 并写明这是整体说明。
+            const riskText = risk.length
+                ? risk.join('；').replace(/；+$/, '')
+                : '';
+            const numsAll = [];
+            for (const n of must.concat(skip)) if (!numsAll.includes(n)) numsAll.push(n);
+            numsAll.sort((a, b) => a - b);
+            if (numsAll.length) {
+                o.structure.paths = numsAll.map((n, i) => ({
+                    step: i + 1,
+                    node: n,
+                    route: must.includes(n) ? '必经' : '可跳过',
+                    // 整体失败说明只在最后一步给一次
+                    ...(riskText && i === numsAll.length - 1
+                        ? { fail: `（整体失败后果）${riskText}` } : {}),
+                    source: '大纲块外补充',
+                }));
+                debug(`fence 外补回推进路径：${numsAll.length} 步，`
+                    + `必经 ${must.length} 个、可跳过 ${skip.length} 个`);
+            } else if (risk.length) {
+                // 一个节点号都没有时没法结成步进，退回到一段原文备注
+                o.structure.paths = [{ step: 1, route: riskText, source: '大纲块外补充' }];
+                debug('fence 外补回推进路径：无节点号，按整段备注保留');
+            }
+        }
+        return o;
+    }
+    const PREF_AUTO_NEW = '根据当前情况自行设定';
+    const LEGACY_LEVEL_MAP = {
+        '村中琐事': '日常琐事',
+        '城镇委托': '小麻烦',
+        '王国要务': '重大危机',
+        '禁忌事件': '生死关头',
+    };
+    const SUB_AUTO = '__eo_sub_auto__';
+    function pd(key, label, desc, options, group, noAuto) {
+        const item = { key, label, desc, options: noAuto ? options.slice() : [SUB_AUTO].concat(options) };
+        if (group) item.group = group;
+        return item;
+    }
+    function prefsAllDefs() {
+        const seen = new Set();
+        const out = [];
+        for (const arr of Object.values(PREF_GROUPS_BY_TYPE)) {
+            for (const g of arr) {
+                if (seen.has(g.key)) continue;
+                seen.add(g.key);
+                out.push(g);
+            }
+        }
+        return out;
+    }
+    const PREF_GROUPS_BY_TYPE = {
+        // ---------- 案件推理（16 项：11 通用 + 5 专属） ----------
+        案件推理: [
+            pd('castScale', '参与者规模', '这次案子牵扯多少人。人多线多，但每个角色的戏份会被摊薄', ['少数（主角加 1-2 人）', '适中（3-5 人）', '庞大（6 人以上或牵扯势力）']),
+            pd('pacingStructure', '破案节奏', '案子怎么往前走。单点突破最快收束，并行多线最能撑开篇幅', ['单点突破（找到关键即结束）', '多层递进（逐层揭开）', '并行多线（几条线索交替）']),
+            pd('linkPrevious', '与前事关联', '是否接续之前的剧情线索。承接能把旧伏笔再用起来，但要求前面的铺垫还在', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
+            pd('nodeCount', '节点数量', '信息节点大致几个。数量多推理更绵密，但盘点时要逐个勾选，负担也更大', ['少（4-6 个）', '中（7-9 个）', '多（10-14 个）']),
+            pd('clueSufficiency', '线索充足度', '给你的线索够不够。稀缺意味着要靠推理和追问补齐，充足则是关键信息摆在明面上', ['充足', '够用', '稀缺'], '推理难度'),
+            pd('misleadingStrength', '误导强度', '有多少信息是故意误导你的。强度越高，越容易出现看似合理但方向错的线索', ['无', '轻度', '中度', '重度'], '推理难度'),
+            pd('hiddenSegments', '隐藏环节', '有多少环节不主动告诉你，需要你自己想到', ['无', '1 个', '2 个', '需玩家自行提出关键假设'], '推理难度'),
+            pd('infoPresentation', '信息呈现', '信息以什么方式呈现。直给是明说，间接要你自己串，隐晦则藏在细节里', ['直给', '间接', '隐晦'], '推理难度'),
+            pd('lethality', '致死性', '只表示致命风险大小，具体后果看「失败后果」，两项不要叠加理解', ['无', '低', '中', '高'], '危险程度'),
+            pd('failureConsequence', '失败后果', '失误一次要付出什么代价，按严重程度递增', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
+            pd('tolerance', '容错率', '允许犯几次错，与后果轻重无关；同一个后果可以给多次机会，也可以一次就废', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
+            pd('threatSource', '威胁来源', '危险从哪来。多重叠加时环境、人和时间会同时施压', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
+            pd('timePressure', '倒计时', '玩家知不知道这件事必须在某个时间点前做完。与紧迫感无关，紧迫感看下面的「时长」', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
+            pd('timeDuration', '时长', '事件的紧迫感：节奏是宽松还是步步紧逼。与有没有期限无关，期限看上面的「倒计时」', ['宽松', '适中', '紧张'], '时间压力'),
+            pd('timeoutConsequence', '超时后果', '仅指时间耗尽时的结局，与失误造成的后果分开表述', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
+            pd('procrastinationCost', '拖延代价', '不推进案件的代价。持续损耗是慢慢变糟，阶段性恶化则过一阵会明显坏一截', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
+        ],
+
+        // ---------- 战斗冲突（16 项：11 通用 + 5 专属） ----------
+        战斗冲突: [
+            pd('castScale', '参战规模', '双方各出多少人。人多阵线乱，但能撑住正面；人少只能靠地形与算计', ['少数（小队）', '适中（二三十人）', '庞大（成建制）']),
+            pd('pacingStructure', '战斗节奏', '这一仗怎么打完。速决是一击定胜负，拉锯是反复争夺', ['速决（一次交锋定局）', '拉锯（反复争夺）', '多段推进（打打停停）']),
+            pd('linkPrevious', '与前事关联', '是否接续之前的仇怨与部署。承接能把旧账一起算', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
+            pd('encounterKind', '遭遇情形', '这一仗是怎么起的。有预兆时双方都有周旋余地，正面遇上时势均力敌，突然袭击与埋伏时先手在动手那一方', ['有预兆（先有动静或有人通风报信）', '正面遇上（双方都看见了对方）', '突然袭击（一方不知情，被打上门）', '埋伏（一方特意设的套）']),
+            pd('enemyStrength', '敌方强度', '对手的整体分量，对应骨架里的敌方编制。悬殊意味着正面对抗必败，要靠地形与计谋', ['弱（乌合之众）', '均势（旗鼓相当）', '强（压制我方）', '悬殊（正面必败）'], '战斗要素'),
+            pd('terrainComplexity', '地形复杂度', '战场有多难走，对应骨架里的地形。越复杂，掩体、高差、卡口越多，越吃判断', ['开阔（少掩体）', '一般（有掩体有通途）', '复杂（处处卡口）', '极复杂（几乎无路）'], '战斗要素'),
+            pd('reinforcementChance', '增援概率', '打到中途会不会来新的对手（敌方增援），对应骨架里的增援波次。概率越高，越要留后手、速战速决', ['无增援', '低（可能来一波）', '中（较可能来一波）', '高（源源不断）'], '战斗要素'),
+            pd('retreatTolerance', '撤退容错', '想撤的时候撤不撤得掉，对应骨架里的撤退条件。容错低意味着一次走错就没退路', ['随时可退', '需付代价才退得掉', '难以脱身', '只能死战'], '战斗要素'),
+            pd('lethality', '致死性', '只表示丢命的可能性大小，具体后果看「失败后果」，两项不要叠加理解', ['无', '低', '中', '高'], '危险程度'),
+            pd('failureConsequence', '失败后果', '打输了要付出什么代价，按严重程度递增', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
+            pd('tolerance', '容错率', '允许几次战术失误。一次即定局意味着没有第二次调整机会', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
+            pd('threatSource', '威胁来源', '危险从哪来。多重叠加时敌军、地形与时间会同时施压。野兽、魔物这类会主动对抗的东西属于「敌对角色」，只有地形、天气、黑暗这类不会追人的才算「环境」', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
+            pd('timePressure', '倒计时', '玩家知不知道这一仗必须在某个时间点前打完。与紧迫感无关', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
+            pd('timeDuration', '时长', '这一仗打得赶不赶。与有没有期限无关', ['宽松', '适中', '紧张'], '时间压力'),
+            pd('timeoutConsequence', '超时后果', '仅指时间耗尽时的结局，与打输的后果分开表述', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
+            pd('procrastinationCost', '拖延代价', '不当场决断的代价：拖得越久，对方准备越充分', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
+        ],
+
+        // ---------- NSFW（16 项：8 通用 + 8 成人内容参数） ----------
+        // 2026-11-27 需求 4.37 §7（危晓定）：删掉露骨程度、用词尺度、同意与边界；
+        // 「节奏曲线」与「强度上限」合并成「强度节奏」；新增「行为类型」「对话风格」；
+        // 「收尾方式」改名「结束方式」、选项拉回情绪层。隐藏三项不变（致死性、容错率、节奏结构）。
+        NSFW: [
+            pd('castScale', '参与者规模', '这一场几个人。人数直接影响骨架里 participants 写几行', ['两人', '三人', '四人以上']),
+            pd('linkPrevious', '与前事关联', '是否接续之前的关系与人情账', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
+            pd('failureConsequence', '失败后果', '这一场没走成会留下什么：尴尬、疏远、还是彻底翻脸', ['仅损失机会', '关系倒退', '关系破裂', '无法挽回的损失'], '危险程度'),
+            pd('threatSource', '威胁来源', '这一场的张力从哪来：各自没说出口的顾虑、时间、被打断的风险', ['环境', '对方的态度', '时间', '自身顾虑', '多重叠加'], '危险程度'),
+            pd('timePressure', '倒计时', '有没有一个硬时点（天亮、有人回来、宴会结束）', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
+            pd('timeDuration', '时长', '这一场铺多久：一段、一夜、还是连着几天', ['宽松', '适中', '紧张'], '时间压力'),
+            pd('timeoutConsequence', '超时后果', '时间耗尽时会怎样：各走各的、装作没发生、还是摊牌', ['无', '机会错过', '关系停在原地', '局势不可逆转'], '时间压力'),
+            pd('procrastinationCost', '拖延代价', '拖一段的代价：话越说越少，机会越来越窄', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
+            pd('nsfwPhases', '阶段数', '这一类按阶段推进。段数决定骨架里给几段的位置，三到五段；选「自行设定」时生成器固定按 4 段写，不会自己加减', ['3 段', '4 段', '5 段'], '成人内容参数'),
+            pd('behaviorType', '行为类型', '这一场大致做什么。粗粒度定方向；具体写什么用「＋自定义」或生成页的桥段要求，这里不列清单', ['单一场景', '以某类为主', '多类叠加'], '成人内容参数'),
+            pd('dynamics', '主导方式', '这一场谁带节奏、怎么带', ['我方主导', '对方主导', '互相争夺', '强制', '服从', '调教'], '成人内容参数'),
+            pd('intensityPace', '强度节奏', '整场怎么推进，强度走到哪儿', ['缓慢升温', '直接开干', '多次高潮', '持续高强度', '间歇折磨', '中途中断或松弛回落'], '成人内容参数'),
+            pd('dialogStyle', '对话风格', '这一场说不说话、说什么。选「无对话」时对白那一栏写沉默里的声音', ['无对话', '喘息呻吟', '轻声求欢', '脏话命令', '羞辱崇拜'], '成人内容参数'),
+            pd('tone', '情绪基调', '这一场的情绪底色，决定 phases.state 与 pacing 的写法', ['温柔亲密', '激烈', '挑逗玩味', '压抑克制', '支配服从'], '成人内容参数'),
+            pd('privacy', '场景私密性', '完全私密没人会来，半公开可能被听见，随时可能被打断则要写清打断的代价', ['完全私密', '半公开', '随时可能被打断'], '成人内容参数'),
+            pd('ending', '结束方式', '结束后留下什么，不写具体动作——动作走「＋自定义」或桥段要求', ['余韵', '疏离', '悬念', '失控收场'], '成人内容参数'),
+        ],
+
+        // ---------- 谈判交涉（14 项：11 通用 + 3 专属） ----------
+        谈判交涉: [
+            pd('castScale', '桌上的人', '这次谈判有几个人在场。人多嘴杂，但也能互相牵制', ['双方各一人', '三人', '五人以上']),
+            pd('pacingStructure', '谈判节奏', '谈怎么走。一轮定音是最快收束，多轮试探则能反复拉扯', ['一轮定音', '逐轮试探', '多头并谈']),
+            pd('linkPrevious', '与前事关联', '是否接续之前结下的恩怨与承诺', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
+            pd('leverageGap', '筹码差距', '谁手里的牌更硬。势均力敌谈得最久，一边倒则容易直接压服', ['势均力敌', '我方占优', '对方占优', '一边倒'], '谈判要素'),
+            pd('roundCount', '谈判轮数', '谈几个来回。轮数直接决定骨架里 rounds 写几行【硬】；「1 轮」是一句话谈崩或直接掀桌', ['1 轮', '2 轮', '3 轮', '4-5 轮'], '谈判要素'),
+            pd('thirdParty', '第三方', '有没有第四个人在场：调停人能降温，搅局者会让局面更乱', ['无', '有调停人', '有搅局者'], '谈判要素'),
+            pd('lethality', '致死性', '谈崩了会不会闹出人命', ['无', '低', '中', '高'], '危险程度'),
+            pd('failureConsequence', '失败后果', '谈崩要付出什么代价', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
+            pd('tolerance', '容错率', '允许说错几次话。一次即定局意味着每句都要掂量', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
+            pd('threatSource', '威胁来源', '压力从哪来：对方、时间、还是身后的势力', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
+            pd('timePressure', '倒计时', '有没有一个必须谈成的时候', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
+            pd('timeDuration', '时长', '这场谈判赶不赶', ['宽松', '适中', '紧张'], '时间压力'),
+            pd('timeoutConsequence', '超时后果', '时间耗尽时的结局，与谈崩分开表述', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
+            pd('procrastinationCost', '拖延代价', '拖着不谈的代价：对方会去别处找买家', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
+        ],
+
+        // ---------- 生存危机（14 项：11 通用 + 3 专属） ----------
+        生存危机: [
+            pd('castScale', '被困的人', '这次危机里有几个人要活下来', ['少数（主角加 1-2 人）', '适中（3-5 人）', '庞大（6 人以上）']),
+            pd('pacingStructure', '求生节奏', '危机怎么推进。撑过一波就结束，还是连续几波', ['单波（撑过即脱险）', '多波递进', '并行多线（几处同时告急）']),
+            pd('linkPrevious', '与前事关联', '是否接续之前埋下的隐患', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
+            pd('threatWaves', '威胁波次', '几波威胁接连压上来【硬】：选几波，骨架里 threats 就写几行；选「无」则不写威胁条目，压力只来自资源与时间', ['无', '少（2 波）', '中（3–4 波）', '多（5 波以上）'], '生存要素'),
+            pd('resourceGap', '资源缺口', '带的东西够不够撑到底。濒危意味着开局就缺，得先解决吃水', ['充足（够撑到底）', '紧张（中途断一次）', '濒危（开局就缺）'], '生存要素'),
+            pd('intensityRamp', '强度走势', '压力是越来越大，还是中途有喘息', ['渐强', '稳定', '起伏（中间有喘息）'], '生存要素'),
+            pd('lethality', '致死性', '撑不住会不会死', ['无', '低', '中', '高'], '危险程度'),
+            pd('failureConsequence', '失败后果', '一次判断失误要付出什么', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
+            pd('tolerance', '容错率', '允许几次判断失误', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
+            pd('threatSource', '威胁来源', '威胁主要来自哪里：环境、野兽、还是人', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
+            pd('timePressure', '倒计时', '有没有一个必须脱险的时点（天黑、涨潮、粮尽）', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
+            pd('timeDuration', '时长', '这段求生要拖多久', ['宽松', '适中', '紧张'], '时间压力'),
+            pd('timeoutConsequence', '超时后果', '时间耗尽时的结局', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
+            pd('procrastinationCost', '拖延代价', '拖着不动手的代价：每拖一段，资源与体力都在掉', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
+        ],
+
+        // ---------- 探险探索（13 项：11 通用 + 2 专属） ----------
+        探险探索: [
+            pd('castScale', '同行人数', '这次探路带了几个人', ['独自', '三两人', '一支队伍']),
+            pd('pacingStructure', '探索节奏', '往哪走、走多快。单线直进最快，迂回探路能挖出更多东西', ['单线直进', '逐点推进', '多线并探']),
+            pd('linkPrevious', '与前事关联', '是否接着上次没走完的路', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
+            pd('siteCount', '地点数量', '要走几个地方【硬】：选几处，骨架里 sites 就写几行；「1 个」是单场景内的探索', ['1 个', '3–4', '5–6', '7 以上'], '探险要素'),
+            pd('routeBranch', '路线分叉', '路是单线还是要做选择。有岔路意味着走错要回头，多线并行则能分头探', ['单线', '有岔路可绕', '多线并行'], '探险要素'),
+            pd('lethality', '致死性', '路上会不会丢命', ['无', '低', '中', '高'], '危险程度'),
+            pd('failureConsequence', '失败后果', '走错一步要付出什么', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
+            pd('tolerance', '容错率', '允许走错几次路', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
+            pd('threatSource', '威胁来源', '危险来自地形、野兽、还是人', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
+            pd('timePressure', '倒计时', '有没有必须赶到的时点（退潮、天黑前出山）', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
+            pd('timeDuration', '时长', '这趟探路赶不赶', ['宽松', '适中', '紧张'], '时间压力'),
+            pd('timeoutConsequence', '超时后果', '时间耗尽时的结局', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
+            pd('procrastinationCost', '拖延代价', '在原地磨蹭的代价：天色、体力、追兵', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
+        ],
+
+        // ---------- 社交博弈（11 项：不加专属参数） ----------
+        // 不加的理由：occasions 的数量基本可由「参与者规模」推出来，再加是重复设置。
+        社交博弈: [
+            pd('castScale', '参与者规模', '这场博弈牵扯多少人。人多线多，但每个角色的戏份会被摊薄', ['少数（主角加 1-2 人）', '适中（3-5 人）', '庞大（6 人以上或牵扯势力）']),
+            pd('pacingStructure', '场合推进', '这场戏怎么推：一场定输赢，还是赶好几个场子', ['单场定局', '逐场递进', '多场并行']),
+            pd('linkPrevious', '与前事关联', '是否接续之前的人情与旧怨', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
+            pd('lethality', '致死性', '这场博弈会不会闹出人命', ['无', '低', '中', '高'], '危险程度'),
+            pd('failureConsequence', '失败后果', '失了面子要付出什么代价', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
+            pd('tolerance', '容错率', '允许失言几次', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
+            pd('threatSource', '威胁来源', '压力来自哪一方', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
+            pd('timePressure', '倒计时', '有没有必须在某个时点前办成的事', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
+            pd('timeDuration', '时长', '这场戏赶不赶', ['宽松', '适中', '紧张'], '时间压力'),
+            pd('timeoutConsequence', '超时后果', '时间耗尽时的结局', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
+            pd('procrastinationCost', '拖延代价', '拖着的代价：人情会凉，位置会被人占', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
+        ],
+
+        // ---------- 日常杂务（7 项：裁掉致死性、失败后果、容错率、威胁来源） ----------
+        // 这一类本来该轻。裁完之后剩下的都是「这件事有多急、怎么推」。
+        日常杂务: [
+            pd('castScale', '涉及人数', '这件事牵扯几个人', ['只有主角', '两三人', '一群人']),
+            pd('pacingStructure', '办事节奏', '一件一件办，还是几件事穿插着办', ['一件件办', '几件穿插', '多线并进']),
+            pd('linkPrevious', '与前事关联', '是否接着之前没办完的事', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
+            pd('timePressure', '倒计时', '有没有一个必须办完的时候（交租、开市、天黑前）', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
+            pd('timeDuration', '时长', '这件事赶不赶', ['宽松', '适中', '紧张'], '时间压力'),
+            pd('timeoutConsequence', '超时后果', '没按时办完会怎样', ['无', '损失机会或信息', '事件走向坏结局'], '时间压力'),
+            pd('procrastinationCost', '拖延代价', '拖着的代价：东西坏了、人走了、价涨了', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
+        ],
+
+        // ---------- 禁忌秘辛（14 项：11 通用 + 3 专属） ----------
+        禁忌秘辛: [
+            pd('castScale', '牵扯人数', '这件事牵扯到多少人（含不知情的），与「知情圈」区分：这里算所有被卷进来的人', ['仅 1-2 人在内', '3-5 人卷入', '一群人卷入']),
+            pd('pacingStructure', '揭秘节奏', '秘密是一层层揭开，还是一次捅破', ['一次捅破', '逐层揭开', '多条并揭']),
+            pd('linkPrevious', '与前事关联', '是否接续之前埋下的秘密', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
+            pd('knowerCount', '知情圈', '有几个人知道【硬】：决定骨架里 knowers 写几行；「只有自己」是刚发生、还没人知晓', ['只有自己', '仅 1–2 人', '小圈子（3–5 人）', '多人知晓'], '秘辛要素'),
+            pd('coverUp', '掩盖动作', '有没有人在主动掩盖：有人在灭迹会追着你跑，无人掩盖则是被动的沉默', ['有人在主动掩盖', '无人掩盖（被动守秘）'], '秘辛要素'),
+            pd('breakEase', '破禁难易', '这道禁忌有多容易被破。轻易会破意味着随时可能踩线，几乎不可能则要靠极端条件', ['轻易会破', '需特定条件', '几乎不可能'], '秘辛要素'),
+            pd('lethality', '致死性', '事情败露会不会死人', ['无', '低', '中', '高'], '危险程度'),
+            pd('failureConsequence', '失败后果', '守不住要付出什么代价', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
+            pd('tolerance', '容错率', '允许露出几次破绽', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
+            pd('threatSource', '威胁来源', '秘密的威胁来自谁：知情者、规矩、还是自己人', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
+            pd('timePressure', '倒计时', '有没有一个必须守住的时点（仪典、审判、月圆）', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
+            pd('timeDuration', '时长', '这件事拖得久还是急', ['宽松', '适中', '紧张'], '时间压力'),
+            pd('timeoutConsequence', '超时后果', '时间耗尽时的结局', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
+            pd('procrastinationCost', '拖延代价', '拖着的代价：知情人会越来越多', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
+        ],
+
+        // ---------- 追捕搜索（14 项：11 通用 + 3 专属） ----------
+        追捕搜索: [
+            pd('castScale', '搜捕人力', '这次投进去多少人：一个人盯，还是一队人分片搜', ['一个人', '三五人', '一整队']),
+            pd('pacingStructure', '搜捕节奏', '按区推进，还是几条线同时压', ['逐片推', '多点并搜', '反复拉网']),
+            pd('linkPrevious', '与前事关联', '是否接着上一轮没搜到的地方', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
+            pd('alertStart', '开局警戒', '开局时对面察觉了多少。这一项直接对应骨架里 alert 的初值', ['0 未察觉', '1 起疑', '2 警觉', '3 已惊动'], '追捕要素'),
+            pd('gridSize', '搜索盘面', '盘面分几片【硬】：决定骨架里 search_grid 写几行；「1–2 片」是一次性搜完的小场地', ['1–2 片', '3–4 片', '5–6 片', '7–8 片'], '追捕要素'),
+            pd('interceptStrict', '拦截严格度', '拦它的窗口有多宽。极窄意味着只有一次机会', ['窗口宽（来得及）', '窄（窗口很短）', '极窄（只有一次机会）'], '追捕要素'),
+            pd('lethality', '致死性', '被追上或追上它，会不会出人命', ['无', '低', '中', '高'], '危险程度'),
+            pd('failureConsequence', '失败后果', '跟丢了要付出什么代价', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
+            pd('tolerance', '容错率', '允许跟丢几次', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
+            pd('threatSource', '威胁来源', '除了目标，还有谁在施压', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
+            pd('timePressure', '倒计时', '有没有必须在某个时点前抓住它的理由', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
+            pd('timeDuration', '时长', '这次搜捕赶不赶', ['宽松', '适中', '紧张'], '时间压力'),
+            pd('timeoutConsequence', '超时后果', '时间耗尽时会怎样：跑出范围、藏进死角', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
+            pd('procrastinationCost', '拖延代价', '拖延的代价：痕迹会凉，警戒会升高', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
+        ],
+
+        // ---------- 灾难事故（14 项：11 通用 + 3 专属） ----------
+        灾难事故: [
+            pd('castScale', '受灾规模', '这场灾难里有多少人', ['少数（一处宅子）', '适中（一条街）', '庞大（整座城）']),
+            pd('pacingStructure', '救援节奏', '救援按什么方式推进，与「救援窗口数」的个数无关：这里是同一时刻要在几处之间奔波、还是逐个处理', ['逐个处置（一处完了再一处）', '几处穿插（来回奔波）', '全面告急（同时扑火）']),
+            pd('linkPrevious', '与前事关联', '是否接续之前埋下的隐患', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
+            pd('rescueWindowCount', '救援窗口数', '有几个能救人的时机【硬】：决定骨架里 rescue_window 写几行；「1 个」是错过就没了', ['1 个', '2 个', '3 个', '4 个以上'], '灾难要素'),
+            pd('spreadState', '扩散状态', '灾还在不在扩大。仍在蔓延就要写清阻止它的代价', ['已停下', '仍在蔓延'], '灾难要素'),
+            pd('tollScale', '伤亡口径', '这场灾难死了多少人。与「致死性」不是一件事：那个问玩家自己会不会死', ['轻（少数受伤）', '中（有死亡）', '重（大规模）'], '灾难要素'),
+            pd('lethality', '致死性', '玩家自己会不会死', ['无', '低', '中', '高'], '危险程度'),
+            pd('failureConsequence', '失败后果', '救不出来要付出什么', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
+            pd('tolerance', '容错率', '允许判断错几次', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
+            pd('threatSource', '威胁来源', '威胁来自火、水、结构，还是人', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
+            pd('timePressure', '倒计时', '救援窗口本身就是一个硬期限', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
+            pd('timeDuration', '时长', '整场灾难持续多久', ['宽松', '适中', '紧张'], '时间压力'),
+            pd('timeoutConsequence', '超时后果', '窗口关闭时的结局', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
+            pd('procrastinationCost', '拖延代价', '每拖一刻的代价：火势、水位、余震', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
+        ],
+
+        // ---------- 政治程序（14 项：11 通用 + 3 专属） ----------
+        政治程序: [
+            pd('castScale', '参与席位', '这次程序里有多少人动嘴', ['少数（长老会）', '适中（一院）', '庞大（两院加旁听）']),
+            pd('pacingStructure', '程序节奏', '按部就班走完，还是中途掀桌', ['按序走完', '中途生变', '多线拉锯']),
+            pd('linkPrevious', '与前事关联', '是否接着上一轮没解决的议案', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
+            pd('seatGap', '席位差距', '手里的票差多少。差几票就要靠游说，严重不足则得先改规则', ['多数在手', '差几票（要靠游说）', '严重不足'], '政治要素'),
+            pd('legitimacyDefect', '程序瑕疵', '程序站不站得住。不能做成「合法/不合法」——真无瑕疵这一类就失去张力', ['无可挑剔', '有瑕疵但可辩', '明显有缺陷'], '政治要素'),
+            pd('stageCount', '程序环节数', '要走几道程序【硬】：决定骨架里 stages 写几行；「1 环」是一次表决定生死', ['1 环', '2–3 环', '4–5 环', '6 环'], '政治要素'),
+            pd('lethality', '致死性', '程序失败会不会死人', ['无', '低', '中', '高'], '危险程度'),
+            pd('failureConsequence', '失败后果', '议案没过要付出什么', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
+            pd('tolerance', '容错率', '允许失言几次', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
+            pd('threatSource', '威胁来源', '阻力来自对手、程序本身、还是背后的势力', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
+            pd('timePressure', '倒计时', '有没有表决的截止时点', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
+            pd('timeDuration', '时长', '这套程序赶不赶', ['宽松', '适中', '紧张'], '时间压力'),
+            pd('timeoutConsequence', '超时后果', '过了期限会怎样：议案作废、临时接管', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
+            pd('procrastinationCost', '拖延代价', '拖着的代价：票会跑，风向会变', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
+        ],
+
+        // ---------- 经营周期（11 项：8 通用 + 3 专属） ----------
+        // 隐藏两项：致死性、失败后果（经营失败是亏钱与关张，不是丢命）。
+        经营周期: [
+            pd('pacingStructure', '经营节奏', '这件事按什么尺度往前推。日日循环是每天都得盯着，按季扩张是一次定输赢', ['日日循环', '按旬结算', '按季扩张']),
+            pd('linkPrevious', '与前事关联', '是否接着上一季的账与名声', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
+            pd('cycleUnit', '周期单位', '账按什么周期结：日、旬、月、季', ['日', '旬', '月', '季'], '经营要素'),
+            pd('cashPressure', '资金压力', '手头宽不宽。紧张要借贷周转，断链则得先卖东西', ['宽裕', '紧张（需借贷周转）', '濒临断链'], '经营要素'),
+            pd('handCount', '雇工数量', '雇了几个人【硬】：决定骨架里 staffing 写几行；一个人守时整块不写', ['一个人守', '两三人', '有雇工班子'], '经营要素'),
+            pd('tolerance', '容错率', '允许亏几个周期', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
+            pd('threatSource', '威胁来源', '麻烦来自同行、供货、还是衙门', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
+            pd('timePressure', '倒计时', '有没有必须还上的账期', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
+            pd('timeDuration', '时长', '这一个周期有多赶', ['宽松', '适中', '紧张'], '时间压力'),
+            pd('timeoutConsequence', '超时后果', '账期到了还不上会怎样', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
+            pd('procrastinationCost', '拖延代价', '拖着不管的代价：货损、客走、利息滚', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
+        ],
+
+        // ---------- 其他（11 项：兜底类型，通用全保留） ----------
+        // 兜底类型拿不到具体语境，无从定专属旋钮。
+        其他: [
+            pd('castScale', '参与者规模', '这次事件牵扯多少人。人多线多，但每个角色的戏份会被摊薄', ['少数（主角加 1-2 人）', '适中（3-5 人）', '庞大（6 人以上或牵扯势力）']),
+            pd('pacingStructure', '节奏结构', '事件怎么推进。单点突破最快收束，并行多线最能撑开篇幅', ['单点突破（找到关键即结束）', '多层递进（逐层揭开）', '并行多线（几条线索交替）']),
+            pd('linkPrevious', '与前事关联', '是否接续之前的剧情线索', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
+            pd('lethality', '致死性', '只表示致命风险大小，具体后果看「失败后果」，两项不要叠加理解', ['无', '低', '中', '高'], '危险程度'),
+            pd('failureConsequence', '失败后果', '失误一次要付出什么代价，按严重程度递增', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
+            pd('tolerance', '容错率', '允许犯几次错，与后果轻重无关', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
+            pd('threatSource', '威胁来源', '危险从哪来', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
+            pd('timePressure', '倒计时', '玩家知不知道这件事必须在某个时间点前做完', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
+            pd('timeDuration', '时长', '事件的紧迫感：节奏是宽松还是步步紧逼', ['宽松', '适中', '紧张'], '时间压力'),
+            pd('timeoutConsequence', '超时后果', '仅指时间耗尽时的结局，与失误造成的后果分开表述', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
+            pd('procrastinationCost', '拖延代价', '不推进事件的代价', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
+        ],
+    };
+    function normalizeKeys(obj, ctx) {
+        if (Array.isArray(obj)) {
+            // 数组元素沿用上层上下文（角色数组成员、节点数组成员都靠这个），
+            // 并且要收拢元素里的改名数与冲突，否则统计不到、冲突也不记日志
+            let n = 0;
+            const lost = [];
+            for (let i = 0; i < obj.length; i++) {
+                const r = normalizeKeys(obj[i], ctx);
+                obj[i] = r.obj;
+                n += r.renamed;
+                lost.push(...r.lost);
+            }
+            return { obj, renamed: n, lost };
+        }
+        if (!obj || typeof obj !== 'object') return { obj, renamed: 0, lost: [] };
+
+        let renamed = 0;
+        const lost = [];
+        const out = {};
+
+        for (const [rawKey, val] of Object.entries(obj)) {
+            let key = rawKey;
+            // 2026-11-06 真机：phases[].fields[] 里的键是模型自己起的名字，不是固定字段名。
+            // 真案例里同一段的三个键是「可用手段 / 时机窗口 / 代价」，
+            // 前两个原样留着，只有「代价」撞上 CN_TO_EN_KEY 被改成了 cost——
+            // 于是面板上同组三个键两个中文一个英文，看着就像内容对不上。
+            // 自由格式的层一律不翻译：改它没有任何好处，只会让原文与展示不一致。
+            if (ctx !== 'freeform' && !/^[A-Za-z_]/.test(rawKey)) {
+                // 中文键：先看是不是 paths 里那个「节点: 必经」的特殊情况
+                if (ctx === 'path' && (rawKey === '节点' || rawKey === '必经')) {
+                    const sv = String(val == null ? '' : val).trim();
+                    if (MUST_WORDS.test(sv) && !NODE_REF.test(sv)) {
+                        key = 'must';
+                    } else {
+                        key = 'node';
+                    }
+                } else if (ctx === 'node' && (rawKey === '内容' || rawKey === '正文')) {
+                    key = 'info';
+                } else if (rawKey === '内容' || rawKey === '正文') {
+                    key = 'route';
+                } else {
+                    // 长句子不是键名（正文里带全角冒号时会被误当键），原样留着
+                    key = rawKey.length <= 12 ? (CN_TO_EN_KEY[rawKey] || rawKey) : rawKey;
+                }
+                if (key !== rawKey) renamed++;
+            }
+
+            // 子层级的上下文，决定「内容」「节点」这些多义键怎么解释。
+            // 注意：不管什么键都要往下递归，否则 event_type / characters / time_pressure
+            // 这些层级里的中文键会被漏掉（2026-11-01 实测踩到）。
+            const SIDE_KEYS = ['helpers', 'obstructers', 'informants', 'behind_scenes',
+                'blockers', '助力者', '阻碍者', '知情者', '幕后方'];
+            // 注意 freeform 不需要在这里再传：fields 的值是数组，
+            // 数组分支会沿用上层上下文，元素自己就带着 freeform 往下走了。
+            const childCtx = key === 'fields' ? 'freeform'
+                : key === 'paths' ? 'path'
+                : key === 'nodes' ? 'node'
+                : SIDE_KEYS.includes(key) ? 'character'
+                : (ctx === 'path' || ctx === 'node') ? ctx
+                : 'plain';
+
+            let value = val;
+            if (val && typeof val === 'object') {
+                const r = normalizeKeys(val, childCtx);
+                value = r.obj;
+                renamed += r.renamed;
+                lost.push(...r.lost);
+            }
+
+            if (Object.prototype.hasOwnProperty.call(out, key)) {
+                // 同一个键中英文都写了（比如 node 和 对应节点），留先出现的那个
+                lost.push(rawKey);
+                continue;
+            }
+            out[key] = value;
+        }
+        return { obj: out, renamed, lost };
+    }
+    function hoistOuterFromStructure(outline) {
+        const o = (outline && typeof outline === 'object') ? outline : null;
+        if (!o) return outline;
+        const st = o.structure;
+        if (!st || typeof st !== 'object' || Array.isArray(st)) return outline;
+        // 只搬这几个：语义上明确属于外层、又最容易跟内层混淆的
+        const MOVABLE = ['forbidden', 'time_pressure', 'danger', 'contract'];
+        const moved = [];
+        for (const k of MOVABLE) {
+            if (o[k] !== undefined && o[k] !== null && o[k] !== '') continue;   // 外层已有，不动
+            if (st[k] === undefined) continue;                                   // structure 里也没有
+            o[k] = st[k];
+            delete st[k];
+            moved.push(k);
+        }
+        if (moved.length) {
+            warn(`大纲外层键被写进了 structure，已搬回外层：${moved.join('、')}。`
+                + 'prompt 里明确要求过「structure 里不许出现外层键」，模型没照做，这次替它归位。');
+        }
+        return o;
+    }
+    const CN_TO_EN_KEY = {
+        事件名: 'event_name', 事件简介: 'event_brief', 事件类型: 'event_type',
+        核心真相: 'core_truth', 信息节点: 'nodes', 推理必需节点: 'min_nodes_for_deduction',
+        参与角色: 'characters', 推进路径: 'paths', 禁止事项: 'forbidden',
+        // 2026-11-05 M2 评审 5.4：内层整体收进 structure，模型若把这一层写成中文，
+        // 不认的话内层会全部落空——让它落到 structure 上，后面照常校验。
+        结构: 'structure', 事件结构: 'structure', 大纲结构: 'structure',
+        嫌疑人: 'suspects', 不在场: 'alibi', 不在场证明: 'alibi', 谎言: 'lie', 他的谎言: 'lie',
+        // 2026-11-05 M3：战斗内层键与子项的中文写法。
+        // 同 结构→structure 那条：模型偶尔整套用中文键，只认英文会把这份输出判成空壳。
+        敌方编制: 'enemy_forces', 敌人编制: 'enemy_forces', 敌方部队: 'enemy_forces',
+        战斗目标: 'objectives', 目标: 'objectives',
+        地形: 'terrain', 援军: 'reinforcements', 增援: 'reinforcements',
+        撤退: 'retreat', 撤退条件: 'retreat', 伤亡: 'casualty', 伤亡与俘虏: 'casualty',
+        兵力: 'strength', 等级: 'level', 战术: 'tactic', 士气: 'morale',
+        掩体: 'cover', 高低差: 'elevation', 狭窄处: 'chokepoint',
+        波次: 'wave', 到达时间: 'arrive', 规模: 'size',
+        // 2026-11-05 M4：阶段数组的中文写法
+        阶段: 'phases', 阶段数组: 'phases',
+        // 注意：不要写「目标: 'goal'」——「目标」已经映射到 objectives（战斗目标），
+        // 这条若是再加一次，后写的会覆盖前面的，战斗的目标就被改名成 phases 里的 goal。
+        阶段目标: 'goal', 入场: 'entry', 退场: 'exit', 可跳过: 'optional',
+        避开条件: 'avoid_condition', 阶段性字段: 'fields',
+        助力者: 'helpers', 阻碍者: 'obstructers', 知情者: 'informants', 幕后方: 'behind_scenes',
+        名称: 'name', 名字: 'name', 角色名: 'name', 姓名: 'name',
+        身份: 'identity', 职衔: 'identity', 动机: 'motive', 动机类型: 'motive_type',
+        动机详述: 'motive_detail', 条件与代价: 'condition_or_cost', 条件: 'condition',
+        代价: 'cost', 备注: 'note', 理由: 'reason', 阻碍理由: 'reason',
+        化解方式: 'resolvable_by', 掌握信息: 'info_known', 掌握的信息: 'info_known',
+        掌握: 'info_known', 知道什么: 'knows', 不肯说的: 'wont_tell', 获取限制: 'how_to_get',
+        获取方式: 'how_to_get', 揭示条件: 'reveal', 暴露路径: 'exposure_path', 暴露方式: 'exposure_path',
+        暴露: 'exposure_path', 知情者关键人物: 'informants',
+        编号: 'id', 类型: 'type', 触发条件: 'trigger', 触发词: 'keyword', 触发时机: 'trigger',
+        信息内容: 'info', 指向信息: 'info', 后果: 'consequence', 可被节点推翻: 'refute_by',
+        可推翻: 'refute_by', 是否误导: 'is_misleading', 类别: 'kind',
+        步骤: 'step', 对应节点: 'node', 对应节点编号: 'node', 路径正文: 'route',
+        // danger 组的「失败后果」与 paths 里的「失败情形」本来就是两个键（failure / fail），
+        // 2026-11-02 骨架统一成英文时把 danger 的写成 failure；旧稿里的中文写法照旧收在这里
+        是否必经: 'must', 失败后果: 'failure', 失败情形: 'fail',
+        时间压力: 'time_pressure', 危险程度: 'danger', 倒计时: 'countdown', 时长: 'duration',
+        超时后果: 'timeout_result', 主类型: 'primary', 次类型: 'secondary',
+        结果: 'outcomes', 大纲外走向: 'out_of_plan_paths', 必需节点: 'required_nodes',
+        可跳过节点: 'optional_nodes', 风险: 'risk',
+        拖延代价: 'delay_cost', 致死性: 'lethality', 容错率: 'tolerance', 威胁来源: 'threat_source',
+        条件或代价: 'condition_or_cost', 标注: 'note', '知情者/关键人物': 'informants',
+        // ---- 2026-11-02 补齐：显示表里已经有中文名、但这里没人指过来的键 ----
+        // 这些中文模型偶尔还会写（旧提示词、或它自己发挥），不认就等于整段信息被丢掉。
+        // 骨架已经统一成英文，这里是宽容度，不是鼓励。
+        // 注意：只补「这里还没有的写法」。中文名撞车的（身份→identity、路径→path、
+        // 步骤→step、化解方式→resolvable_by、触发词→keyword、掌握的信息→info_known 等）
+        // 沿用原登记，别在这里重复，对象里重复的键会互相覆盖，反而改错目标。
+        描述: 'desc', 说明: 'detail', 推进作用: 'thrust',
+        内容: 'content', 隐藏信息: 'hidden',
+        是否必需: 'required', 可否化解: 'resolvable', 为什么现在: 'why_now',
+    };
+    const MUST_WORDS = /必经|可跳过|可选|跳过|必须|optional|required/i;
+    const NODE_REF = /^\s*(\d+|\[(?:\s*\d+\s*,?\s*)*\])\s*$/;
+import {
+  labelOf,
+  nodeId,
+  nodeText,
+} from './format.js';
+export {
+  ARCHIVE_LOG_FLUSH_MS,
+  ARCHIVE_LOG_MAX,
+  CHAIN_NODE_CHOICES,
+  CHAIN_NODE_DEFAULT,
+  CHRONICLE_NAME,
+  CN_TO_EN_KEY,
+  CONTRACT_FORM_FIELDS,
+  DEFAULT_ENTRY_ORDER,
+  DEFAULT_SETTINGS,
+  DRAFT_CAP_MAX,
+  DRAFT_CAP_MIN,
+  EDIT_INNER_HEAD,
+  EDIT_OUTER_ORDER,
+  ENDINGS_HINT_MAX,
+  ENDING_LIKELIHOODS,
+  ENTRY_PREFIX,
+  EVENT_MAIN_TYPES,
+  FAB_EXPANDED,
+  FAB_TAB_HEIGHT,
+  FAB_TAB_VISIBLE,
+  KIND_SPECS,
+  KNOWN_OUTLINE_BLOCKS,
+  LEGACY_LEVEL_MAP,
+  LOG_LEVELS,
+  LOG_LEVEL_LABEL,
+  LOG_PREFIX,
+  MAP_FORM_LEDGER,
+  MAP_FORM_TIME_WINDOW,
+  MAX_CHAIN_DRAFTS_DEFAULT,
+  MAX_DRAFTS_DEFAULT,
+  MAX_ENTRY_ORDER,
+  MEMORY_SOURCES,
+  MODULE,
+  MUST_WORDS,
+  NL,
+  NODE_REF,
+  NPCPAGE_BATCH,
+  NPCPAGE_PER,
+  NPCPAGE_PER_DEFAULT,
+  NPC_ALIGNMENTS,
+  NPC_ALIGNMENT_NONE,
+  NPC_ALIGNMENT_NONE_LABEL,
+  NPC_ALIGNMENT_NOTES,
+  NPC_FIELDS,
+  NPC_FIELD_PLACEHOLDERS,
+  NPC_PREFIX,
+  NPC_REF_BOOK,
+  NPC_REF_SELF,
+  NPC_REQUIRED_KEYS,
+  NSFW_INSPIRATION,
+  OPENCODE_HEADER,
+  OUTLINE_INNER_KEYS_BY_TYPE,
+  OUTLINE_MAX_STAGES,
+  OUTLINE_OUTER_KEYS,
+  OUTLINE_OUTER_REQUIRED,
+  OUTLINE_PACK_BY_NAME,
+  OUTLINE_PACK_ORDER,
+  OUTLINE_SKELETON,
+  OUTLINE_SKELETON_BUSINESS,
+  OUTLINE_SKELETON_CHORE,
+  OUTLINE_SKELETON_COMBAT,
+  OUTLINE_SKELETON_DISASTER,
+  OUTLINE_SKELETON_EXPLORE,
+  OUTLINE_SKELETON_NEGOTIATE,
+  OUTLINE_SKELETON_POLITICS,
+  OUTLINE_SKELETON_PURSUE,
+  OUTLINE_SKELETON_SOCIAL,
+  OUTLINE_SKELETON_SURVIVE,
+  OUTLINE_SKELETON_TABOO,
+  OUTLINE_SPEC_BY_TYPE,
+  OUTLINE_SPEC_OTHER,
+  OUTLINE_STAGE_KEYS,
+  OUTLINE_TYPE_ITEMS_HINT,
+  PREF_AUTO_NEW,
+  PREF_GROUPS_BY_TYPE,
+  RUNTIME_LOG_MAX,
+  S,
+  SCENE_CHAIN_COUNT_CHOICES,
+  SCENE_CHAIN_COUNT_DEFAULT,
+  SCENE_ELEMENTS,
+  SCENE_ITEM_COUNT,
+  SCENE_ITEM_INDEX,
+  SCENE_MODES,
+  SCENE_PREFIX,
+  SCENE_RULE_FIELDS,
+  SHUJUKU_EXPORT_PREFIX,
+  STATUS_LABELS,
+  SUB_AUTO,
+  TASK_FIELDS,
+  TASK_PREFIX,
+  TASK_REQUIRED_KEYS,
+  TRACKER_MODES,
+  VERSION,
+  WB_HASH_LEN,
+  WB_MATCH_FLOORS_DEFAULT,
+  WB_MAX_CHARS_DEFAULT,
+  WB_MAX_CHARS_MIN,
+  WB_MAX_ENTRY_CHARS_DEFAULT,
+  WB_MAX_ENTRY_CHARS_MIN,
+  __innerKeysCache,
+  applyOpenCodeHeader,
+  archiveLog,
+  archivePending,
+  archiveSettling,
+  archiveTimer,
+  buildNsfwSkeleton,
+  chainEdgesOf,
+  chainNextOf,
+  chainNodeCountOf,
+  chainNodeStateOf,
+  chainPosOf,
+  chainSizeOf,
+  chainUserEndings,
+  checkAskedEndings,
+  checkChainSkeleton,
+  checkEndings,
+  checkGainsFor,
+  checkOutlineQuality,
+  checkOutlineQualityFor,
+  checkOutlineStages,
+  clearArchivedLogs,
+  clearChainDraft,
+  compatiblePacksOf,
+  contractCoversNode,
+  contractFieldText,
+  contractIsBlank,
+  contractMissingRequired,
+  contractOnNow,
+  contractPromptLines,
+  crossLayerKeyWarnings,
+  ctx,
+  debug,
+  debugEnabled,
+  dropSessionMap,
+  dropYamlBlock,
+  droppedUserEndings,
+  editInnerOrder,
+  ensureExpectEnding,
+  ensureSessionMap,
+  ensureTracker,
+  enumNotesOf,
+  error,
+  exitStateOf,
+  extractCodeBlock,
+  fitChainNodeCount,
+  flushArchivedLogs,
+  flushArchivedLogsOnView,
+  gainCoverRatio,
+  gainFieldOf,
+  gainPromptLines,
+  gainRefOf,
+  gainsOf,
+  getArchivedLogs,
+  getCurrentEvent,
+  getMeta,
+  getSessionMap,
+  getSettings,
+  headers,
+  healOutline,
+  hintLabelOf,
+  hoistOuterFromStructure,
+  innerField,
+  innerKeyNamesOf,
+  innerKeysOf,
+  innerKeysTable,
+  innerNodesOf,
+  isBlankPrefValue,
+  isCustomMainType,
+  isEmptyByKind,
+  isOpenCodeUrl,
+  kindValueProblems,
+  listEvents,
+  loadChainDraft,
+  log,
+  mapKeyProblems,
+  markChainNodeDone,
+  mergeHeaderLines,
+  migrateCasualtyExpect,
+  misplacedBlockOf,
+  missingInnerFields,
+  newSessionId,
+  normalizeKeys,
+  normalizeObjectiveGain,
+  normalizeOutline,
+  normalizeOutlineFields,
+  normalizePrefs,
+  npcActivityEnabled,
+  npcAlignLabel,
+  npcAlignNeighbors,
+  npcFieldsOf,
+  nsfwPhaseCount,
+  openCodeSessionFor,
+  outlineInner,
+  parseOutline,
+  parseSimpleYaml,
+  patchFromOutsideFence,
+  pd,
+  peekSessionForRun,
+  pickPackFor,
+  prefsAllDefs,
+  prefsFingerprint,
+  progressSpecOf,
+  pruneSessionMaps,
+  pushRuntimeLog,
+  refIntegrityWarnings,
+  refableNamesOf,
+  resizeYamlTable,
+  resolveSkeletonType,
+  rulesIdentifierProblems,
+  runtimeLog,
+  saveChainDraft,
+  saveMeta,
+  saveMetaNow,
+  saveSettings,
+  selfCheckSpecMeta,
+  sessionForRun,
+  sessionTables,
+  settleArchivedLogs,
+  skeletonWithGain,
+  specFieldMayBeEmpty,
+  specKeySet,
+  specOfType,
+  statusLabel,
+  stripContractOf,
+  stripZeroWidth,
+  subFieldNames,
+  subKeyHintOf,
+  taskFieldText,
+  taskIsBlank,
+  taskMissingRequired,
+  typeFieldLines,
+  typeRuleLines,
+  unreadErrors,
+  usableUserEndings,
+  validateSpecMeta,
+  warn,
+};
+    /** 取一份解析结果里撞过名的键（没有就返回空数组） */
+    parseSimpleYaml.duplicatesOf = (obj) => {
+        if (!obj || typeof obj !== 'object') return [];
+        return Array.isArray(obj.__duplicateKeys) ? obj.__duplicateKeys.slice() : [];
+    };

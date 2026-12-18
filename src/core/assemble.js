@@ -497,3 +497,57 @@
         return out;
     }
 
+import {
+  CONTRACT_FORM_FIELDS,
+  contractFieldText,
+  ctx,
+  debug,
+  error,
+  getCurrentEvent,
+  getSettings,
+  innerField,
+  log,
+  saveMeta,
+  statusLabel,
+  warn,
+} from './base.js';
+import {
+  isBlankValue,
+  keyText,
+  labelOf,
+  nodeId,
+  nodeText,
+  nodeTrigger,
+  scalarText,
+} from './format.js';
+import {
+  clampFloors,
+} from './prompts.js';
+import {
+  checkAbort,
+  step,
+} from './utils.js';
+import {
+  JIYAO_MODE_LABEL,
+  MODE_LABEL,
+  buildJiyaoContext,
+  buildStateTablesText,
+  collectProperNouns,
+  collectSheetsFromChat,
+  findChronicleSheet,
+  packJiyaoForEvent,
+  parseChronicle,
+  resolveAdapter,
+} from '../data/memory.js';
+import {
+  loadWorldBookContext,
+  rememberWorldBookResult,
+} from '../data/worldbook.js';
+export {
+  buildStateCard,
+  collectRecentFloors,
+  countFloors,
+  gatherContext,
+  getChatMessages,
+  shouldAutoInventory,
+};

@@ -3,7 +3,6 @@
     // 原文存档：事务/运维/酒馆/OOC词-伊瑟利亚-兰开斯特-事件大纲与状态盘点.md
     // 第 12-45 行 = 大纲词，51-63 行 = 盘点词。此处为改良版，差异见设计文档。
 
-    const PREF_AUTO_NEW = '根据当前情况自行设定';
 
     /**
      * 难度等级的默认档位。
@@ -117,48 +116,11 @@
      * 已存进事件卡的 prefs.commissionLevel 里。改档位体系后不能把旧值丢掉，
      * 按量级对到新档，用户回看旧事件时不至于变成空白。
      */
-    const LEGACY_LEVEL_MAP = {
-        '村中琐事': '日常琐事',
-        '城镇委托': '小麻烦',
-        '王国要务': '重大危机',
-        '禁忌事件': '生死关头',
-    };
 
     /**
      * 把事件卡里的旧字段迁到新结构。
      * 只做一次性读取时的补齐，不改写已存在的字段。
      */
-    function normalizePrefs(prefs) {
-        if (!prefs || typeof prefs !== 'object') return prefs;
-        if (!prefs.difficultyLevel && prefs.commissionLevel) {
-            const old = String(prefs.commissionLevel).trim();
-            prefs.difficultyLevel = LEGACY_LEVEL_MAP[old] || old || PREF_AUTO_NEW;
-            debug(`偏好迁移：旧字段 commissionLevel「${old}」-> difficultyLevel「${prefs.difficultyLevel}」`);
-        }
-        // 旧的「根据委托等级自行设定」文案统一换成新说法
-        // 2026-11-15：参数按类型分表后，迁移要扫所有类型表（同一个 key 在每张表里都有一份）
-        for (const g of prefsAllDefs()) {
-            const v = prefs[g.key];
-            if (typeof v === 'string' && v.indexOf('委托等级') >= 0) {
-                prefs[g.key] = v.replace(/委托等级/g, '难度等级');
-            }
-        }
-        // 容错率/失败后果/超时后果改过文案，按下标逐字段迁移。
-        // 不能全局替换：「高/中/低」在致死性里同样合法，混淆会改错值
-        const subMap = {
-            tolerance: { '高': '高（可多次试错）', '中': '中（两次）', '低': '低（一次即定局）' },
-            failureConsequence: { '不可逆的惨重损失': '无法挽回的损失' },
-            timeoutConsequence: { '角色死亡或不可逆损失': '局势不可逆转' },
-        };
-        for (const [k, m] of Object.entries(subMap)) {
-            const v = prefs[k];
-            if (typeof v === 'string' && m[v]) {
-                debug(`偏好迁移：${k}「${v}」-> 「${m[v]}」`);
-                prefs[k] = m[v];
-            }
-        }
-        return prefs;
-    }
 
     /** 生成子项选项：两个「自行设定」合并成一个动态文案 */
     function subOptions(base) {
@@ -167,21 +129,9 @@
     }
 
     // 子项选项的分隔标记：渲染时替换成当前的「自行设定」文案
-    const SUB_AUTO = '__eo_sub_auto__';
 
     // 事件类型：主类型单选，次类型最多三个，都可以不选
     const EVENT_TYPE_DEFAULT = '根据当前情况自行设定';
-    const EVENT_MAIN_TYPES = [
-        '案件推理', '谈判交涉', '探险探索', '生存危机',
-        '社交博弈', '战斗冲突', '日常杂务', '禁忌秘辛',
-        'NSFW',
-        // 三期 M17–M20（2026-11-13）：补齐定稿规划的十三类专用类型。
-        '追捕搜索', '灾难事故', '政治程序', '经营周期',
-        // M6（2026-11-06）：第十四项「其他」，兜底用。定稿 1L/1U：
-        // 不默认、不参与判定树自动匹配，只有十三个专用类型都不贴时由用户主动选。
-        // 放在列表末尾是为了让下拉框的顺序稳定，不动前面十三个的位置。
-        '其他',
-    ];
     const EVENT_SUB_TYPES = [
         '悬疑', '复仇', '背叛', '失踪', '盗窃', '走私',
         '政治阴谋', '超自然', '瘟疫', '营救', '交易', '追捕',
@@ -259,279 +209,13 @@
      *   2026-11-23：走向数（endingsCount）用它——它不跟难度档位推导，
      *   默认就是「三条」，「自动」这一档对它没有意义。
      */
-    function pd(key, label, desc, options, group, noAuto) {
-        const item = { key, label, desc, options: noAuto ? options.slice() : [SUB_AUTO].concat(options) };
-        if (group) item.group = group;
-        return item;
-    }
 
     /**
      * 所有类型表里的参数定义（按 key 去重）。
      * 给「与类型无关」的地方用：默认值铺底、旧文案迁移、按分组找项。
      * 2026-11-15 丙档之后，参数定义按类型各存一份，这几个地方仍需要一份全量清单。
      */
-    function prefsAllDefs() {
-        const seen = new Set();
-        const out = [];
-        for (const arr of Object.values(PREF_GROUPS_BY_TYPE)) {
-            for (const g of arr) {
-                if (seen.has(g.key)) continue;
-                seen.add(g.key);
-                out.push(g);
-            }
-        }
-        return out;
-    }
 
-    const PREF_GROUPS_BY_TYPE = {
-        // ---------- 案件推理（16 项：11 通用 + 5 专属） ----------
-        案件推理: [
-            pd('castScale', '参与者规模', '这次案子牵扯多少人。人多线多，但每个角色的戏份会被摊薄', ['少数（主角加 1-2 人）', '适中（3-5 人）', '庞大（6 人以上或牵扯势力）']),
-            pd('pacingStructure', '破案节奏', '案子怎么往前走。单点突破最快收束，并行多线最能撑开篇幅', ['单点突破（找到关键即结束）', '多层递进（逐层揭开）', '并行多线（几条线索交替）']),
-            pd('linkPrevious', '与前事关联', '是否接续之前的剧情线索。承接能把旧伏笔再用起来，但要求前面的铺垫还在', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
-            pd('nodeCount', '节点数量', '信息节点大致几个。数量多推理更绵密，但盘点时要逐个勾选，负担也更大', ['少（4-6 个）', '中（7-9 个）', '多（10-14 个）']),
-            pd('clueSufficiency', '线索充足度', '给你的线索够不够。稀缺意味着要靠推理和追问补齐，充足则是关键信息摆在明面上', ['充足', '够用', '稀缺'], '推理难度'),
-            pd('misleadingStrength', '误导强度', '有多少信息是故意误导你的。强度越高，越容易出现看似合理但方向错的线索', ['无', '轻度', '中度', '重度'], '推理难度'),
-            pd('hiddenSegments', '隐藏环节', '有多少环节不主动告诉你，需要你自己想到', ['无', '1 个', '2 个', '需玩家自行提出关键假设'], '推理难度'),
-            pd('infoPresentation', '信息呈现', '信息以什么方式呈现。直给是明说，间接要你自己串，隐晦则藏在细节里', ['直给', '间接', '隐晦'], '推理难度'),
-            pd('lethality', '致死性', '只表示致命风险大小，具体后果看「失败后果」，两项不要叠加理解', ['无', '低', '中', '高'], '危险程度'),
-            pd('failureConsequence', '失败后果', '失误一次要付出什么代价，按严重程度递增', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
-            pd('tolerance', '容错率', '允许犯几次错，与后果轻重无关；同一个后果可以给多次机会，也可以一次就废', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
-            pd('threatSource', '威胁来源', '危险从哪来。多重叠加时环境、人和时间会同时施压', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
-            pd('timePressure', '倒计时', '玩家知不知道这件事必须在某个时间点前做完。与紧迫感无关，紧迫感看下面的「时长」', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
-            pd('timeDuration', '时长', '事件的紧迫感：节奏是宽松还是步步紧逼。与有没有期限无关，期限看上面的「倒计时」', ['宽松', '适中', '紧张'], '时间压力'),
-            pd('timeoutConsequence', '超时后果', '仅指时间耗尽时的结局，与失误造成的后果分开表述', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
-            pd('procrastinationCost', '拖延代价', '不推进案件的代价。持续损耗是慢慢变糟，阶段性恶化则过一阵会明显坏一截', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
-        ],
-
-        // ---------- 战斗冲突（16 项：11 通用 + 5 专属） ----------
-        战斗冲突: [
-            pd('castScale', '参战规模', '双方各出多少人。人多阵线乱，但能撑住正面；人少只能靠地形与算计', ['少数（小队）', '适中（二三十人）', '庞大（成建制）']),
-            pd('pacingStructure', '战斗节奏', '这一仗怎么打完。速决是一击定胜负，拉锯是反复争夺', ['速决（一次交锋定局）', '拉锯（反复争夺）', '多段推进（打打停停）']),
-            pd('linkPrevious', '与前事关联', '是否接续之前的仇怨与部署。承接能把旧账一起算', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
-            pd('encounterKind', '遭遇情形', '这一仗是怎么起的。有预兆时双方都有周旋余地，正面遇上时势均力敌，突然袭击与埋伏时先手在动手那一方', ['有预兆（先有动静或有人通风报信）', '正面遇上（双方都看见了对方）', '突然袭击（一方不知情，被打上门）', '埋伏（一方特意设的套）']),
-            pd('enemyStrength', '敌方强度', '对手的整体分量，对应骨架里的敌方编制。悬殊意味着正面对抗必败，要靠地形与计谋', ['弱（乌合之众）', '均势（旗鼓相当）', '强（压制我方）', '悬殊（正面必败）'], '战斗要素'),
-            pd('terrainComplexity', '地形复杂度', '战场有多难走，对应骨架里的地形。越复杂，掩体、高差、卡口越多，越吃判断', ['开阔（少掩体）', '一般（有掩体有通途）', '复杂（处处卡口）', '极复杂（几乎无路）'], '战斗要素'),
-            pd('reinforcementChance', '增援概率', '打到中途会不会来新的对手（敌方增援），对应骨架里的增援波次。概率越高，越要留后手、速战速决', ['无增援', '低（可能来一波）', '中（较可能来一波）', '高（源源不断）'], '战斗要素'),
-            pd('retreatTolerance', '撤退容错', '想撤的时候撤不撤得掉，对应骨架里的撤退条件。容错低意味着一次走错就没退路', ['随时可退', '需付代价才退得掉', '难以脱身', '只能死战'], '战斗要素'),
-            pd('lethality', '致死性', '只表示丢命的可能性大小，具体后果看「失败后果」，两项不要叠加理解', ['无', '低', '中', '高'], '危险程度'),
-            pd('failureConsequence', '失败后果', '打输了要付出什么代价，按严重程度递增', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
-            pd('tolerance', '容错率', '允许几次战术失误。一次即定局意味着没有第二次调整机会', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
-            pd('threatSource', '威胁来源', '危险从哪来。多重叠加时敌军、地形与时间会同时施压。野兽、魔物这类会主动对抗的东西属于「敌对角色」，只有地形、天气、黑暗这类不会追人的才算「环境」', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
-            pd('timePressure', '倒计时', '玩家知不知道这一仗必须在某个时间点前打完。与紧迫感无关', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
-            pd('timeDuration', '时长', '这一仗打得赶不赶。与有没有期限无关', ['宽松', '适中', '紧张'], '时间压力'),
-            pd('timeoutConsequence', '超时后果', '仅指时间耗尽时的结局，与打输的后果分开表述', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
-            pd('procrastinationCost', '拖延代价', '不当场决断的代价：拖得越久，对方准备越充分', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
-        ],
-
-        // ---------- NSFW（16 项：8 通用 + 8 成人内容参数） ----------
-        // 2026-11-27 需求 4.37 §7（危晓定）：删掉露骨程度、用词尺度、同意与边界；
-        // 「节奏曲线」与「强度上限」合并成「强度节奏」；新增「行为类型」「对话风格」；
-        // 「收尾方式」改名「结束方式」、选项拉回情绪层。隐藏三项不变（致死性、容错率、节奏结构）。
-        NSFW: [
-            pd('castScale', '参与者规模', '这一场几个人。人数直接影响骨架里 participants 写几行', ['两人', '三人', '四人以上']),
-            pd('linkPrevious', '与前事关联', '是否接续之前的关系与人情账', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
-            pd('failureConsequence', '失败后果', '这一场没走成会留下什么：尴尬、疏远、还是彻底翻脸', ['仅损失机会', '关系倒退', '关系破裂', '无法挽回的损失'], '危险程度'),
-            pd('threatSource', '威胁来源', '这一场的张力从哪来：各自没说出口的顾虑、时间、被打断的风险', ['环境', '对方的态度', '时间', '自身顾虑', '多重叠加'], '危险程度'),
-            pd('timePressure', '倒计时', '有没有一个硬时点（天亮、有人回来、宴会结束）', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
-            pd('timeDuration', '时长', '这一场铺多久：一段、一夜、还是连着几天', ['宽松', '适中', '紧张'], '时间压力'),
-            pd('timeoutConsequence', '超时后果', '时间耗尽时会怎样：各走各的、装作没发生、还是摊牌', ['无', '机会错过', '关系停在原地', '局势不可逆转'], '时间压力'),
-            pd('procrastinationCost', '拖延代价', '拖一段的代价：话越说越少，机会越来越窄', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
-            pd('nsfwPhases', '阶段数', '这一类按阶段推进。段数决定骨架里给几段的位置，三到五段；选「自行设定」时生成器固定按 4 段写，不会自己加减', ['3 段', '4 段', '5 段'], '成人内容参数'),
-            pd('behaviorType', '行为类型', '这一场大致做什么。粗粒度定方向；具体写什么用「＋自定义」或生成页的桥段要求，这里不列清单', ['单一场景', '以某类为主', '多类叠加'], '成人内容参数'),
-            pd('dynamics', '主导方式', '这一场谁带节奏、怎么带', ['我方主导', '对方主导', '互相争夺', '强制', '服从', '调教'], '成人内容参数'),
-            pd('intensityPace', '强度节奏', '整场怎么推进，强度走到哪儿', ['缓慢升温', '直接开干', '多次高潮', '持续高强度', '间歇折磨', '中途中断或松弛回落'], '成人内容参数'),
-            pd('dialogStyle', '对话风格', '这一场说不说话、说什么。选「无对话」时对白那一栏写沉默里的声音', ['无对话', '喘息呻吟', '轻声求欢', '脏话命令', '羞辱崇拜'], '成人内容参数'),
-            pd('tone', '情绪基调', '这一场的情绪底色，决定 phases.state 与 pacing 的写法', ['温柔亲密', '激烈', '挑逗玩味', '压抑克制', '支配服从'], '成人内容参数'),
-            pd('privacy', '场景私密性', '完全私密没人会来，半公开可能被听见，随时可能被打断则要写清打断的代价', ['完全私密', '半公开', '随时可能被打断'], '成人内容参数'),
-            pd('ending', '结束方式', '结束后留下什么，不写具体动作——动作走「＋自定义」或桥段要求', ['余韵', '疏离', '悬念', '失控收场'], '成人内容参数'),
-        ],
-
-        // ---------- 谈判交涉（14 项：11 通用 + 3 专属） ----------
-        谈判交涉: [
-            pd('castScale', '桌上的人', '这次谈判有几个人在场。人多嘴杂，但也能互相牵制', ['双方各一人', '三人', '五人以上']),
-            pd('pacingStructure', '谈判节奏', '谈怎么走。一轮定音是最快收束，多轮试探则能反复拉扯', ['一轮定音', '逐轮试探', '多头并谈']),
-            pd('linkPrevious', '与前事关联', '是否接续之前结下的恩怨与承诺', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
-            pd('leverageGap', '筹码差距', '谁手里的牌更硬。势均力敌谈得最久，一边倒则容易直接压服', ['势均力敌', '我方占优', '对方占优', '一边倒'], '谈判要素'),
-            pd('roundCount', '谈判轮数', '谈几个来回。轮数直接决定骨架里 rounds 写几行【硬】；「1 轮」是一句话谈崩或直接掀桌', ['1 轮', '2 轮', '3 轮', '4-5 轮'], '谈判要素'),
-            pd('thirdParty', '第三方', '有没有第四个人在场：调停人能降温，搅局者会让局面更乱', ['无', '有调停人', '有搅局者'], '谈判要素'),
-            pd('lethality', '致死性', '谈崩了会不会闹出人命', ['无', '低', '中', '高'], '危险程度'),
-            pd('failureConsequence', '失败后果', '谈崩要付出什么代价', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
-            pd('tolerance', '容错率', '允许说错几次话。一次即定局意味着每句都要掂量', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
-            pd('threatSource', '威胁来源', '压力从哪来：对方、时间、还是身后的势力', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
-            pd('timePressure', '倒计时', '有没有一个必须谈成的时候', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
-            pd('timeDuration', '时长', '这场谈判赶不赶', ['宽松', '适中', '紧张'], '时间压力'),
-            pd('timeoutConsequence', '超时后果', '时间耗尽时的结局，与谈崩分开表述', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
-            pd('procrastinationCost', '拖延代价', '拖着不谈的代价：对方会去别处找买家', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
-        ],
-
-        // ---------- 生存危机（14 项：11 通用 + 3 专属） ----------
-        生存危机: [
-            pd('castScale', '被困的人', '这次危机里有几个人要活下来', ['少数（主角加 1-2 人）', '适中（3-5 人）', '庞大（6 人以上）']),
-            pd('pacingStructure', '求生节奏', '危机怎么推进。撑过一波就结束，还是连续几波', ['单波（撑过即脱险）', '多波递进', '并行多线（几处同时告急）']),
-            pd('linkPrevious', '与前事关联', '是否接续之前埋下的隐患', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
-            pd('threatWaves', '威胁波次', '几波威胁接连压上来【硬】：选几波，骨架里 threats 就写几行；选「无」则不写威胁条目，压力只来自资源与时间', ['无', '少（2 波）', '中（3–4 波）', '多（5 波以上）'], '生存要素'),
-            pd('resourceGap', '资源缺口', '带的东西够不够撑到底。濒危意味着开局就缺，得先解决吃水', ['充足（够撑到底）', '紧张（中途断一次）', '濒危（开局就缺）'], '生存要素'),
-            pd('intensityRamp', '强度走势', '压力是越来越大，还是中途有喘息', ['渐强', '稳定', '起伏（中间有喘息）'], '生存要素'),
-            pd('lethality', '致死性', '撑不住会不会死', ['无', '低', '中', '高'], '危险程度'),
-            pd('failureConsequence', '失败后果', '一次判断失误要付出什么', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
-            pd('tolerance', '容错率', '允许几次判断失误', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
-            pd('threatSource', '威胁来源', '威胁主要来自哪里：环境、野兽、还是人', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
-            pd('timePressure', '倒计时', '有没有一个必须脱险的时点（天黑、涨潮、粮尽）', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
-            pd('timeDuration', '时长', '这段求生要拖多久', ['宽松', '适中', '紧张'], '时间压力'),
-            pd('timeoutConsequence', '超时后果', '时间耗尽时的结局', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
-            pd('procrastinationCost', '拖延代价', '拖着不动手的代价：每拖一段，资源与体力都在掉', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
-        ],
-
-        // ---------- 探险探索（13 项：11 通用 + 2 专属） ----------
-        探险探索: [
-            pd('castScale', '同行人数', '这次探路带了几个人', ['独自', '三两人', '一支队伍']),
-            pd('pacingStructure', '探索节奏', '往哪走、走多快。单线直进最快，迂回探路能挖出更多东西', ['单线直进', '逐点推进', '多线并探']),
-            pd('linkPrevious', '与前事关联', '是否接着上次没走完的路', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
-            pd('siteCount', '地点数量', '要走几个地方【硬】：选几处，骨架里 sites 就写几行；「1 个」是单场景内的探索', ['1 个', '3–4', '5–6', '7 以上'], '探险要素'),
-            pd('routeBranch', '路线分叉', '路是单线还是要做选择。有岔路意味着走错要回头，多线并行则能分头探', ['单线', '有岔路可绕', '多线并行'], '探险要素'),
-            pd('lethality', '致死性', '路上会不会丢命', ['无', '低', '中', '高'], '危险程度'),
-            pd('failureConsequence', '失败后果', '走错一步要付出什么', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
-            pd('tolerance', '容错率', '允许走错几次路', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
-            pd('threatSource', '威胁来源', '危险来自地形、野兽、还是人', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
-            pd('timePressure', '倒计时', '有没有必须赶到的时点（退潮、天黑前出山）', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
-            pd('timeDuration', '时长', '这趟探路赶不赶', ['宽松', '适中', '紧张'], '时间压力'),
-            pd('timeoutConsequence', '超时后果', '时间耗尽时的结局', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
-            pd('procrastinationCost', '拖延代价', '在原地磨蹭的代价：天色、体力、追兵', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
-        ],
-
-        // ---------- 社交博弈（11 项：不加专属参数） ----------
-        // 不加的理由：occasions 的数量基本可由「参与者规模」推出来，再加是重复设置。
-        社交博弈: [
-            pd('castScale', '参与者规模', '这场博弈牵扯多少人。人多线多，但每个角色的戏份会被摊薄', ['少数（主角加 1-2 人）', '适中（3-5 人）', '庞大（6 人以上或牵扯势力）']),
-            pd('pacingStructure', '场合推进', '这场戏怎么推：一场定输赢，还是赶好几个场子', ['单场定局', '逐场递进', '多场并行']),
-            pd('linkPrevious', '与前事关联', '是否接续之前的人情与旧怨', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
-            pd('lethality', '致死性', '这场博弈会不会闹出人命', ['无', '低', '中', '高'], '危险程度'),
-            pd('failureConsequence', '失败后果', '失了面子要付出什么代价', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
-            pd('tolerance', '容错率', '允许失言几次', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
-            pd('threatSource', '威胁来源', '压力来自哪一方', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
-            pd('timePressure', '倒计时', '有没有必须在某个时点前办成的事', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
-            pd('timeDuration', '时长', '这场戏赶不赶', ['宽松', '适中', '紧张'], '时间压力'),
-            pd('timeoutConsequence', '超时后果', '时间耗尽时的结局', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
-            pd('procrastinationCost', '拖延代价', '拖着的代价：人情会凉，位置会被人占', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
-        ],
-
-        // ---------- 日常杂务（7 项：裁掉致死性、失败后果、容错率、威胁来源） ----------
-        // 这一类本来该轻。裁完之后剩下的都是「这件事有多急、怎么推」。
-        日常杂务: [
-            pd('castScale', '涉及人数', '这件事牵扯几个人', ['只有主角', '两三人', '一群人']),
-            pd('pacingStructure', '办事节奏', '一件一件办，还是几件事穿插着办', ['一件件办', '几件穿插', '多线并进']),
-            pd('linkPrevious', '与前事关联', '是否接着之前没办完的事', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
-            pd('timePressure', '倒计时', '有没有一个必须办完的时候（交租、开市、天黑前）', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
-            pd('timeDuration', '时长', '这件事赶不赶', ['宽松', '适中', '紧张'], '时间压力'),
-            pd('timeoutConsequence', '超时后果', '没按时办完会怎样', ['无', '损失机会或信息', '事件走向坏结局'], '时间压力'),
-            pd('procrastinationCost', '拖延代价', '拖着的代价：东西坏了、人走了、价涨了', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
-        ],
-
-        // ---------- 禁忌秘辛（14 项：11 通用 + 3 专属） ----------
-        禁忌秘辛: [
-            pd('castScale', '牵扯人数', '这件事牵扯到多少人（含不知情的），与「知情圈」区分：这里算所有被卷进来的人', ['仅 1-2 人在内', '3-5 人卷入', '一群人卷入']),
-            pd('pacingStructure', '揭秘节奏', '秘密是一层层揭开，还是一次捅破', ['一次捅破', '逐层揭开', '多条并揭']),
-            pd('linkPrevious', '与前事关联', '是否接续之前埋下的秘密', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
-            pd('knowerCount', '知情圈', '有几个人知道【硬】：决定骨架里 knowers 写几行；「只有自己」是刚发生、还没人知晓', ['只有自己', '仅 1–2 人', '小圈子（3–5 人）', '多人知晓'], '秘辛要素'),
-            pd('coverUp', '掩盖动作', '有没有人在主动掩盖：有人在灭迹会追着你跑，无人掩盖则是被动的沉默', ['有人在主动掩盖', '无人掩盖（被动守秘）'], '秘辛要素'),
-            pd('breakEase', '破禁难易', '这道禁忌有多容易被破。轻易会破意味着随时可能踩线，几乎不可能则要靠极端条件', ['轻易会破', '需特定条件', '几乎不可能'], '秘辛要素'),
-            pd('lethality', '致死性', '事情败露会不会死人', ['无', '低', '中', '高'], '危险程度'),
-            pd('failureConsequence', '失败后果', '守不住要付出什么代价', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
-            pd('tolerance', '容错率', '允许露出几次破绽', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
-            pd('threatSource', '威胁来源', '秘密的威胁来自谁：知情者、规矩、还是自己人', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
-            pd('timePressure', '倒计时', '有没有一个必须守住的时点（仪典、审判、月圆）', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
-            pd('timeDuration', '时长', '这件事拖得久还是急', ['宽松', '适中', '紧张'], '时间压力'),
-            pd('timeoutConsequence', '超时后果', '时间耗尽时的结局', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
-            pd('procrastinationCost', '拖延代价', '拖着的代价：知情人会越来越多', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
-        ],
-
-        // ---------- 追捕搜索（14 项：11 通用 + 3 专属） ----------
-        追捕搜索: [
-            pd('castScale', '搜捕人力', '这次投进去多少人：一个人盯，还是一队人分片搜', ['一个人', '三五人', '一整队']),
-            pd('pacingStructure', '搜捕节奏', '按区推进，还是几条线同时压', ['逐片推', '多点并搜', '反复拉网']),
-            pd('linkPrevious', '与前事关联', '是否接着上一轮没搜到的地方', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
-            pd('alertStart', '开局警戒', '开局时对面察觉了多少。这一项直接对应骨架里 alert 的初值', ['0 未察觉', '1 起疑', '2 警觉', '3 已惊动'], '追捕要素'),
-            pd('gridSize', '搜索盘面', '盘面分几片【硬】：决定骨架里 search_grid 写几行；「1–2 片」是一次性搜完的小场地', ['1–2 片', '3–4 片', '5–6 片', '7–8 片'], '追捕要素'),
-            pd('interceptStrict', '拦截严格度', '拦它的窗口有多宽。极窄意味着只有一次机会', ['窗口宽（来得及）', '窄（窗口很短）', '极窄（只有一次机会）'], '追捕要素'),
-            pd('lethality', '致死性', '被追上或追上它，会不会出人命', ['无', '低', '中', '高'], '危险程度'),
-            pd('failureConsequence', '失败后果', '跟丢了要付出什么代价', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
-            pd('tolerance', '容错率', '允许跟丢几次', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
-            pd('threatSource', '威胁来源', '除了目标，还有谁在施压', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
-            pd('timePressure', '倒计时', '有没有必须在某个时点前抓住它的理由', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
-            pd('timeDuration', '时长', '这次搜捕赶不赶', ['宽松', '适中', '紧张'], '时间压力'),
-            pd('timeoutConsequence', '超时后果', '时间耗尽时会怎样：跑出范围、藏进死角', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
-            pd('procrastinationCost', '拖延代价', '拖延的代价：痕迹会凉，警戒会升高', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
-        ],
-
-        // ---------- 灾难事故（14 项：11 通用 + 3 专属） ----------
-        灾难事故: [
-            pd('castScale', '受灾规模', '这场灾难里有多少人', ['少数（一处宅子）', '适中（一条街）', '庞大（整座城）']),
-            pd('pacingStructure', '救援节奏', '救援按什么方式推进，与「救援窗口数」的个数无关：这里是同一时刻要在几处之间奔波、还是逐个处理', ['逐个处置（一处完了再一处）', '几处穿插（来回奔波）', '全面告急（同时扑火）']),
-            pd('linkPrevious', '与前事关联', '是否接续之前埋下的隐患', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
-            pd('rescueWindowCount', '救援窗口数', '有几个能救人的时机【硬】：决定骨架里 rescue_window 写几行；「1 个」是错过就没了', ['1 个', '2 个', '3 个', '4 个以上'], '灾难要素'),
-            pd('spreadState', '扩散状态', '灾还在不在扩大。仍在蔓延就要写清阻止它的代价', ['已停下', '仍在蔓延'], '灾难要素'),
-            pd('tollScale', '伤亡口径', '这场灾难死了多少人。与「致死性」不是一件事：那个问玩家自己会不会死', ['轻（少数受伤）', '中（有死亡）', '重（大规模）'], '灾难要素'),
-            pd('lethality', '致死性', '玩家自己会不会死', ['无', '低', '中', '高'], '危险程度'),
-            pd('failureConsequence', '失败后果', '救不出来要付出什么', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
-            pd('tolerance', '容错率', '允许判断错几次', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
-            pd('threatSource', '威胁来源', '威胁来自火、水、结构，还是人', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
-            pd('timePressure', '倒计时', '救援窗口本身就是一个硬期限', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
-            pd('timeDuration', '时长', '整场灾难持续多久', ['宽松', '适中', '紧张'], '时间压力'),
-            pd('timeoutConsequence', '超时后果', '窗口关闭时的结局', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
-            pd('procrastinationCost', '拖延代价', '每拖一刻的代价：火势、水位、余震', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
-        ],
-
-        // ---------- 政治程序（14 项：11 通用 + 3 专属） ----------
-        政治程序: [
-            pd('castScale', '参与席位', '这次程序里有多少人动嘴', ['少数（长老会）', '适中（一院）', '庞大（两院加旁听）']),
-            pd('pacingStructure', '程序节奏', '按部就班走完，还是中途掀桌', ['按序走完', '中途生变', '多线拉锯']),
-            pd('linkPrevious', '与前事关联', '是否接着上一轮没解决的议案', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
-            pd('seatGap', '席位差距', '手里的票差多少。差几票就要靠游说，严重不足则得先改规则', ['多数在手', '差几票（要靠游说）', '严重不足'], '政治要素'),
-            pd('legitimacyDefect', '程序瑕疵', '程序站不站得住。不能做成「合法/不合法」——真无瑕疵这一类就失去张力', ['无可挑剔', '有瑕疵但可辩', '明显有缺陷'], '政治要素'),
-            pd('stageCount', '程序环节数', '要走几道程序【硬】：决定骨架里 stages 写几行；「1 环」是一次表决定生死', ['1 环', '2–3 环', '4–5 环', '6 环'], '政治要素'),
-            pd('lethality', '致死性', '程序失败会不会死人', ['无', '低', '中', '高'], '危险程度'),
-            pd('failureConsequence', '失败后果', '议案没过要付出什么', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
-            pd('tolerance', '容错率', '允许失言几次', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
-            pd('threatSource', '威胁来源', '阻力来自对手、程序本身、还是背后的势力', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
-            pd('timePressure', '倒计时', '有没有表决的截止时点', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
-            pd('timeDuration', '时长', '这套程序赶不赶', ['宽松', '适中', '紧张'], '时间压力'),
-            pd('timeoutConsequence', '超时后果', '过了期限会怎样：议案作废、临时接管', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
-            pd('procrastinationCost', '拖延代价', '拖着的代价：票会跑，风向会变', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
-        ],
-
-        // ---------- 经营周期（11 项：8 通用 + 3 专属） ----------
-        // 隐藏两项：致死性、失败后果（经营失败是亏钱与关张，不是丢命）。
-        经营周期: [
-            pd('pacingStructure', '经营节奏', '这件事按什么尺度往前推。日日循环是每天都得盯着，按季扩张是一次定输赢', ['日日循环', '按旬结算', '按季扩张']),
-            pd('linkPrevious', '与前事关联', '是否接着上一季的账与名声', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
-            pd('cycleUnit', '周期单位', '账按什么周期结：日、旬、月、季', ['日', '旬', '月', '季'], '经营要素'),
-            pd('cashPressure', '资金压力', '手头宽不宽。紧张要借贷周转，断链则得先卖东西', ['宽裕', '紧张（需借贷周转）', '濒临断链'], '经营要素'),
-            pd('handCount', '雇工数量', '雇了几个人【硬】：决定骨架里 staffing 写几行；一个人守时整块不写', ['一个人守', '两三人', '有雇工班子'], '经营要素'),
-            pd('tolerance', '容错率', '允许亏几个周期', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
-            pd('threatSource', '威胁来源', '麻烦来自同行、供货、还是衙门', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
-            pd('timePressure', '倒计时', '有没有必须还上的账期', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
-            pd('timeDuration', '时长', '这一个周期有多赶', ['宽松', '适中', '紧张'], '时间压力'),
-            pd('timeoutConsequence', '超时后果', '账期到了还不上会怎样', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
-            pd('procrastinationCost', '拖延代价', '拖着不管的代价：货损、客走、利息滚', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
-        ],
-
-        // ---------- 其他（11 项：兜底类型，通用全保留） ----------
-        // 兜底类型拿不到具体语境，无从定专属旋钮。
-        其他: [
-            pd('castScale', '参与者规模', '这次事件牵扯多少人。人多线多，但每个角色的戏份会被摊薄', ['少数（主角加 1-2 人）', '适中（3-5 人）', '庞大（6 人以上或牵扯势力）']),
-            pd('pacingStructure', '节奏结构', '事件怎么推进。单点突破最快收束，并行多线最能撑开篇幅', ['单点突破（找到关键即结束）', '多层递进（逐层揭开）', '并行多线（几条线索交替）']),
-            pd('linkPrevious', '与前事关联', '是否接续之前的剧情线索', ['完全独立', '承接已有线索', '主动留下后续伏笔']),
-            pd('lethality', '致死性', '只表示致命风险大小，具体后果看「失败后果」，两项不要叠加理解', ['无', '低', '中', '高'], '危险程度'),
-            pd('failureConsequence', '失败后果', '失误一次要付出什么代价，按严重程度递增', ['仅损失机会', '受伤或被俘', '失去关键物品或盟友', '无法挽回的损失'], '危险程度'),
-            pd('tolerance', '容错率', '允许犯几次错，与后果轻重无关', ['高（可多次试错）', '中（两次）', '低（一次即定局）'], '危险程度'),
-            pd('threatSource', '威胁来源', '危险从哪来', ['环境', '敌对角色', '时间', '自身状态', '多重叠加'], '危险程度'),
-            pd('timePressure', '倒计时', '玩家知不知道这件事必须在某个时间点前做完', ['没有硬期限', '有期限但不知道', '有期限且明确知道'], '时间压力'),
-            pd('timeDuration', '时长', '事件的紧迫感：节奏是宽松还是步步紧逼', ['宽松', '适中', '紧张'], '时间压力'),
-            pd('timeoutConsequence', '超时后果', '仅指时间耗尽时的结局，与失误造成的后果分开表述', ['无', '损失机会或信息', '事件走向坏结局', '局势不可逆转'], '时间压力'),
-            pd('procrastinationCost', '拖延代价', '不推进事件的代价', ['无', '持续损耗', '阶段性恶化'], '时间压力'),
-        ],
-    };
 
     /** 战斗五项已并入 `PREF_GROUPS_BY_TYPE['战斗冲突']`（2026-11-15 丙档） */
 
@@ -2046,16 +1730,6 @@
     }
 
     /** 从解析出来的大纲里取 exit_state。缺了或形状不对就返回 null，不编 */
-    function exitStateOf(outline) {
-        const v = outline && outline.exit_state;
-        if (!v || typeof v !== 'object') return null;
-        const out = {
-            resolved: String(v.resolved || '').trim(),
-            leftover: String(v.leftover || '').trim(),
-            carry: String(v.carry || '').trim(),
-        };
-        return (out.resolved || out.leftover || out.carry) ? out : null;
-    }
 
     /**
      * 解析链骨架。宽容解析：模型给的形状常有小出入，
@@ -3054,3 +2728,390 @@
         parts.push(ctxParts.recentChat || '（无）');
         return parts.join('\n');
     }
+    function unitsForProgress() {
+        return {
+            rounds: {
+                title: '谈判回合', item: '回合', seq: 'round',
+                titleFor: (el) => progressStr(el.topic),
+                detailFor: (el) => progressJoin([['谈崩条件', el.break_point], ['散场冷却', el.cooldown]]),
+            },
+            threats: {
+                title: '威胁波次', item: '波次', seq: 'wave',
+                titleFor: (el) => progressStr(el.kind),
+                detailFor: (el) => progressJoin([['强度', el.intensity], ['间隔', el.interval]]),
+            },
+            sites: {
+                title: '地点进度', item: '地点', seq: 'id',
+                titleFor: (el) => progressStr(el.name),
+                detailFor: (el) => progressJoin([['机关', el.mechanism], ['阻拦', el.guard]]),
+            },
+            occasions: {
+                title: '场合进度', item: '场合', seq: 'id',
+                titleFor: (el) => progressStr(el.name),
+                detailFor: (el) => progressJoin([['何时何地', el.when_where], ['赌注', el.stake]]),
+            },
+            steps: {
+                title: '步骤进度', item: '步骤', seq: 'step',
+                titleFor: (el) => progressStr(el.what),
+                detailFor: (el) => progressJoin([['地点', el.where], ['完成条件', el.done_when], ['时间约束', el.time_limit]]),
+            },
+            knowers: {
+                title: '知情者进度', item: '知情者', seq: '',
+                titleFor: (el) => progressStr(el.name),
+                detailFor: (el) => progressJoin([['为何不说', el.silence], ['内情', el.detail]]),
+            },
+            search_grid: {
+                title: '搜索进度', item: '片区', seq: 'id',
+                titleFor: (el) => progressStr(el.area),
+                detailFor: (el) => progressJoin([['能盖住', el.coverage], ['空当', el.covered]]),
+            },
+            rescue_window: {
+                title: '救援窗口', item: '窗口', seq: 'id',
+                titleFor: (el) => progressStr(el.timing),
+                detailFor: (el) => progressJoin([['进入路线', el.route], ['所需', el.tool]]),
+            },
+            stages: {
+                title: '程序进度', item: '环节', seq: 'id',
+                titleFor: (el) => progressStr(el.name) || progressStr(el.what),
+                detailFor: (el) => progressJoin([['要办成什么', el.what], ['翻车点', el.risk]]),
+            },
+            cycle: {
+                title: '经营周期', item: '周期', seq: 'id',
+                titleFor: (el) => progressStr(el.what),
+                detailFor: (el) => progressJoin([['产出', el.output], ['投入', el.inputcost]]),
+            },
+        };
+    }
+    function progressItemsOf(outline) {
+        const o = outline || {};
+
+        // M5（2026-11-06）：先看骨架有没有声明进度来源。
+        // 声明了就以声明为准——这是 spec 化的第一步，以后加类型只往表里填一行，不改这个函数。
+        const decl = progressSpecOf(mainTypeOfOutline(o));
+
+        // 2026-11-24（需求 `20261123-2004` 验收 9）：进度区每条下面要能看见「收获：…」。
+        // gain 是写在这一项自己身上的（骨架里就挂在进度单位的条目里），读不到就返回空串，
+        // 调用方据此整行不出现——不能塞个「无」，那等于把「这里本来没有收获」印到页面上。
+        const gainTextOf = (el) => (el && typeof el === 'object' && el.gain != null)
+            ? String(el.gain).trim()
+            : '';
+
+        // 有声明：只认声明的那一个字段，读不出来就是没有进度，不往别的字段退。
+        // 往别处退会让「战斗没写目标」变成「去读它并不存在的节点」，等于掩盖大纲缺陷。
+        if (decl) {
+            if (decl.field === 'nodes') {
+                const nodes = innerNodesOf(o);
+                if (!Array.isArray(nodes) || !nodes.length) return { kind: 'node', title: '节点进度', items: [] };
+                return {
+                    kind: 'node',
+                    title: '节点进度',
+                    legacy: decl.legacy,
+                    items: nodes.map(n => {
+                        const id = nodeId(n);
+                        return {
+                            key: 'node:' + id,
+                            id,
+                            label: `${id}. ${n.type || ''} ${nodeText(n)}`.trim(),
+                            trigger: nodeTrigger(n),
+                            // 2026-11-24 需求 `20261123-2004`：这一条上埋了收获就带上，没埋就是空串
+                            gain: gainTextOf(n),
+                        };
+                    }),
+                };
+            }
+            if (decl.field === 'objectives') {
+                const objs = innerField(o, 'objectives');
+                if (!Array.isArray(objs) || !objs.length) return { kind: 'objective', title: '目标进度', items: [] };
+                return {
+                    kind: 'objective',
+                    title: '目标进度',
+                    legacy: decl.legacy,
+                    items: objs.map((x, i) => {
+                        const name = (x && typeof x === 'object')
+                            ? String(x.name || x['名称'] || '').trim() || `目标 ${i + 1}`
+                            : String(x || '').trim() || `目标 ${i + 1}`;
+                        const cond = (x && typeof x === 'object') ? String(x.condition || '').trim() : '';
+                        const fail = (x && typeof x === 'object') ? String(x.fail || '').trim() : '';
+                        return {
+                            key: 'obj:' + i,
+                            id: i,
+                            label: `${i + 1}. ${name}`,
+                            // 达成条件是判断「算不算完成」的依据，计入时要看得见
+                            detail: cond ? `达成：${cond}` + (fail ? `｜失败：${fail}` : '') : (fail ? `失败：${fail}` : ''),
+                            // 2026-11-24 需求 `20261123-2004`：这一条上埋了收获就带上，没埋就是空串
+                            gain: gainTextOf(x),
+                        };
+                    }),
+                };
+            }
+            // M6（2026-11-06 真机）：声明 field:'phases' 的类型（「其他」）按阶段推进。
+            // 之前这里只实现了 nodes 与 objectives，phases 一路掉到下面的 none，
+            // 结果「其他」事件生成得完全正确，盘点页却一个字都不显示——声明了却没人实现，
+            // 比没声明更糟，因为校验层认它有骨架、界面却是空的。
+            if (decl.field === 'phases') {
+                const phs = innerField(o, 'phases');
+                if (!Array.isArray(phs) || !phs.length) return { kind: 'stage', title: '阶段进度', items: [] };
+                return {
+                    kind: 'stage',
+                    title: '阶段进度',
+                    legacy: decl.legacy,
+                    items: phs.map((st, i) => {
+                        const goal = (st && typeof st === 'object')
+                            ? String(st.goal || st['目标'] || '').trim() || `第 ${i + 1} 段`
+                            : String(st || '').trim() || `第 ${i + 1} 段`;
+                        const entry = (st && typeof st === 'object') ? String(st.entry || '').trim() : '';
+                        const exit = (st && typeof st === 'object') ? String(st.exit || '').trim() : '';
+                        // 段的 type 是模型自己起的分类（社交博弈/探险/危机），
+                        // 和主类型列表同一套词，写在标题里会被误读成「这个事件是社交博弈」。
+                        // 2026-11-06 危晓定：只在标题里写目标，不显示 type。
+                        return {
+                            key: 'stage:' + i,
+                            id: i,
+                            label: `${i + 1}. ${goal}`,
+                            detail: (entry ? `从：${entry}` : '') + (exit ? `${entry ? '｜' : ''}到：${exit}` : ''),
+                            // 2026-11-24 需求 `20261123-2004`：这一条上埋了收获就带上，没埋就是空串
+                            gain: gainTextOf(st),
+                        };
+                    }),
+                };
+            }
+            // 2026-11-24（危晓拍板「补十种」）：按 progress.field 把其余十类进度单位补齐。
+            // 表里一条类型一格：seq 是编号键（空串表示这张表没有编号字段，按顺序补），
+            // detail 是标题下面那行小字，按顺序拼，读不出的键跳过。
+            // 只认 item 自己的字符串字段，读不出就不塞，不编造。
+            // titleFor / detailFor 是函数而不是数组字面量：外面那层单位表是普通 map，
+            // 里面再套 { } 会让 safe-edit 的括号计数判据误判（代码本身没错，是语法检查按字符串扫）。
+            const u = unitsForProgress()[decl.field];
+            if (u) {
+                const arr = innerField(o, decl.field);
+                if (!Array.isArray(arr) || !arr.length) return { kind: 'stage', title: u.title, items: [] };
+                return {
+                    kind: 'stage',
+                    title: u.title,
+                    legacy: decl.legacy,
+                    items: arr.map((x, i) => {
+                        const el = (x && typeof x === 'object') ? x : {};
+                        // 编号以表里写的为准：模型把 round 写成 1 起就是 1 起，读不出才按顺序补
+                        const rawNo = u.seq ? el[u.seq] : '';
+                        const num = /^\d+$/.test(progressStr(rawNo)) ? progressStr(rawNo) : String(i + 1);
+                        return {
+                            key: 'stage:' + decl.field + ':' + i,
+                            id: i,
+                            label: num + '. ' + (u.titleFor(el) || u.item),
+                            detail: u.detailFor(el),
+                        // 2026-11-24 需求 `20261123-2004`：这一条上埋了收获就带上，没埋就是空串
+                        gain: gainTextOf(x),
+                        };
+                    }),
+                };
+            }
+            // 声明了别的字段：本期还没有对应实现（M6 随类型补齐），按无进度处理。
+            return { kind: 'none', title: '', items: [] };
+        }
+
+        // 没有声明（无骨架的类型，或 event_type 读不出主类型）：保持原来的顺序探测，
+        // 一个字段都不认得就返回 none，交给调用方走「尚未触及的大纲要点」那条兜底文案。
+        const nodes = innerNodesOf(o);
+        if (Array.isArray(nodes) && nodes.length) {
+            return {
+                kind: 'node',
+                title: '节点进度',
+                legacy: true,
+                items: nodes.map(n => {
+                    const id = nodeId(n);
+                    return {
+                        key: 'node:' + id,
+                        id,
+                        label: `${id}. ${n.type || ''} ${nodeText(n)}`.trim(),
+                        trigger: nodeTrigger(n),
+                    };
+                }),
+            };
+        }
+        const objs = innerField(o, 'objectives');
+        if (Array.isArray(objs) && objs.length) {
+            return {
+                kind: 'objective',
+                title: '目标进度',
+                items: objs.map((x, i) => {
+                    const name = (x && typeof x === 'object')
+                        ? String(x.name || x['名称'] || '').trim() || `目标 ${i + 1}`
+                        : String(x || '').trim() || `目标 ${i + 1}`;
+                    const cond = (x && typeof x === 'object') ? String(x.condition || '').trim() : '';
+                    const fail = (x && typeof x === 'object') ? String(x.fail || '').trim() : '';
+                    return {
+                        key: 'obj:' + i,
+                        id: i,
+                        label: `${i + 1}. ${name}`,
+                        detail: cond ? `达成：${cond}` + (fail ? `｜失败：${fail}` : '') : (fail ? `失败：${fail}` : ''),
+                        // 2026-11-24 需求 `20261123-2004`：这一条上埋了收获就带上，没埋就是空串
+                        gain: gainTextOf(x),
+                    };
+                }),
+            };
+        }
+        const stages = innerField(o, 'phases');
+        if (Array.isArray(stages) && stages.length) {
+            return {
+                kind: 'stage',
+                title: '阶段进度',
+                items: stages.map((st, i) => {
+                    const goal = (st && typeof st === 'object')
+                        ? String(st.goal || st['目标'] || '').trim() || `第 ${i + 1} 段`
+                        : String(st || '').trim() || `第 ${i + 1} 段`;
+                    const entry = (st && typeof st === 'object') ? String(st.entry || '').trim() : '';
+                    const exit = (st && typeof st === 'object') ? String(st.exit || '').trim() : '';
+                    return {
+                        key: 'stage:' + i,
+                        id: i,
+                        label: `${i + 1}. ${goal}`,
+                        detail: (entry ? `从：${entry}` : '') + (exit ? `${entry ? '｜' : ''}到：${exit}` : ''),
+                        // 2026-11-24 需求 `20261123-2004`：这一条上埋了收获就带上，没埋就是空串
+                        gain: gainTextOf(st),
+                    };
+                }),
+            };
+        }
+        return { kind: 'none', title: '', items: [] };
+    }
+import {
+  EVENT_MAIN_TYPES,
+  OUTLINE_OUTER_KEYS,
+  OUTLINE_OUTER_REQUIRED,
+  OUTLINE_PACK_BY_NAME,
+  OUTLINE_SKELETON,
+  OUTLINE_SKELETON_BUSINESS,
+  OUTLINE_SKELETON_CHORE,
+  OUTLINE_SKELETON_COMBAT,
+  OUTLINE_SKELETON_DISASTER,
+  OUTLINE_SKELETON_EXPLORE,
+  OUTLINE_SKELETON_NEGOTIATE,
+  OUTLINE_SKELETON_POLITICS,
+  OUTLINE_SKELETON_PURSUE,
+  OUTLINE_SKELETON_SOCIAL,
+  OUTLINE_SKELETON_SURVIVE,
+  OUTLINE_SKELETON_TABOO,
+  OUTLINE_SPEC_BY_TYPE,
+  OUTLINE_SPEC_OTHER,
+  PREF_AUTO_NEW,
+  PREF_GROUPS_BY_TYPE,
+  S,
+  SUB_AUTO,
+  buildNsfwSkeleton,
+  chainNextOf,
+  chainNodeCountOf,
+  chainPosOf,
+  contractCoversNode,
+  contractPromptLines,
+  dropYamlBlock,
+  enumNotesOf,
+  gainPromptLines,
+  getCurrentEvent,
+  getSettings,
+  innerField,
+  innerKeyNamesOf,
+  innerNodesOf,
+  log,
+  parseSimpleYaml,
+  pickPackFor,
+  prefsAllDefs,
+  progressSpecOf,
+  resizeYamlTable,
+  resolveSkeletonType,
+  saveSettings,
+  stripZeroWidth,
+  subKeyHintOf,
+  typeFieldLines,
+  typeRuleLines,
+  usableUserEndings,
+  warn,
+} from './base.js';
+import {
+  nodeId,
+  nodeText,
+  nodeTrigger,
+  progressJoin,
+  progressStr,
+} from './format.js';
+export {
+  ARMOR_CORE,
+  ARMOR_NSFW,
+  ARMOR_PREFILL,
+  AUTO_EVERY_MAX,
+  AUTO_EVERY_MIN,
+  DEFAULT_DIFFICULTY_LEVELS,
+  EVENT_SUB_TYPES,
+  EVENT_TYPE_DEFAULT,
+  FLOORS_DEFAULT,
+  FLOORS_MAX,
+  FLOORS_MIN,
+  HARD_ROW_RULES,
+  MAX_SUB_TYPES,
+  PREF_AUTO_BY_LEVEL,
+  PREF_AUTO_BY_NONE,
+  PREF_CUSTOM_OPTION,
+  PREF_LEVEL_ITEM,
+  PREF_PRESETS,
+  SKELETON_BUILDERS,
+  autoByText,
+  autoPreset,
+  buildArmorLines,
+  buildChainNodePrompt,
+  buildChainPrefsBlock,
+  buildChainSkeletonPrompt,
+  buildChainSystemPrompt,
+  buildInventoryPrompt,
+  buildInventorySystemPrompt,
+  buildOutlineContextText,
+  buildOutlineFormatSpec,
+  buildOutlinePrompt,
+  buildOutlineSystemPrompt,
+  buildPrefsBlock,
+  buildRequirementLines,
+  buildSkeleton,
+  chainRiskBlock,
+  clampAutoEvery,
+  clampFloors,
+  clearGenForm,
+  clearGenFormOnAdopt,
+  customValueOf,
+  defaultPrefs,
+  draftGroupModes,
+  draftName,
+  draftPrefs,
+  endingsSpecOf,
+  ensureGenPrefs,
+  getDifficultyLevels,
+  getDraftPrefs,
+  getGroupModes,
+  getMainTypes,
+  getPrefPresetExtra,
+  getSubTypes,
+  getTypePrefs,
+  hardRowLines,
+  hasTypePrefs,
+  isCustomPrefValue,
+  isHardRowKey,
+  loadGenForm,
+  mainTypeOfOutline,
+  matchPreset,
+  migratePrefsToByType,
+  nodeTimeLines,
+  parseChainSkeleton,
+  persistGenForm,
+  prefsForType,
+  prefsForTypeLookup,
+  prefsStore,
+  presetOptions,
+  progressItemsOf,
+  rebalanceFloorsOnModeChange,
+  requirementItems,
+  resetDraftPrefs,
+  rowCountFor,
+  setTypePrefs,
+  skelArgsOf,
+  skeletonDropNotesOf,
+  skeletonForType,
+  subOptions,
+  unitsForProgress,
+};

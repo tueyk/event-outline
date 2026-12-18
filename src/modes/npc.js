@@ -830,14 +830,6 @@
 
     // ==================== 14.1 NPC 动向更新（2026-12-17） ====================
 
-    function npcActivityEnabled() {
-        try {
-            const s = getSettings();
-            return !!(s && s.npcActivity && s.npcActivity.enabled === true);
-        } catch (e) {
-            return false;
-        }
-    }
 
     function npcActivityRoleBook() {
         return getCharacterBookName() || '';
@@ -1849,3 +1841,338 @@
             checkAutoNpcActivity().catch(e => warn('自动 NPC 动向更新检查失败：' + ((e && e.message) || e)));
         }, 1800);
     }
+    // ==================== 16. 引用 NPC：生成前的校验与提示词拼装（2026-12-14 危晓定） ====================
+    //
+    // 本片段只做两件事：
+    //   1. `collectNpcRefsOfPrefs` 从生成页参数里收集所有引用（委托人 + 场景 NPC 两条）；
+    //   2. `resolveNpcRefsOrThrow` 在发请求之前把它们逐条解析成文本，任何一条断了就抛错拦下。
+    //
+    // 为什么不静默降级成纯文本：委托人没了这一单就不成立，场景里少一个人物模型会自己编一个，
+    // 两种结果都比「报错让人改」更糟。
+    //
+    // 渲染在这里现做（见 17-npcpage.js 的 `resolveNpcRef`），不缓存、不落盘：
+    // 模板读的是当前剧情状态，存下来的那份一推进剧情就过期。
+
+    /**
+     * 收齐一处生成要用到的全部引用项。
+     *
+     * 两处入口（2026-12-14 危晓定）：
+     *   · 场景任务块的委托人（`task.taskClientRefs`）——场景页；
+     *   · 场景要素里每个 NPC 条目（`picked.npc[i].__refs`）——场景页。
+     * 单事件页的委托块**不做引用**，组织、行会仍按自由文本填。
+     *
+     * 入口对象按页面不同：场景页传 `picked`，其余按原样传 prefs。
+     */
+    function collectNpcRefs(source) {
+        const o = source || {};
+        const out = [];
+        const push = (arr) => {
+            if (!Array.isArray(arr)) return;
+            for (const r of arr) if (r && r.name) out.push(r);
+        };
+        // 场景任务块的委托人
+        push(o.taskClientRefs);
+        if (o.task && typeof o.task === 'object') push(o.task.taskClientRefs);
+        // 场景要素里的 NPC 条目
+        const list = Array.isArray(o.npc) ? o.npc : [];
+        for (const obj of list) if (obj && Array.isArray(obj.__refs)) push(obj.__refs);
+        // 兼容旧形状：早期把引用挂在 prefs 上的写法，读到就一并清掉不算数
+        return out;
+    }
+
+    /**
+     * 生成前把引用全部解析成文本。任何一条不可用就整体抛错。
+     *
+     * 抛出的错误信息里列全部问题，不逐条弹——用户要一次看到所有断掉的引用，
+     * 一条条报会逼他连着点好几次生成。
+     */
+    async function resolveNpcRefsOrThrow(source) {
+        const refs = collectNpcRefs(source);
+        if (!refs.length) return '';
+        const texts = [];
+        const problems = [];
+        for (const r of refs) {
+            const rr = await resolveNpcRef(r);
+            if (rr.ok) texts.push(rr.text);
+            else problems.push(rr.reason);
+        }
+        if (problems.length) {
+            error('引用角色不可用，已拦下本次生成：' + problems.join('；'));
+            throw new Error('引用角色不可用：' + problems.join('；'));
+        }
+        return texts.join('\n\n');
+    }
+
+    /**
+     * 把引用档案拼进提示词。放在上下文之后、用户要求之前：
+     * 它是「这些人是谁」的事实层，与既有世界书那段同类，不参与撰写要求。
+     */
+    function buildNpcRefsBlock(refText) {
+        const t = String(refText || '').trim();
+        if (!t) return '';
+        const L = [];
+        L.push('【引用角色（已给定，为唯一可信来源）】');
+        L.push('下列角色的档案取自既有设定，撰写本场景时以它为准。');
+        L.push('');
+        L.push('沿用规则：');
+        L.push('1. 姓名、身份、来历、取向、立场、当前状态，一律照档案写，措辞可随场景调整，所指不变。');
+        L.push('2. 人物未曾写到的经历、关系与能力，一律视为不存在，不得替其补写背景。');
+        L.push('3. 该角色在本场景中的位置、正在做之事、所知情由若已由用户给定，照原样沿用；')
+        L.push('   未给定者，依其身份与当前处境的合理延伸撰写，且须与其取向、状态相容。');
+        L.push('4. 角色的言行须与其取向、底线、所处状态一致。档案注明敌对、警戒、受伤、冷淡者，')
+        L.push('   撰写时保持该态势，语气、动作、反应均照此推演。');
+        L.push('5. 同一角色在本场景内的表现前后一致：不得一处冷淡、一处亲近，')
+        L.push('   也不得因剧情需要而临时改变其立场或好恶。');
+        L.push('6. 档案中未记载之能力、物品、关系，不予推定，亦不以其为描写重点。');
+        L.push('');
+        L.push(t);
+        return L.join('\n');
+    }
+    async function resolveNpcRef(ref) {
+        const r = ref || {};
+        const name = String(r.name || '').trim();
+        if (!name) return { ok: false, kind: r.source || '', text: '', reason: '引用项缺少名字' };
+
+        if (r.source === NPC_REF_SELF) {
+            const d = getNpcDraft(String(r.id || ''));
+            if (!d) return { ok: false, kind: 'self', text: '', reason: 'NPC「' + name + '」已删除或不存在' };
+            if (d.status !== 'active') {
+                return { ok: false, kind: 'self', text: '', reason: 'NPC「' + name + '」尚未采用，不能引用' };
+            }
+            return { ok: true, kind: 'self', text: npcExpandForPrompt(d), reason: '' };
+        }
+
+        // 世界书条目
+        //
+        // 2026-12-14 真机：直接点「生成场景」时这里报「尚未读取世界书」——
+        // 那份缓存是 NPC 页进页面时才填的，而从没打开过 NPC 页的会话里它是空的。
+        // 现在按需现读：没缓存就去读一次绑定世界书，读完再核对条目。
+        // 读不到世界书（角色卡没绑书）时仍然拦下，理由是「核对不了」而不是「没打开过页面」。
+        let data = npcPageBook().data;
+        if (!data) {
+            const book = getCharacterBookName();
+            if (!book) {
+                return { ok: false, kind: 'book', text: '', reason: '角色卡未绑定世界书，无法核对条目「' + name + '」' };
+            }
+            try {
+                data = await readWorldBook(book);
+                npcPageBook().name = book;
+                npcPageBook().data = data;
+            } catch (e) {
+                return {
+                    ok: false, kind: 'book', text: '',
+                    reason: '读取世界书失败，无法核对条目「' + name + '」：' + ((e && e.message) || e),
+                };
+            }
+        }
+        const content = npcPageEntryContent(data, name);
+        if (content == null) {
+            return { ok: false, kind: 'book', text: '', reason: '世界书里找不到条目「' + name + '」' };
+        }
+        // 动向只在 NPC 自己的档案里生效，不跟引用走：引用世界书里本扩展生成的 NPC 条目时，
+        // 只从引用文本里剔除扩展写入的这一行；第三方条目的原文一字不改。
+        const isOwnNpcEntry = String(name).startsWith(NPC_PREFIX) || /^\s*▸NPC｜/.test(content);
+        const refContent = isOwnNpcEntry ? stripNpcActivityForRef(content) : content;
+        const rr = await npcRenderText(refContent);
+        if (!rr.ok) {
+            return { ok: false, kind: 'book', text: '', reason: '条目「' + name + '」渲染失败：' + rr.error };
+        }
+        return {
+            ok: true,
+            kind: 'book',
+            text: '【既有角色：' + name + '】（引自世界书条目，按当前剧情状态渲染）\n' + String(rr.text).trim(),
+            reason: '',
+        };
+    }
+    function npcPageEntryContent(data, name) {
+        const entries = (data && data.entries) || {};
+        for (const key of Object.keys(entries)) {
+            const e = entries[key];
+            if (e && String(e.comment == null ? '' : e.comment) === String(name)) {
+                return String(e.content == null ? '' : e.content);
+            }
+        }
+        return null;
+    }
+    function npcPageBook() {
+        return S.npcPageBook || (S.npcPageBook = { name: '', data: null, loading: false });
+    }
+    function npcTplAvailable() {
+        const t = (typeof globalThis !== 'undefined') ? globalThis.EjsTemplate : null;
+        return !!(t && typeof t.evalTemplate === 'function' && typeof t.prepareContext === 'function');
+    }
+    function npcHasEjs(text) {
+        return /<%/.test(String(text == null ? '' : text));
+    }
+    function npcTrimBlankLines(text) {
+        const lines = String(text == null ? '' : text).replace(/\r\n?/g, '\n').split('\n');
+        let a = 0;
+        let b = lines.length - 1;
+        while (a <= b && !lines[a].trim()) a++;
+        while (b >= a && !lines[b].trim()) b--;
+        if (a > b) return '';
+        return lines.slice(a, b + 1).map(l => l.replace(/[ \t]+$/, '')).join('\n');
+    }
+    async function npcRenderText(text) {
+        const src = String(text == null ? '' : text);
+        if (!npcHasEjs(src)) return { ok: true, text: src, rendered: false };
+        if (!npcTplAvailable()) {
+            return { ok: false, error: '未检测到模板渲染能力（需要 Prompt Template 扩展）', text: src };
+        }
+        try {
+            const tpl = globalThis.EjsTemplate;
+            const context = await tpl.prepareContext();
+            const out = await tpl.evalTemplate(src, context);
+            return { ok: true, text: npcTrimBlankLines(out), rendered: true };
+        } catch (e) {
+            return { ok: false, error: String((e && e.message) || e), text: src };
+        }
+    }
+import {
+  countFloors,
+  gatherContext,
+  getChatMessages,
+} from '../core/assemble.js';
+import {
+  ENTRY_PREFIX,
+  NPC_ALIGNMENTS,
+  NPC_FIELDS,
+  NPC_PREFIX,
+  NPC_REF_SELF,
+  NPC_REQUIRED_KEYS,
+  S,
+  ctx,
+  error,
+  extractCodeBlock,
+  getMeta,
+  getSettings,
+  log,
+  npcActivityEnabled,
+  npcAlignLabel,
+  npcAlignNeighbors,
+  npcFieldsOf,
+  parseSimpleYaml,
+  saveMetaNow,
+  saveSettings,
+  warn,
+} from '../core/base.js';
+import {
+  callModel,
+} from '../core/generate.js';
+import {
+  buildOutlineContextText,
+  buildRequirementLines,
+  clampAutoEvery,
+} from '../core/prompts.js';
+import {
+  beginAbortableFlow,
+  checkAbort,
+  failProgress,
+  ownerLabel,
+  repaintPage,
+  setBusy,
+  startProgress,
+  step,
+  toast,
+} from '../core/utils.js';
+import {
+  chronicleHiddenRowIds,
+  collectLegacySheets,
+  findChronicleSheet,
+  parseChronicle,
+  resolveAdapter,
+} from '../data/memory.js';
+import {
+  beginWorldBookSession,
+  clearWorldBookCache,
+  deleteSceneEntry,
+  entryFingerprint,
+  getCharacterBookName,
+  isForeignManagedEntry,
+  pickWriteWorldBook,
+  readWorldBook,
+  upsertSceneEntry,
+  withWriteLock,
+  writeWorldBook,
+} from '../data/worldbook.js';
+export {
+  NPC_KEYWORDS_INPUT_HINT,
+  NPC_KEYWORDS_PLACEHOLDER,
+  adoptNpcDraft,
+  applyNpcActivityUpdates,
+  buildNpcActivityCandidates,
+  buildNpcActivityCorpus,
+  buildNpcActivityPrompt,
+  buildNpcActivitySystemPrompt,
+  buildNpcEditedState,
+  buildNpcEntryContent,
+  buildNpcPrompt,
+  buildNpcRefsBlock,
+  buildNpcSystemPrompt,
+  checkAutoNpcActivity,
+  collectLocalNpcActivityBlockers,
+  collectNpcRefs,
+  createNpc,
+  discardNpcDraft,
+  ensureNpcDrafts,
+  findNpcActivityDisableBlockers,
+  findNpcActivityEntry,
+  genNpcId,
+  getNpcActivityState,
+  getNpcDraft,
+  listAdoptedNpcs,
+  listNpcActivityCandidates,
+  listNpcDrafts,
+  normalizeNpcActivityEvidenceRef,
+  normalizeNpcKeywords,
+  npcActivityAfterNpcRemoved,
+  npcActivityCommentName,
+  npcActivityCommitNoChange,
+  npcActivityConflictText,
+  npcActivityDraftInCurrentChat,
+  npcActivityEnsureBaseline,
+  npcActivityFloorFinite,
+  npcActivityNormQuote,
+  npcActivityRoleBook,
+  npcActivitySnapshotForeign,
+  npcActivityStateShape,
+  npcActivityTextOf,
+  npcActivityVerifyForeign,
+  npcActivityWindowInfo,
+  npcAlignHintLines,
+  npcAlignText,
+  npcChronicleRowMap,
+  npcChronicleRowsFromMessage,
+  npcChronicleSig,
+  npcEntryHasActivityLine,
+  npcEntryKeywordsMatch,
+  npcExpandForPrompt,
+  npcFieldOf,
+  npcFilledOf,
+  npcHasActivity,
+  npcHasEjs,
+  npcKeywordSetSig,
+  npcKeywordsWithName,
+  npcPageBook,
+  npcPageEntryContent,
+  npcRenderText,
+  npcSheetsFromMessage,
+  npcTplAvailable,
+  npcTrimBlankLines,
+  parseNpc,
+  parseNpcActivityUpdates,
+  readNpcActivityBookFresh,
+  recheckNpcActivityConflict,
+  resolveNpcKeywords,
+  resolveNpcRef,
+  resolveNpcRefsOrThrow,
+  revokeNpcDraft,
+  runNpcActivityUpdate,
+  saveAdoptedNpcEdit,
+  saveNpcEdit,
+  scheduleAutoNpcActivityCheck,
+  setNpcActivityEnabled,
+  stripNpcActivityForRef,
+  syncNpcKeywordsOnEdit,
+  undoNpcActivityRevision,
+};

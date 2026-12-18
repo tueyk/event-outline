@@ -634,62 +634,6 @@
      *
      * 传了 existingUid 就按更新写，认不出来（前缀对不上）就当新增，不覆盖别人的条目。
      */
-    async function upsertSceneEntry(bookName, content, comment, existingUid, opts) {
-        const entryOpts = opts || {};
-        const entryKeys = entryOpts.key !== undefined
-            ? (Array.isArray(entryOpts.key) ? entryOpts.key : [])
-                .map(k => String(k == null ? '' : k).trim()).filter(Boolean)
-            : null;
-        const prefix = String(comment || '').startsWith(TASK_PREFIX) ? TASK_PREFIX
-            : (String(comment || '').startsWith(SCENE_PREFIX) ? SCENE_PREFIX
-                : (String(comment || '').startsWith(NPC_PREFIX) ? NPC_PREFIX : ''));
-        if (!prefix) throw new Error('场景条目的注释前缀不合法：' + comment);
-
-        return withWriteLock(async () => {
-            const data = await readWorldBook(bookName);
-            if (!data || !data.entries) throw new Error('世界书数据无效');
-
-            let uid = existingUid;
-            if (uid != null) {
-                const e = data.entries[uid];
-                if (!e || !String(e.comment || '').startsWith(prefix)) {
-                    // 记录的位置上已经不是自己那条了，当新增处理
-                    if (e) warn('场景条目记录的位置 uid=' + uid + ' 已被别的条目占用，本次按新增写入');
-                    uid = null;
-                }
-            }
-
-            let wasUpdate = false;
-            if (uid != null) {
-                const row = data.entries[uid];
-                row.content = content;
-                row.comment = comment;
-                // 任务与场景默认常驻；NPC 等调用方可用 opts 指定绿灯关键词与常驻开关。
-                row.constant = entryOpts.constant !== undefined ? !!entryOpts.constant : true;
-                if (entryKeys) row.key = entryKeys.slice();
-                wasUpdate = true;
-            } else {
-                uid = nextUid(data);
-                const row = buildEntry(uid, content, comment);
-                if (entryOpts.constant !== undefined) row.constant = !!entryOpts.constant;
-                if (entryKeys) row.key = entryKeys.slice();
-                data.entries[uid] = row;
-            }
-
-            await writeWorldBook(bookName, data);
-            log('世界书已写入「' + bookName + '」：' + (wasUpdate ? '更新' : '新增')
-                + '条目 uid=' + uid + '，正文 ' + String(content).length + ' 字');
-
-            const after = await readWorldBook(bookName);
-            if (!after.entries[uid] || String(after.entries[uid].content || '') !== String(content)) {
-                const err = new Error('世界书回读内容不一致：条目已写入，但内容与预期不符，请刷新页面核对');
-                err.uid = uid;
-                err.written = true;
-                throw err;
-            }
-            return { uid };
-        });
-    }
 
     /** 待选场景放在 meta.sceneDrafts 里，与事件待选分开存 */
     function ensureSceneDrafts(meta) {
@@ -846,47 +790,6 @@
      * 不复用那个函数的原因：它把 `ENTRY_PREFIX`（▸事件｜）写死在几处校验里，
      * 场景与任务用各自的前缀，走它会一律被拒。
      */
-    async function deleteSceneEntry(bookName, uid, expectComment) {
-        if (uid == null) return { deleted: false, reason: '没有记录条目编号' };
-        return withWriteLock(async () => {
-            const data = await readWorldBook(bookName);
-            if (!data || !data.entries) throw new Error('世界书数据无效');
-            const entry = data.entries[uid];
-            if (!entry) {
-                warn('删除场景条目 uid=' + uid + ' 时发现它已不存在');
-                return { deleted: false, reason: '条目不存在' };
-            }
-            const comment = String(entry.comment || '');
-            const mine = comment.startsWith(SCENE_PREFIX) || comment.startsWith(TASK_PREFIX)
-                || comment.startsWith(NPC_PREFIX);
-            if (!mine) {
-                error('拒绝删除 uid=' + uid + '：注释「' + comment + '」不是本扩展的场景条目');
-                throw new Error('拒绝删除：该条目不是本扩展创建的');
-            }
-            if (expectComment && comment !== String(expectComment)) {
-                error('拒绝删除 uid=' + uid + '：注释与记录不符（记录「' + expectComment + '」，实际「' + comment + '」）');
-                throw new Error('拒绝删除：世界书里这一条对不上');
-            }
-            const foreignBefore = snapshotForeignEntries(data);
-            // snapshotForeignEntries 只排除事件前缀；本函数删除的场景/任务/NPC 条目也会被拍进去，
-            // 删掉自己后它自然“消失”，不能拿它当外部条目发生变化，否则删除成功也会报校验失败。
-            foreignBefore.delete(String(uid));
-            delete data.entries[uid];
-            await writeWorldBook(bookName, data);
-            const after = await readWorldBook(bookName);
-            if (after && after.entries && after.entries[uid]) {
-                error('删除回读校验失败：uid=' + uid + ' 写入后仍然存在');
-                throw new Error('删除后回读校验失败：条目仍在世界书里，请刷新页面确认');
-            }
-            const check = verifyForeignEntriesUnchanged(foreignBefore, after);
-            if (!check.ok) {
-                error('删除后校验失败：' + check.reason);
-                throw new Error('删除后校验失败：有其他条目内容被改动');
-            }
-            log('世界书已删除场景条目 uid=' + uid);
-            return { deleted: true };
-        });
-    }
 
     /** 废弃一个待选场景 */
     function discardSceneDraft(id) {
@@ -1135,3 +1038,78 @@
         log('待选场景「' + name + '」已保存修改');
         return draft;
     }
+import {
+  countFloors,
+  gatherContext,
+} from '../core/assemble.js';
+import {
+  SCENE_ELEMENTS,
+  SCENE_PREFIX,
+  SCENE_RULE_FIELDS,
+  TASK_FIELDS,
+  TASK_PREFIX,
+  ctx,
+  debug,
+  error,
+  getMeta,
+  log,
+  parseSimpleYaml,
+  saveMetaNow,
+  taskFieldText,
+  taskIsBlank,
+  taskMissingRequired,
+  warn,
+} from '../core/base.js';
+import {
+  callModel,
+} from '../core/generate.js';
+import {
+  buildOutlineContextText,
+  buildRequirementLines,
+} from '../core/prompts.js';
+import {
+  beginAbortableFlow,
+  checkAbort,
+  setBusy,
+  startProgress,
+  step,
+  toast,
+} from '../core/utils.js';
+import {
+  beginWorldBookSession,
+  deleteSceneEntry,
+  pickWriteWorldBook,
+  upsertSceneEntry,
+} from '../data/worldbook.js';
+import {
+  buildNpcRefsBlock,
+  resolveNpcRefsOrThrow,
+} from './npc.js';
+export {
+  adoptSceneDraft,
+  buildSceneEntryContent,
+  buildScenePrompt,
+  buildSceneSystemPrompt,
+  buildTaskEntryContent,
+  createScene,
+  discardSceneDraft,
+  ensureSceneDrafts,
+  genSceneId,
+  getSceneDraft,
+  listAdoptedScenes,
+  listSceneDrafts,
+  makeSceneEditBuf,
+  parseScene,
+  revokeSceneDraft,
+  saveSceneEdit,
+  sceneChainSiblings,
+  sceneDefaultName,
+  sceneListOf,
+  sceneObjectList,
+  sceneObjectTitle,
+  sceneOptionalBlank,
+  sceneOwnsTaskEntry,
+  scenePickedByElement,
+  scenePickedList,
+  scenePickedRules,
+};
